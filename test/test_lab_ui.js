@@ -1,0 +1,47 @@
+const { chromium } = require('playwright');
+const res = []; const check = (n, ok, i) => { res.push(ok); console.log((ok ? 'PASS ' : 'FAIL ') + n + (i ? '  -- ' + String(i).slice(0, 200) : '')); };
+(async () => {
+  const b = await chromium.launch(); const p = await b.newPage({ viewport: { width: 1300, height: 850 }, acceptDownloads: true });
+  const errs = []; p.on('pageerror', e => errs.push(e.message));
+  await p.goto('file://' + require('path').resolve(__dirname, '../out/ServerConsole_TestLab.html'));
+  await p.waitForSelector('[data-r="mselect"]:visible');
+  await p.selectOption('[data-r="mselect"]', 'Technician 2'); await p.click('[data-r="mok"]');
+  await p.waitForFunction(() => /Connect/.test(document.querySelector('[data-r="mtitle"]').textContent));
+  await p.fill('[data-r="minput"]', 'test123'); await p.click('[data-r="mok"]');
+  await p.waitForFunction(() => document.querySelector('[data-r="dot"]').classList.contains('connected'));
+  check('Lab: pick name + password connects', true);
+  const done = () => p.waitForFunction(() => document.querySelector('[data-r="stop"]').disabled && !/Running/.test(document.querySelector('[data-r="runinfo"]').textContent), null, { timeout: 15000 });
+  await p.click('.sc-btn:text-is("Uptime")'); await done();
+  await p.click('.sc-btn:text-is("Search rack logs")'); await p.selectOption('[data-in="rack"]', 'rack02'); await p.selectOption('[data-in="term"]', 'WARN'); await p.click('[data-r2="run"]'); await done();
+  const o = await p.textContent('[data-r="out"]'); check('Lab: search output', /rack02.*WARN/.test(o), o.slice(-200));
+  await p.click('.sc-btn:text-is("Ping a device")'); await p.selectOption('[data-in="host"]', '10.0.0.1'); await p.click('[data-r2="run"]');
+  await p.waitForTimeout(2500); await p.click('[data-r="stop"]'); await done();
+  const o2 = await p.textContent('[data-r="out"]'); check('Lab: ping stop prints statistics', /ping statistics/.test(o2) && /Stopped/.test(o2), o2.slice(-160));
+  await p.screenshot({ path: 'lab_console.png' });
+  await p.click('[data-r="tabHistory"]'); await p.waitForSelector('[data-r="hRows"] tr');
+  await p.click('[data-r="hRows"] tr:nth-child(2)'); await p.waitForSelector('[data-r2="hout"]');
+  const det = await p.textContent('[data-r="hDetail"]'); check('Lab: History detail', /Technician 2/.test(det) && /Look for=WARN/.test(det), det.slice(0, 200));
+  await p.screenshot({ path: 'lab_history.png' });
+  const [dl] = await Promise.all([p.waitForEvent('download'), p.click('[data-r="hCsv"]')]); check('Lab: CSV download', /\.csv$/.test(dl.suggestedFilename()));
+  // config tab: add a button and apply
+  await p.click('[data-p="config"]');
+  await p.fill('#abGroup', 'System'); await p.fill('#abLabel', 'Kernel version'); await p.fill('#abCmd', 'uname -a'); await p.click('#abAdd'); await p.click('#cfgApply');
+  const m = await p.textContent('#cfgMsg'); check('Lab: add button + apply', /Applied/.test(m), m);
+  await p.fill('#cfgText', '{ "server": {}, }'); await p.click('#cfgCheck'); const m2 = await p.textContent('#cfgMsg'); check('Lab: bad JSON explained', /Not valid JSON/.test(m2), m2);
+  await p.click('#cfgUndo');
+  const [dl2] = await Promise.all([p.waitForEvent('download'), p.click('#cfgDownload')]); const txt = require('fs').readFileSync(await dl2.path(), 'utf8');
+  check('Lab: download config.json', /Kernel version/.test(txt) && /"password": ""/.test(txt));
+  await p.click('[data-p="console"]'); await p.click('[data-r="tabConsole"]'); await p.click('.sc-btn:text-is("Kernel version")'); await done();
+  check('Lab: new button works', /Linux testserver01/.test(await p.textContent('[data-r="out"]')));
+  // sim: drop connection
+  await p.click('[data-p="sim"]'); await p.click('#smDrop'); await p.click('[data-p="console"]');
+  await p.waitForFunction(() => document.querySelector('[data-r="dot"]').classList.contains('connected'), null, { timeout: 10000 });
+  check('Lab: reconnects after drop', true);
+  await p.click('[data-p="audit"]'); const n = await p.$$eval('#auRows tr', t => t.length); check('Lab: audit log rows', n >= 5, n);
+  const ev = await p.textContent('#auRows'); check('Lab: audit has RECONNECT + STOPPED', /RECONNECT/.test(ev) && /STOPPED/.test(ev));
+  await p.screenshot({ path: 'lab_audit.png' });
+  await p.click('[data-p="sim"]'); await p.screenshot({ path: 'lab_sim.png' });
+  check('Lab: no JS errors', !errs.length, errs.join(';'));
+  console.log(res.filter(Boolean).length + '/' + res.length);
+  await b.close();
+})().catch(e => { console.error(e); process.exit(2); });

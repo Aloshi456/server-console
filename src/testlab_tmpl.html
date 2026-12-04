@@ -1,0 +1,432 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Server Console Test Lab</title>
+<style>
+/* Test Lab chrome: same zinc/blue tokens as the console, kept quieter so the console stays the focus. */
+:root{color-scheme:dark;--bg:#09090b;--panel:#111113;--panel2:#1c1c1f;--hover:#27272a;--line:#232327;--line2:#34343a;--text:#f4f4f5;--muted:#a1a1aa;--faint:#71717a;
+  --accent:#3b82f6;--accent2:#2563eb;--out:#060607;--mono:"Cascadia Mono","Cascadia Code",Consolas,ui-monospace,Menlo,monospace}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:14px/1.5 "Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif;-webkit-font-smoothing:antialiased}
+*{box-sizing:border-box}
+.lab{display:flex;flex-direction:column;height:100vh}
+.lab-bar{display:flex;align-items:center;gap:12px;padding:0 16px;background:#050506;border-bottom:1px solid var(--line);flex-wrap:wrap;min-height:44px}
+.lab-bar b{font-size:13px;font-weight:600;color:var(--muted);letter-spacing:.01em}
+.pill{font-size:11px;font-weight:500;background:rgba(245,158,11,.12);color:#fcd34d;border:1px solid rgba(245,158,11,.35);border-radius:999px;padding:2px 10px;white-space:nowrap}
+.lab-tabs{display:flex;gap:4px;margin-left:auto;align-self:stretch}
+.lab button{font:inherit;font-weight:500;color:var(--text);background:var(--panel2);border:1px solid var(--line2);border-radius:6px;padding:6px 12px;cursor:pointer;transition:background-color .15s ease-out,border-color .15s ease-out,color .15s ease-out}
+.lab button:hover{background:var(--hover);border-color:#45454d}
+.lab button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.lab button.primary{background:var(--accent2);border-color:var(--accent2);color:#fff;font-weight:600}
+.lab button.primary:hover{background:var(--accent);border-color:var(--accent)}
+.lab .lab-tabs button{background:transparent;border:0;border-radius:0;color:var(--faint);font-size:13px;padding:0 10px;box-shadow:inset 0 -2px 0 transparent;white-space:nowrap}
+.lab .lab-tabs button:hover{color:var(--text);background:transparent}
+.lab .lab-tabs button.on{color:var(--text);font-weight:600;box-shadow:inset 0 -2px 0 var(--accent)}
+.lab-panel{flex:1;min-height:0;overflow:auto;padding:20px}
+.lab-panel[hidden]{display:none}
+#p-console{padding:0;overflow:hidden}
+#root{height:100%}
+.box{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:20px;margin-bottom:16px;box-shadow:0 1px 2px rgba(0,0,0,.3)}
+.grid>.box{margin-bottom:0}
+.box h2{margin:0 0 4px;font-size:16px;font-weight:600;letter-spacing:-.01em}.box p{margin:0 0 12px;color:var(--muted)}
+textarea{width:100%;min-height:420px;font:12.5px/1.55 var(--mono);background:var(--out);color:#e4e4e7;border:1px solid var(--line2);border-radius:8px;padding:12px 14px;resize:vertical}
+textarea:focus,.lab input:focus,.lab select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(59,130,246,.14)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
+.msg{white-space:pre-wrap;border-radius:8px;padding:10px 14px;margin-top:12px;font-size:13px}
+.msg.ok{background:rgba(34,197,94,.12);border:1px solid rgba(34,197,94,.3);color:#bbf7d0}.msg.bad{background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.35);color:#fecaca}
+.lab input,.lab select{font:inherit;color:var(--text);background:var(--out);border:1px solid var(--line2);border-radius:6px;padding:6px 10px;max-width:100%}
+.lab input[type=checkbox]{accent-color:var(--accent);width:15px;height:15px;vertical-align:-2px;margin:0 6px 0 0}
+.lab label{color:var(--muted);font-size:13px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:16px}
+table.t{width:100%;border-collapse:collapse;font-size:12.5px;font-variant-numeric:tabular-nums}
+table.t th{text-align:left;color:var(--faint);font-weight:500;border-bottom:1px solid var(--line2);padding:8px 10px;position:sticky;top:0;background:var(--panel)}
+table.t td{border-bottom:1px solid var(--line);padding:6px 10px;vertical-align:top;word-break:break-word}
+.mono{font-family:var(--mono)}
+.tests li{list-style:none;padding:8px 12px;border-bottom:1px solid var(--line);display:flex;gap:12px}
+.tests{padding:0;margin:8px 0 0}
+.tests .s{width:56px;flex:none;font-weight:600;font-size:12px}.tests .pass{color:#86efac}.tests .fail{color:#fca5a5}.tests .run{color:#fcd34d}.tests .wait{color:var(--faint)}
+.tests .d{color:var(--muted);font-size:12px;white-space:pre-wrap;word-break:break-all}
+.tree{font:12.5px/1.55 var(--mono);color:#93c5fd;white-space:pre;max-height:300px;overflow:auto;background:var(--out);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+#offscreen{position:fixed;left:0;top:0;width:1100px;height:760px;transform:translateX(-30000px);overflow:hidden}
+@media (max-width:760px){
+  .lab-bar{padding:8px 12px 0;gap:8px}
+  .lab-tabs{margin-left:0;flex-basis:100%;overflow-x:auto;min-height:36px}
+  .lab-panel{padding:12px}
+}
+</style></head>
+<body>
+<div class="lab">
+  <div class="lab-bar">
+    <b>Server Console · Test Lab</b><span class="pill">Simulated server · nothing real is touched</span>
+    <nav class="lab-tabs" id="tabs">
+      <button data-p="console" class="on">Console</button><button data-p="config">Button Config</button>
+      <button data-p="audit">Audit Log</button><button data-p="selftest">Self-Test</button><button data-p="sim">Simulator Settings</button>
+    </nav>
+  </div>
+  <div class="lab-panel" id="p-console"><div id="root"></div></div>
+
+  <div class="lab-panel" id="p-config" hidden>
+    <div class="box">
+      <h2>Button Config (config.json)</h2>
+      <p>Edit the buttons here, press <b>Check</b>, then <b>Apply</b> to try them in the Console tab. When happy, <b>Download config.json</b> and put it next to the real app (the password is always removed from the download).</p>
+      <div class="row">
+        <button id="cfgCheck">Check</button><button class="primary" id="cfgApply">Apply</button>
+        <button id="cfgUndo">Undo changes</button><button id="cfgReset">Reset to default</button>
+        <span style="flex:1"></span>
+        <button id="cfgLoad">Load config.json…</button><input type="file" id="cfgFile" accept=".json,application/json" hidden>
+        <button id="cfgDownload">Download config.json</button>
+      </div>
+      <textarea id="cfgText" spellcheck="false" aria-label="config.json"></textarea>
+      <div id="cfgMsg"></div>
+    </div>
+    <div class="box">
+      <h2>Add a button</h2>
+      <p>Fills in the JSON above for you. Use {name} in the command plus an option list if technicians need to pick something.</p>
+      <div class="grid">
+        <label>Group<br><input id="abGroup" placeholder="e.g. Rack logs" list="abGroups"><datalist id="abGroups"></datalist></label>
+        <label>Button text<br><input id="abLabel" placeholder="e.g. Kernel version"></label>
+        <label>Command<br><input id="abCmd" placeholder="e.g. uname -a" class="mono" style="width:100%"></label>
+        <label>Dropdown (optional): name and options<br><input id="abInName" placeholder="rack" style="width:30%"> <input id="abInOpts" placeholder="rack01, rack02, rack03" style="width:66%"></label>
+        <label><input type="checkbox" id="abConfirm"> Ask "Are you sure?" before running</label>
+      </div>
+      <div class="row"><button id="abAdd">Add to config</button></div>
+      <div id="abMsg"></div>
+    </div>
+  </div>
+
+  <div class="lab-panel" id="p-audit" hidden>
+    <div class="box">
+      <h2>Audit Log</h2>
+      <p>The real app writes the same lines to <span class="mono">audit.log</span> next to the exe. Full outputs are in the Console's History tab.</p>
+      <div class="row"><button id="auExport">Export audit.log</button><button id="auClear">Clear</button><span id="auCount" style="color:#93a1b0"></span></div>
+      <div style="max-height:calc(100vh - 230px);overflow:auto"><table class="t"><thead><tr><th>Time</th><th>Technician</th><th>Event</th><th>Button</th><th>Exit</th><th>Time</th><th>Command / note</th></tr></thead><tbody id="auRows"></tbody></table></div>
+    </div>
+  </div>
+
+  <div class="lab-panel" id="p-selftest" hidden>
+    <div class="box">
+      <h2>Self-Test</h2>
+      <p>Runs automatic checks of the console logic against a separate simulated server (your Console tab is not touched).</p>
+      <div class="row"><button class="primary" id="stRun">Run all tests</button><span id="stSummary" style="font-weight:600"></span></div>
+      <ul class="tests" id="stList"></ul>
+    </div>
+  </div>
+
+  <div class="lab-panel" id="p-sim" hidden>
+    <div class="grid">
+      <div class="box"><h2>Login</h2>
+        <p>Password the simulated server accepts.</p>
+        <div class="row"><input id="smPw" class="mono"></div>
+        <div class="row"><label><input type="checkbox" id="smReject"> Reject every login (simulate wrong password)</label></div>
+      </div>
+      <div class="box"><h2>Connection</h2>
+        <div class="row"><button id="smDrop">Drop connection now</button></div>
+        <div class="row"><label><input type="checkbox" id="smDown"> Network down (reconnect attempts fail)</label></div>
+        <p style="margin-top:8px">The console should show amber “Reconnecting…”, then green again by itself.</p>
+      </div>
+      <div class="box"><h2>Speed</h2>
+        <div class="row"><label>Network latency (ms) <input type="number" id="smLat" min="0" max="5000" style="width:90px"></label></div>
+        <div class="row"><label>Command speed <select id="smSpeed"><option value="1">Real time</option><option value="3">3× faster</option><option value="10">10× faster</option></select></label></div>
+        <div class="row"><label>Default time limit (s) <input type="number" id="smTimeout" min="0" style="width:90px"></label></div>
+        <p>The time limit stops any command that runs longer (buttons can set their own "timeout"; 0 = none).</p>
+      </div>
+      <div class="box"><h2>Troubleshooting demo</h2>
+        <p>How each rack's test behaves in the Console's <b>Troubleshoot</b> tab.</p>
+        <table class="t"><thead><tr><th>Rack</th><th>Next tests</th><th>Offline</th></tr></thead><tbody id="smFaults"></tbody></table>
+        <p style="margin-top:8px">Offline = the "is it back online?" check keeps failing, so the attempt can't be finished.</p>
+      </div>
+      <div class="box"><h2>Simulated files</h2>
+        <div class="row"><button id="smReset">Reset files</button></div>
+        <div class="tree" id="smTree"></div>
+      </div>
+    </div>
+  </div>
+</div>
+<div id="offscreen"></div>
+__UI_CORE__
+<script>
+__SIM_JS__
+</script>
+<script>
+const DEFAULT_CONFIG = __DEFAULT_CONFIG__;
+const $ = id => document.getElementById(id);
+const clone = o => JSON.parse(JSON.stringify(o));
+const lab = { config: clone(DEFAULT_CONFIG) };
+const sim = new SimServer();
+const backend = new SimBackend(sim, () => lab.config);
+const ui = ConsoleUI($("root"), backend);
+
+/* tabs */
+$("tabs").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("on", x === b));
+  document.querySelectorAll(".lab-panel").forEach(p => (p.hidden = p.id !== "p-" + b.dataset.p));
+  if (b.dataset.p === "audit") renderAudit();
+  if (b.dataset.p === "sim") { renderTree(); renderFaults(); }
+});
+
+/* config editor */
+const cfgText = $("cfgText");
+function showCfg() { cfgText.value = JSON.stringify(lab.config, null, 2); }
+function cfgMsg(ok, text) { $("cfgMsg").innerHTML = ""; const d = document.createElement("div"); d.className = "msg " + (ok ? "ok" : "bad"); d.textContent = text; $("cfgMsg").appendChild(d); }
+function parseCfg() {
+  let c; try { c = JSON.parse(cfgText.value); }
+  catch (e) { const m = /position (\d+)/.exec(e.message); let where = ""; if (m) { const before = cfgText.value.slice(0, +m[1]); where = " (line " + (before.split("\n").length) + ")"; } cfgMsg(false, "Not valid JSON" + where + ": " + e.message + "\nTip: a missing comma, or an extra comma before } or ], is the usual cause."); return null; }
+  const errs = SC.validateConfig(c);
+  if (errs.length) { cfgMsg(false, errs.length + " problem" + (errs.length > 1 ? "s" : "") + ":\n• " + errs.join("\n• ")); return null; }
+  return c;
+}
+function countButtons(c) { return c.groups.reduce((n, g) => n + g.buttons.length, 0); }
+$("cfgCheck").onclick = () => { const c = parseCfg(); if (c) cfgMsg(true, "Looks good: " + c.groups.length + " groups, " + countButtons(c) + " buttons. Press Apply to try it."); };
+function applyConfig(c) {
+  const serverChanged = JSON.stringify(c.server) !== JSON.stringify(lab.config.server);
+  lab.config = c; if (serverChanged) backend.init();
+  ui.reload().then(() => ui.refreshStatus()); syncSimFields(); refreshGroups();
+}
+$("cfgApply").onclick = () => { const c = parseCfg(); if (!c) return; applyConfig(c); cfgMsg(true, "Applied: " + countButtons(c) + " buttons are now in the Console tab."); };
+$("cfgUndo").onclick = () => { showCfg(); cfgMsg(true, "Back to the config that is currently applied."); };
+$("cfgReset").onclick = () => { applyConfig(clone(DEFAULT_CONFIG)); showCfg(); cfgMsg(true, "Reset to the default config."); };
+function exportConfig(c) { const x = clone(c); if (x.server) { x.server.password = ""; if ("key_passphrase" in x.server) x.server.key_passphrase = ""; } return JSON.stringify(x, null, 2) + "\n"; }
+$("cfgDownload").onclick = () => { const c = parseCfg(); if (!c) return; download("config.json", exportConfig(c), "application/json"); cfgMsg(true, "Downloaded config.json (password left empty on purpose)."); };
+$("cfgLoad").onclick = () => $("cfgFile").click();
+$("cfgFile").onchange = async e => { const f = e.target.files[0]; if (!f) return; cfgText.value = await f.text(); e.target.value = ""; const c = parseCfg(); if (c) cfgMsg(true, "Loaded " + f.name + ". Press Apply to use it."); };
+function refreshGroups() { $("abGroups").innerHTML = ""; lab.config.groups.forEach(g => { const o = document.createElement("option"); o.value = g.name; $("abGroups").appendChild(o); }); }
+$("abAdd").onclick = () => {
+  const out = t => { $("abMsg").innerHTML = ""; const d = document.createElement("div"); d.className = "msg " + (t[0] ? "ok" : "bad"); d.textContent = t[1]; $("abMsg").appendChild(d); };
+  let c; try { c = JSON.parse(cfgText.value); } catch (e) { return out([0, "Fix the JSON above first (press Check)."]); }
+  const group = $("abGroup").value.trim(), label = $("abLabel").value.trim(), cmd = $("abCmd").value.trim(), iname = $("abInName").value.trim(), iopts = $("abInOpts").value.split(",").map(s => s.trim()).filter(Boolean);
+  if (!group || !label || !cmd) return out([0, "Group, button text and command are needed."]);
+  const b = { label, command: cmd };
+  if (iname) { if (!/^[A-Za-z_]\w*$/.test(iname)) return out([0, "Dropdown name: letters, numbers and _ only."]); if (!iopts.length) return out([0, "Add at least one option."]); b.inputs = [{ name: iname, label: iname[0].toUpperCase() + iname.slice(1), type: "select", options: iopts }]; if (!cmd.includes("{" + iname + "}")) b.command = cmd + " {" + iname + "}"; }
+  if ($("abConfirm").checked) b.confirm = true;
+  let g = (c.groups = c.groups || []).find(x => x.name === group); if (!g) c.groups.push(g = { name: group, buttons: [] });
+  g.buttons.push(b); cfgText.value = JSON.stringify(c, null, 2);
+  out([1, 'Added "' + label + '". Press Check, then Apply.']);
+};
+
+/* audit */
+function renderAudit() {
+  const tb = $("auRows"); tb.innerHTML = "";
+  backend.audit.slice().reverse().forEach(e => { const tr = document.createElement("tr"); [e.time, e.tech || "", e.event, e.label || "", e.exit ?? "", e.duration !== undefined ? e.duration.toFixed(1) + "s" : "", (e.cmd || "") + (e.note ? (e.cmd ? "  — " : "") + e.note : "")].forEach((v, i) => { const td = document.createElement("td"); td.textContent = v; if (i === 6) td.className = "mono"; tr.appendChild(td); }); tb.appendChild(tr); });
+  $("auCount").textContent = backend.audit.length + " entries";
+}
+backend.onChange = what => { if (what === "audit" && !$("p-audit").hidden) renderAudit(); };
+$("auExport").onclick = () => download("audit.log", backend.audit.map(e => backend.auditLine(e)).join("\r\n") + "\r\n");
+$("auClear").onclick = () => { backend.audit.length = 0; renderAudit(); };
+
+/* simulator settings */
+function syncSimFields() { $("smPw").value = sim.settings.password; $("smReject").checked = sim.settings.rejectLogins; $("smDown").checked = sim.settings.networkDown; $("smLat").value = sim.settings.latency; $("smSpeed").value = String(sim.settings.speed); $("smTimeout").value = (lab.config.app || {}).default_timeout ?? 300; }
+$("smPw").oninput = e => (sim.settings.password = e.target.value);
+$("smReject").onchange = e => (sim.settings.rejectLogins = e.target.checked);
+$("smDown").onchange = e => (sim.settings.networkDown = e.target.checked);
+$("smLat").oninput = e => (sim.settings.latency = Math.max(0, +e.target.value || 0));
+$("smSpeed").onchange = e => (sim.settings.speed = +e.target.value);
+$("smTimeout").oninput = e => { lab.config.app = lab.config.app || {}; lab.config.app.default_timeout = Math.max(0, +e.target.value || 0); showCfg(); };
+$("smDrop").onclick = () => { backend.drop(); ui.refreshStatus(); };
+$("smReset").onclick = () => { sim.reset(); renderTree(); };
+function renderFaults() {
+  const tb = $("smFaults"); tb.innerHTML = "";
+  for (let r = 1; r <= 8; r++) {
+    const rack = "rack0" + r, tr = document.createElement("tr");
+    const sel = document.createElement("select"); [[0, "Pass"], [1, "Fail once, then pass"], [2, "Fail twice, then pass"], [3, "Fail 3 times, then pass"], [99, "Always fail (escalates)"]].forEach(([v, t]) => { const o = document.createElement("option"); o.value = v; o.textContent = t; sel.appendChild(o); });
+    sel.value = String(sim.settings.faults[rack] || 0); sel.onchange = () => (sim.settings.faults[rack] = +sel.value);
+    const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = sim.settings.offline.includes(rack);
+    cb.onchange = () => { sim.settings.offline = sim.settings.offline.filter(x => x !== rack); if (cb.checked) sim.settings.offline.push(rack); };
+    const td = x => { const d = document.createElement("td"); if (typeof x === "string") d.textContent = x; else d.appendChild(x); return d; };
+    tr.append(td(rack), td(sel), td(cb)); tb.appendChild(tr);
+  }
+}
+function renderTree() { const lines = []; sim.walk("/exports").concat(["/var/log/syslog"]).forEach(p => { const n = sim.fs.get(p); const depth = p.split("/").length - 2; lines.push("  ".repeat(depth) + p.split("/").pop() + (n.dir ? "/" : "   " + humanB(n.size))); }); $("smTree").textContent = lines.join("\n"); }
+
+/* ======================= Self-tests ======================= */
+const TEST_CONFIG = (() => {
+  const c = clone(DEFAULT_CONFIG);
+  c.server.password = "";
+  c.app = Object.assign({}, c.app, { technicians: ["Ana", "Ben"] });
+  c.groups.push({ name: "Test only", buttons: [
+    { label: "Text box", command: "echo {txt}", inputs: [{ name: "txt", label: "Value", type: "text" }] },
+    { label: "Slow", command: "echo start; sleep 30; echo end", timeout: 1 },
+    { label: "Unsimulated", command: "awk '{print $1}' /etc/hostname" },
+    { label: "Ping self until stopped", command: "ping 127.0.0.1", timeout: 0 },
+  ] });
+  return c;
+})();
+function bid(cfg, label) { for (let g = 0; g < cfg.groups.length; g++) for (let b = 0; b < cfg.groups[g].buttons.length; b++) if (cfg.groups[g].buttons[b].label === label) return "g" + g + "b" + b; throw new Error("no button " + label); }
+const wait = ms => new Promise(r => setTimeout(r, ms));
+async function until(fn, ms, what) { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await fn()) return true; await wait(25); } throw new Error("timed out waiting for " + what); }
+function assert(c, msg) { if (!c) throw new Error(msg); }
+
+async function makeEnv() {
+  const s = new SimServer(); s.settings.latency = 5; s.settings.speed = 10;
+  const cfg = clone(TEST_CONFIG); const be = new SimBackend(s, () => cfg);
+  return { s, cfg, be, async login() { await be.connect("test123"); assert(be.state === "connected", "could not connect"); } };
+}
+async function runCollect(env, label, values, opts) {
+  opts = opts || {}; let out = "", chunks = 0;
+  const job = await env.be.run(bid(env.cfg, label), values || {}, t => { out += t; chunks++; }, opts.tech === undefined ? "Ana" : opts.tech);
+  if (opts.during) await opts.during(job, () => out);
+  const res = await job.done; return { res, out, chunks };
+}
+async function expectReject(env, label, values, tech) { try { await env.be.run(bid(env.cfg, label), values, () => {}, tech || "Ana"); } catch (e) { return e.message; } throw new Error("was NOT rejected: " + JSON.stringify(values)); }
+async function tsRun(env, unit) { let out = ""; const j = await env.be.troubleTest("rack-test", unit, t => (out += t), "Ana"); return { res: await j.done, out }; }
+async function tsSteps(env, unit, c) { for (let i = 0; i < c.steps.length; i++) { const r = await env.be.troubleStep("rack-test", unit, i, "Ana"); assert(r.ok, "step " + (i + 1) + " failed: " + (r.output || "")); c = r.case; } return c; }
+function defaults(env, label) { const b = env.be.findButton(bid(env.cfg, label)); const v = {}; b.inputs.forEach(i => (v[i.name] = i.default || (i.options[0] || {}).value || "")); return v; }
+
+const TESTS = [
+  ["Default config.json is valid", async () => { const e = SC.validateConfig(DEFAULT_CONFIG); assert(!e.length, e.join("; ")); return countButtons(DEFAULT_CONFIG) + " buttons"; }],
+  ["Your current config (Button Config tab) is valid", async () => { const e = SC.validateConfig(lab.config); assert(!e.length, e.join("; ")); return "ok"; }],
+  ["Config checker catches common mistakes", async () => {
+    const bad = clone(DEFAULT_CONFIG); delete bad.groups[0].buttons[0].command; bad.groups[1].buttons[0].inputs[0].default = "rack99"; bad.groups[1].buttons[1].inputs.push({ name: "unused", type: "select", options: ["a"] });
+    const e = SC.validateConfig(bad); assert(e.some(x => /missing "command"/.test(x)) && e.some(x => /default must be/.test(x)) && e.some(x => /never uses \{unused\}/.test(x)), e.join("; ")); return e.length + " problems found";
+  }],
+  ["Wrong password is refused", async () => { const env = await makeEnv(); await env.be.connect("nope"); assert(env.be.state === "need_password" && /Wrong/.test(env.be.message), env.be.message); assert(env.be.audit.some(a => a.event === "LOGIN_FAILED"), "not audited"); return env.be.message; }],
+  ["Correct password connects", async () => { const env = await makeEnv(); await env.login(); return env.be.message; }],
+  ["Every default button runs on the simulator", async () => {
+    const env = await makeEnv(); await env.login(); const done = [];
+    for (const g of DEFAULT_CONFIG.groups) for (const b of g.buttons) {
+      const live = b.timeout === 0;
+      const r = await runCollect(env, b.label, defaults(env, b.label), { during: live ? async (job) => { await wait(250); await env.be.stop(job.jobId); } : null });
+      assert(!/is not simulated/.test(r.out), b.label + ": " + r.out.slice(0, 120));
+      assert(live ? r.res.stopped : r.res.exit === 0, b.label + " exit " + r.res.exit + ": " + r.out.slice(0, 150));
+      done.push(b.label);
+    }
+    return done.length + " buttons OK";
+  }],
+  ["Rack log size: all racks is bigger than one rack", async () => {
+    const env = await makeEnv(); await env.login();
+    const a = await runCollect(env, "Rack log size", { rack: "*rack*" }), one = await runCollect(env, "Rack log size", { rack: "rack02" });
+    const kb = s => { const m = /([\d.]+)([KMG])\s+total/.exec(s); return m ? +m[1] * { K: 1, M: 1024, G: 1048576 }[m[2]] : NaN; };
+    assert(kb(a.out) > kb(one.out), a.out + " vs " + one.out); return a.out.trim() + " > " + one.out.trim();
+  }],
+  ['"Newest log files" shows exactly the number picked', async () => { const env = await makeEnv(); await env.login(); const r = await runCollect(env, "Newest log files", { rack: "*rack*", count: "5" }); const n = r.out.trim().split("\n").length; assert(n === 5, n + " lines"); return "5 lines"; }],
+  ['"Search rack logs" only returns matching lines', async () => { const env = await makeEnv(); await env.login(); const r = await runCollect(env, "Search rack logs", { rack: "rack03", term: "FAIL" }); const l = r.out.trim().split("\n"); assert(l.length && l.every(x => /fail/i.test(x) && x.includes("rack03")), r.out.slice(0, 200)); return l.length + " lines"; }],
+  ["Dropdown value that is not in the list is refused", async () => { const env = await makeEnv(); await env.login(); const m = await expectReject(env, "Rack log size", { rack: "*; rm -rf / #" }); assert(/pick one/.test(m), m); return m; }],
+  ["Command injection in a text box is blocked", async () => {
+    const env = await makeEnv(); await env.login(); const bad = ["a;id", "a|id", "a&&id", "$(id)", "`id`", "a\nid", "a b", "-rf", "../../etc/passwd", "'x'", ">out"];
+    for (const v of bad) await expectReject(env, "Text box", { txt: v });
+    assert(!env.be.runs.some(h => h.command), "something was sent");
+    const ok = await runCollect(env, "Text box", { txt: "rack01" }); assert(ok.out.trim() === "rack01", ok.out);
+    return bad.length + " attempts blocked, nothing sent";
+  }],
+  ["Technician must be one from the list", async () => { const env = await makeEnv(); await env.login(); const m = await expectReject(env, "Uptime", {}, "Mallory"); assert(/pick your name/.test(m), m); return m; }],
+  ["Stop sends Ctrl+C to tail -f", async () => {
+    const env = await makeEnv(); await env.login(); let t;
+    const r = await runCollect(env, "Live syslog", {}, { during: async (job, out) => { await until(() => out().split("\n").length > 31, 4000, "live lines"); t = Date.now(); await env.be.stop(job.jobId); } });
+    const took = Date.now() - t; assert(r.res.stopped && r.res.exit === 130 && took < 800 && /\^C/.test(r.out), JSON.stringify(r.res) + " " + took + "ms"); return "stopped in " + took + "ms, exit 130";
+  }],
+  ["Ping streams output while it runs", async () => { const env = await makeEnv(); await env.login(); const r = await runCollect(env, "Ping a device", { host: "10.0.0.1", count: "4" }); assert(r.chunks >= 5 && /4 received/.test(r.out), r.chunks + " chunks"); return r.chunks + " separate chunks"; }],
+  ["Time limit stops a long command", async () => { const env = await makeEnv(); await env.login(); const r = await runCollect(env, "Slow", {}); assert(r.res.timed_out && /start/.test(r.out) && !/end/.test(r.out), JSON.stringify(r.res)); return "stopped after " + r.res.duration.toFixed(1) + "s"; }],
+  ["Dropped connection: running command fails, app reconnects by itself", async () => {
+    const env = await makeEnv(); await env.login();
+    const r = await runCollect(env, "Ping self until stopped", {}, { during: async () => { await wait(150); env.be.drop(); } });
+    assert(r.res.error && /Connection lost/.test(r.res.error), JSON.stringify(r.res));
+    assert(env.be.state === "reconnecting", env.be.state);
+    await until(() => env.be.state === "connected", 4000, "reconnect");
+    const u = await runCollect(env, "Uptime"); assert(/load average/.test(u.out), u.out); return "reconnected, next run OK";
+  }],
+  ["Network down: retries until the network is back", async () => {
+    const env = await makeEnv(); await env.login(); env.s.settings.networkDown = true; env.be.drop();
+    await until(() => env.be.state === "error", 4000, "error state"); const msg = env.be.message;
+    env.s.settings.networkDown = false; await until(() => env.be.state === "connected", 6000, "recovery"); return msg;
+  }],
+  ["Unknown commands show the exact command that would be sent", async () => { const env = await makeEnv(); await env.login(); const r = await runCollect(env, "Unsimulated"); assert(/not simulated/.test(r.out) && r.out.includes("awk '{print $1}' /etc/hostname"), r.out); return "shows: awk '{print $1}' /etc/hostname"; }],
+  ["Audit log records connect, runs, stops and blocked input", async () => {
+    const env = await makeEnv(); await env.login(); await runCollect(env, "Uptime"); await expectReject(env, "Text box", { txt: "a;b" }); await runCollect(env, "Slow");
+    const ev = env.be.audit.map(a => a.event); ["CONNECT", "RUN", "REJECTED", "STOPPED"].forEach(e => assert(ev.includes(e), "missing " + e));
+    const line = env.be.auditLine(env.be.audit.find(a => a.event === "RUN")); assert(/technician="Ana"/.test(line) && /cmd=uptime/.test(line), line); return line;
+  }],
+  ["History saves technician, options, command and full output", async () => {
+    const env = await makeEnv(); await env.login(); await runCollect(env, "Newest log files", { rack: "*rack*", count: "10" }, { tech: "Ben" }); await runCollect(env, "Uptime");
+    const h = await env.be.history({ technician: "Ben" }); assert(h.total === 1, "filter by technician"); const r = await env.be.historyRun(h.runs[0].id);
+    assert(r.inputs.Rack === "All racks" && r.inputs["How many"] === "10" && /head -n 10/.test(r.command) && r.output.split("\n").filter(Boolean).length === 10 && r.status === "ok", JSON.stringify(r).slice(0, 200));
+    const q = await env.be.history({ q: "load average" }); assert(q.total === 1 && q.runs[0].button === "Uptime", "search in output");
+    const csv = env.be.csv({}); assert(csv.startsWith("﻿Run,Started") && csv.includes("Ben") && csv.includes("All racks"), "csv"); return "filters, search and CSV OK";
+  }],
+  ["Downloaded config.json never contains the password", async () => { const c = clone(DEFAULT_CONFIG); c.server.password = "s3cret!"; const t = exportConfig(c); assert(!t.includes("s3cret!") && /"password": ""/.test(t), t.slice(0, 200)); return "password removed"; }],
+  ["Troubleshoot: failing test opens attempt 1 and locks re-test", async () => {
+    const env = await makeEnv(); await env.login(); env.s.settings.faults.rack02 = 99;
+    const r = await tsRun(env, "rack02"); assert(r.res.case.status === "open" && r.res.case.attempt === 1 && /failure log/.test(r.out), JSON.stringify(r.res).slice(0, 150));
+    let m = ""; try { await env.be.troubleTest("rack-test", "rack02", () => {}, "Ana"); } catch (e) { m = e.message; } assert(/locked/.test(m), "not locked");
+    m = ""; try { await env.be.troubleStep("rack-test", "rack02", 1, "Ana"); } catch (e) { m = e.message; } assert(/in order/.test(m), "order not enforced");
+    return r.res.case.attempt_name + "; re-test locked; steps in order";
+  }],
+  ["Troubleshoot: finishing every step unlocks; pass closes the case", async () => {
+    const env = await makeEnv(); await env.login(); env.s.settings.faults.rack04 = 1;
+    let r = await tsRun(env, "rack04"); let c = await tsSteps(env, "rack04", r.res.case);
+    assert(c.can_test, "still locked: " + c.lock_reason);
+    r = await tsRun(env, "rack04"); assert(r.res.passed && r.res.case.status === "none" && r.res.case.last.status === "fixed", JSON.stringify(r.res).slice(0, 150));
+    return "fixed on attempt 1";
+  }],
+  ["Troubleshoot: 3 failed attempts escalate to an engineer", async () => {
+    const env = await makeEnv(); await env.login(); env.s.settings.faults.rack06 = 99; const names = [];
+    let r = await tsRun(env, "rack06");
+    for (let a = 1; a <= 3; a++) { names.push(r.res.case.attempt_name); if (a === 3) assert(/server/.test(r.res.case.steps[0].text), "default part not used"); await tsSteps(env, "rack06", r.res.case); r = await tsRun(env, "rack06"); }
+    assert(r.res.case.status === "escalated" && /call an engineer/.test(r.out), r.res.case.status);
+    let m = ""; try { await env.be.troubleTest("rack-test", "rack06", () => {}, "Ana"); } catch (e) { m = e.message; } assert(/engineer/.test(m), "escalated not locked");
+    const v = await env.be.troubleClose("rack-test", "rack06", "Ben"); assert(v.status === "none", "close failed");
+    const csv = env.be.troubleCsvText(); assert((csv.match(/step_done/g) || []).length >= 7 && /escalated/.test(csv), "case log incomplete");
+    return names.join(" → ") + " → engineer";
+  }],
+  ["Troubleshoot: offline unit fails the online check", async () => {
+    const env = await makeEnv(); await env.login(); env.s.settings.faults.rack07 = 99; env.s.settings.offline = ["rack07"];
+    const r = await tsRun(env, "rack07"); await env.be.troubleStep("rack-test", "rack07", 0, "Ana"); await env.be.troubleStep("rack-test", "rack07", 1, "Ana");
+    const v = await env.be.troubleStep("rack-test", "rack07", 2, "Ana"); assert(v.ok === false && !v.case.can_test && v.case.steps[2].failed, JSON.stringify(v).slice(0, 150));
+    return "check failed, test stays locked";
+  }],
+  ["Troubleshoot: a failure_map rule picks the part (when you add one)", async () => {
+    const env = await makeEnv(); env.cfg.troubleshooting.failure_map = [{ pattern: "DIMM_\\w+", part: "memory DIMM" }]; await env.login(); env.s.settings.faults.rack08 = 99;
+    let r = await tsRun(env, "rack08"); for (let a = 1; a < 3; a++) { await tsSteps(env, "rack08", r.res.case); r = await tsRun(env, "rack08"); }
+    assert(r.res.case.part === "memory DIMM" && /memory DIMM/.test(r.res.case.steps[0].text), JSON.stringify(r.res.case).slice(0, 200)); return r.res.case.steps[0].text;
+  }],
+  ["Screen: pick technician, click a button, see output", async () => {
+    const env = await makeEnv(); const host = $("offscreen"); host.innerHTML = '<div style="height:760px"></div>';
+    try { localStorage.removeItem("sc.selftest"); } catch (e) {}
+    const u = ConsoleUI(host.firstChild, env.be, { pollMs: 0, storeKey: "sc.selftest" }); const R = u.el;
+    await until(() => !R.modal.hidden && /Who is/.test(R.mtitle.textContent), 2000, "technician picker");
+    assert(R.mselect && !R.mselect.hidden && R.minput.hidden, "should be a list, not a text box");
+    R.mselect.value = "Ben"; R.mok.click();
+    await until(() => !R.modal.hidden && /Connect/.test(R.mtitle.textContent), 2000, "password box"); R.minput.value = "test123"; R.mok.click();
+    await until(() => env.be.state === "connected", 2000, "connected");
+    [...host.querySelectorAll(".sc-btn")].find(b => b.textContent === "Disk usage").click();
+    await until(() => /Filesystem/.test(R.out.textContent) && R.stop.disabled, 3000, "output");
+    assert(env.be.runs[0].technician === "Ben", "technician not recorded"); u.destroy(); return "output shown, technician recorded";
+  }],
+  ["Screen: risky button asks first, Cancel runs nothing", async () => {
+    const env = await makeEnv(); await env.login(); const host = $("offscreen"); host.innerHTML = '<div style="height:760px"></div>';
+    try { localStorage.setItem("sc.selftest", "Ana"); } catch (e) {}
+    const u = ConsoleUI(host.firstChild, env.be, { pollMs: 0, storeKey: "sc.selftest" }); await u.ready; const R = u.el;
+    [...host.querySelectorAll(".sc-btn")].find(b => b.textContent === "Restart log service").click();
+    await until(() => !R.modal.hidden, 2000, "confirm box"); const txt = R.mcmd.textContent; R.mcancel.click(); await wait(300);
+    assert(/systemctl restart rsyslog/.test(txt) && !env.be.runs.length, "ran anyway"); u.destroy(); return "asked, nothing ran";
+  }],
+  ["Screen: bad text is shown as an error and not sent", async () => {
+    const env = await makeEnv(); await env.login(); const host = $("offscreen"); host.innerHTML = '<div style="height:760px"></div>';
+    try { localStorage.setItem("sc.selftest", "Ana"); } catch (e) {}
+    const u = ConsoleUI(host.firstChild, env.be, { pollMs: 0, storeKey: "sc.selftest" }); await u.ready; const R = u.el;
+    [...host.querySelectorAll(".sc-btn")].find(b => b.textContent === "Text box").click();
+    host.querySelector('[data-in="txt"]').value = "x; reboot"; host.querySelector('[data-r2="run"]').click(); await wait(200);
+    const err = host.querySelector(".sc-errors").textContent; assert(/only letters/.test(err) && !env.be.runs.length, err); u.destroy(); return err.slice(2, 70) + "…";
+  }],
+];
+function renderTests(state) {
+  const ul = $("stList"); ul.innerHTML = "";
+  TESTS.forEach(([name], i) => { const st = state[i] || { s: "wait" }; const li = document.createElement("li"); li.dataset.status = st.s;
+    li.innerHTML = '<span class="s ' + st.s + '">' + { pass: "PASS", fail: "FAIL", run: "…", wait: "–" }[st.s] + "</span><div><div></div><div class='d'></div></div>";
+    li.querySelector("div div").textContent = (i + 1) + ". " + name; li.querySelector(".d").textContent = st.d || ""; ul.appendChild(li); });
+}
+async function runSelfTests() {
+  const state = []; renderTests(state); $("stRun").disabled = true; let pass = 0;
+  for (let i = 0; i < TESTS.length; i++) {
+    state[i] = { s: "run" }; renderTests(state);
+    try { const d = await Promise.race([TESTS[i][1](), wait(20000).then(() => { throw new Error("test took too long"); })]); state[i] = { s: "pass", d: d || "" }; pass++; }
+    catch (e) { state[i] = { s: "fail", d: e.message }; }
+    renderTests(state);
+  }
+  $("offscreen").innerHTML = "";
+  $("stSummary").textContent = pass + " / " + TESTS.length + " passed"; $("stSummary").style.color = pass === TESTS.length ? "#22c55e" : "#ef4444";
+  $("stRun").disabled = false; window.selfTestResult = { pass, total: TESTS.length, state };
+  return window.selfTestResult;
+}
+$("stRun").onclick = runSelfTests;
+renderTests([]);
+showCfg(); syncSimFields(); refreshGroups();
+</script>
+</body></html>

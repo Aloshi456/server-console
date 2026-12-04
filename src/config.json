@@ -1,0 +1,346 @@
+{
+  "_help": "Edit this file in Notepad, save, then restart Server Console (no rebuild needed). Technicians never type: every choice is a dropdown defined here. See README.txt.",
+  "server": {
+    "name": "Test server",
+    "host": "10.0.0.50",
+    "port": 22,
+    "username": "tech",
+    "auth": "password",
+    "password": "",
+    "key_file": "",
+    "key_passphrase": ""
+  },
+  "app": {
+    "port": 5000,
+    "open_browser": true,
+    "default_timeout": 300,
+    "use_pty": true,
+    "technicians": [
+      "Technician 1",
+      "Technician 2",
+      "Technician 3"
+    ],
+    "_technicians_help": "Names technicians pick from (click only). Leave the list empty [] to record the Windows login name automatically instead.",
+    "history_days": 365
+  },
+  "groups": [
+    {
+      "name": "System",
+      "buttons": [
+        {
+          "label": "Uptime",
+          "description": "How long the server has been running and its load.",
+          "command": "uptime"
+        },
+        {
+          "label": "Disk usage",
+          "description": "Free and used space on every disk.",
+          "command": "df -h"
+        },
+        {
+          "label": "Memory",
+          "description": "Free and used memory.",
+          "command": "free -h"
+        },
+        {
+          "label": "Who is logged in",
+          "description": "Users currently logged in to the server.",
+          "command": "who"
+        }
+      ]
+    },
+    {
+      "name": "Rack logs",
+      "buttons": [
+        {
+          "label": "Rack log size",
+          "description": "Total size of the log files for all racks or one rack.",
+          "command": "find /exports/{rack} -type f -path '*logs*' 2>/dev/null | xargs -r du -ch | tail -n 1",
+          "inputs": [
+            {
+              "name": "rack",
+              "label": "Rack",
+              "type": "select",
+              "default": "*rack*",
+              "options": [
+                {
+                  "label": "All racks",
+                  "value": "*rack*"
+                },
+                "rack01",
+                "rack02",
+                "rack03",
+                "rack04",
+                "rack05",
+                "rack06",
+                "rack07",
+                "rack08"
+              ]
+            }
+          ]
+        },
+        {
+          "label": "Newest log files",
+          "description": "The most recently changed log files, newest first.",
+          "command": "find /exports/{rack} -path '*logs*' -type f -printf '%TY-%Tm-%Td %TH:%TM  %10s  %p\\n' 2>/dev/null | sort -r | head -n {count}",
+          "inputs": [
+            {
+              "name": "rack",
+              "label": "Rack",
+              "type": "select",
+              "default": "*rack*",
+              "options": [
+                {
+                  "label": "All racks",
+                  "value": "*rack*"
+                },
+                "rack01",
+                "rack02",
+                "rack03",
+                "rack04",
+                "rack05",
+                "rack06",
+                "rack07",
+                "rack08"
+              ]
+            },
+            {
+              "name": "count",
+              "label": "How many",
+              "type": "select",
+              "default": "10",
+              "options": [
+                "5",
+                "10",
+                "20",
+                "50"
+              ]
+            }
+          ]
+        },
+        {
+          "label": "Search rack logs",
+          "description": "Find log lines containing a word. Shows the last 100 matches.",
+          "command": "grep -rni -- {term} /exports/{rack}/logs 2>/dev/null | tail -n 100",
+          "inputs": [
+            {
+              "name": "rack",
+              "label": "Rack",
+              "type": "select",
+              "default": "*rack*",
+              "options": [
+                {
+                  "label": "All racks",
+                  "value": "*rack*"
+                },
+                "rack01",
+                "rack02",
+                "rack03",
+                "rack04",
+                "rack05",
+                "rack06",
+                "rack07",
+                "rack08"
+              ]
+            },
+            {
+              "name": "term",
+              "label": "Look for",
+              "type": "select",
+              "default": "FAIL",
+              "options": [
+                "FAIL",
+                "ERROR",
+                "WARN",
+                "PASS",
+                "TIMEOUT"
+              ]
+            }
+          ]
+        },
+        {
+          "label": "Watch a rack log live",
+          "description": "Shows new lines of a rack's test.log as they are written. Press Stop when done.",
+          "command": "tail -n 20 -f /exports/{rack}/logs/test.log",
+          "timeout": 0,
+          "inputs": [
+            {
+              "name": "rack",
+              "label": "Rack",
+              "type": "select",
+              "options": [
+                "rack01",
+                "rack02",
+                "rack03",
+                "rack04",
+                "rack05",
+                "rack06",
+                "rack07",
+                "rack08"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Live views",
+      "buttons": [
+        {
+          "label": "Live syslog",
+          "description": "Follows the system log live. Press Stop when done.",
+          "command": "tail -n 30 -f /var/log/syslog 2>/dev/null || journalctl -n 30 -f",
+          "timeout": 0
+        }
+      ]
+    },
+    {
+      "name": "Network",
+      "buttons": [
+        {
+          "label": "Ping a device",
+          "description": "Checks that the server can reach another machine.",
+          "command": "ping -c {count} {host}",
+          "timeout": 120,
+          "inputs": [
+            {
+              "name": "host",
+              "label": "Device",
+              "type": "select",
+              "options": [
+                {
+                  "label": "Gateway (10.0.0.1)",
+                  "value": "10.0.0.1"
+                },
+                {
+                  "label": "File server (10.0.0.20)",
+                  "value": "10.0.0.20"
+                },
+                {
+                  "label": "rack01 BMC",
+                  "value": "rack01-bmc"
+                },
+                {
+                  "label": "rack02 BMC",
+                  "value": "rack02-bmc"
+                },
+                {
+                  "label": "localhost (self-check)",
+                  "value": "127.0.0.1"
+                }
+              ]
+            },
+            {
+              "name": "count",
+              "label": "Pings",
+              "type": "select",
+              "default": "4",
+              "options": [
+                "4",
+                "10",
+                "20"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Maintenance",
+      "buttons": [
+        {
+          "label": "Restart log service",
+          "description": "Restarts rsyslog (the logging service). Only use if logs stopped updating.",
+          "command": "sudo -n systemctl restart rsyslog && systemctl is-active rsyslog",
+          "confirm": "This restarts the logging service on the server. Logging pauses for a few seconds."
+        }
+      ]
+    }
+  ],
+  "troubleshooting": {
+    "_help": "Guided hardware fixes. When a test fails, the technician is walked through the attempts below in order. The test stays locked until every step of the current attempt is done. After the last attempt fails, the case goes to an engineer. {target} = the unit picked (e.g. rack03), {part} = the part to replace.",
+    "tests": [
+      {
+        "id": "rack-test",
+        "label": "Rack hardware test",
+        "description": "EXAMPLE - replace test_command with your real test. Passes when the command's exit code is 0.",
+        "target": {
+          "label": "Rack",
+          "options": [
+            "rack01",
+            "rack02",
+            "rack03",
+            "rack04",
+            "rack05",
+            "rack06",
+            "rack07",
+            "rack08"
+          ]
+        },
+        "test_command": "grep -q 'result: PASS' /exports/{target}/results/summary.txt && echo 'Test PASSED'",
+        "log_command": "tail -n 40 /exports/{target}/logs/test.log",
+        "timeout": 600
+      }
+    ],
+    "attempts": [
+      {
+        "name": "Attempt 1: Reboot",
+        "steps": [
+          {
+            "text": "Tell your lead that you are rebooting {target}."
+          },
+          {
+            "text": "Restart {target}: hold the power button for 5 seconds, wait 10 seconds, press it again."
+          },
+          {
+            "text": "Wait until {target} is back online, then press Check.",
+            "verify": "ping -c 1 -W 2 {target}-bmc",
+            "verify_label": "Check it is online"
+          }
+        ]
+      },
+      {
+        "name": "Attempt 2: Reseat",
+        "steps": [
+          {
+            "text": "Power off {target} and unplug both power cables."
+          },
+          {
+            "text": "Slide the server out and reseat the parts named in the failure log (memory, cards, cables). Push each one in firmly."
+          },
+          {
+            "text": "Slide the server back in, plug in power and switch it on."
+          },
+          {
+            "text": "Wait until {target} is back online, then press Check.",
+            "verify": "ping -c 1 -W 2 {target}-bmc",
+            "verify_label": "Check it is online"
+          }
+        ]
+      },
+      {
+        "name": "Attempt 3: Replace",
+        "steps": [
+          {
+            "text": "Get a replacement {part} from stock and write down its serial number."
+          },
+          {
+            "text": "Power off {target}, replace the {part}, then power it back on."
+          },
+          {
+            "text": "Wait until {target} is back online, then press Check.",
+            "verify": "ping -c 1 -W 2 {target}-bmc",
+            "verify_label": "Check it is online"
+          }
+        ]
+      }
+    ],
+    "failure_map": [],
+    "_failure_map_help": "To be filled in: [{\"pattern\": \"text found in the failure log\", \"part\": \"part to replace\"}]. The first match decides the {part} for the replace attempt.",
+    "parts": [],
+    "_parts_help": "Optional click-only list of parts the technician can pick when no failure_map entry matches. Leave [] to use default_part.",
+    "engineers": [],
+    "_engineers_help": "Names (from app.technicians) allowed to close an escalated case. Leave [] to let anyone close it after a warning.",
+    "default_part": "server"
+  }
+}

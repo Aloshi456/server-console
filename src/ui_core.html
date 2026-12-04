@@ -1,0 +1,815 @@
+<style>
+/* Server Console UI — design tokens map to Tailwind's zinc neutrals + one blue accent.
+   Spacing on the 4px scale, radii: 6px controls (rounded-md), 8px cards (rounded-lg), 12px dialogs (rounded-xl). */
+.sc{position:relative;color-scheme:dark;
+  --bg:#09090b;          /* zinc-950 */
+  --panel:#111113;       /* between zinc-950/900: card surface */
+  --panel2:#1c1c1f;      /* raised controls */
+  --hover:#27272a;       /* zinc-800 */
+  --line:#232327;        /* hairline */
+  --line2:#34343a;       /* control border */
+  --text:#f4f4f5;        /* zinc-100 */
+  --muted:#a1a1aa;       /* zinc-400 */
+  --faint:#71717a;       /* zinc-500 */
+  --accent:#3b82f6;      /* blue-500 */
+  --accent2:#2563eb;     /* blue-600 */
+  --accent-soft:rgba(59,130,246,.14);
+  --accent-text:#93c5fd; /* blue-300 */
+  --ok:#22c55e;--ok-soft:rgba(34,197,94,.12);--ok-text:#86efac;
+  --warn:#f59e0b;--warn-soft:rgba(245,158,11,.12);--warn-text:#fcd34d;
+  --err:#ef4444;--err-soft:rgba(239,68,68,.12);--err-text:#fca5a5;
+  --out:#060607;         /* terminal well */
+  --mono:"Cascadia Mono","Cascadia Code",Consolas,ui-monospace,Menlo,monospace;
+  display:flex;flex-direction:column;height:100%;min-height:0;background:var(--bg);color:var(--text);
+  font:14px/1.5 "Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,Roboto,"Helvetica Neue",Arial,sans-serif;
+  -webkit-font-smoothing:antialiased}
+.sc *{box-sizing:border-box}
+.sc ::-webkit-scrollbar{width:10px;height:10px}
+.sc ::-webkit-scrollbar-thumb{background:#2e2e33;border-radius:8px;border:2px solid transparent;background-clip:padding-box}
+.sc ::-webkit-scrollbar-thumb:hover{background-color:#3f3f46}
+.sc ::-webkit-scrollbar-track{background:transparent}
+
+/* Controls */
+.sc button{font:inherit;font-weight:500;color:var(--text);background:var(--panel2);border:1px solid var(--line2);border-radius:6px;padding:6px 12px;cursor:pointer;line-height:1.4;
+  transition:background-color .15s ease-out,border-color .15s ease-out,color .15s ease-out,box-shadow .15s ease-out}
+.sc button:hover:not(:disabled){background:var(--hover);border-color:#45454d}
+.sc button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.sc button:disabled{opacity:.4;cursor:not-allowed}
+.sc button.primary{background:var(--accent2);border-color:var(--accent2);color:#fff;font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.4),0 0 0 1px rgba(255,255,255,.06) inset}
+.sc button.primary:hover:not(:disabled){background:var(--accent);border-color:var(--accent)}
+.sc button.danger{background:#b91c1c;border-color:#b91c1c;color:#fff;font-weight:600}
+.sc button.danger:hover:not(:disabled){background:#dc2626;border-color:#dc2626}
+.sc button.danger:disabled,.sc button.primary:disabled{background:transparent;border-color:var(--line2);color:var(--muted);box-shadow:none}
+.sc input,.sc select{font:inherit;color:var(--text);background:var(--out);border:1px solid var(--line2);border-radius:6px;padding:6px 10px;min-width:0;height:34px;
+  transition:border-color .15s ease-out,box-shadow .15s ease-out}
+.sc select{padding-right:6px;cursor:pointer}
+.sc input::placeholder{color:var(--faint)}
+.sc input:hover,.sc select:hover{border-color:#45454d}
+.sc input:focus,.sc select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+
+/* Header */
+.sc-top{display:flex;align-items:center;gap:12px;padding:10px 16px;background:var(--bg);border-bottom:1px solid var(--line);flex-wrap:nowrap;min-height:56px}
+.sc-top>*{flex:none}.sc-top>.sc-grow{flex:1}.sc-top>.sc-target,.sc-top>.sc-status{flex:0 1 auto}
+.sc-brand{display:flex;align-items:center;gap:10px;font-weight:600;font-size:15px;letter-spacing:-.01em;margin-right:8px;white-space:nowrap}
+.sc-brand::before{content:"";width:22px;height:22px;border-radius:6px;flex:none;
+  background:linear-gradient(135deg,#3b82f6,#1d4ed8);box-shadow:0 0 0 1px rgba(255,255,255,.12) inset,0 4px 12px rgba(37,99,235,.35);
+  -webkit-mask:none}
+.sc-target{color:var(--faint);font-family:var(--mono);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.sc-grow{flex:1}
+.sc-status{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);max-width:340px;min-width:0;height:32px;padding:0 12px;border:1px solid var(--line);border-radius:999px;background:var(--panel)}
+.sc-status>span:last-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sc-dot{width:8px;height:8px;border-radius:50%;background:var(--faint);flex:none;box-shadow:0 0 0 3px rgba(113,113,122,.2)}
+.sc-dot.connected{background:var(--ok);box-shadow:0 0 0 3px rgba(34,197,94,.2),0 0 8px rgba(34,197,94,.6)}
+.sc-dot.connecting,.sc-dot.reconnecting{background:var(--warn);box-shadow:0 0 0 3px rgba(245,158,11,.2);animation:scpulse 1.2s ease-in-out infinite}
+.sc-dot.error,.sc-dot.need_password{background:var(--err);box-shadow:0 0 0 3px rgba(239,68,68,.2)}
+@keyframes scpulse{50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){.sc-dot{animation:none !important}.sc button,.sc input,.sc select{transition:none}}
+.sc-tech{font-size:13px;height:32px;border-radius:999px !important;padding:0 12px !important;background:transparent !important;color:var(--muted) !important;font-weight:400 !important}
+.sc-tech b{color:var(--text);font-weight:600}
+.sc-tech:hover{color:var(--text) !important;background:var(--panel2) !important}
+
+/* Segmented view switch */
+.sc-tabs{display:flex;gap:2px;padding:3px;background:var(--panel);border:1px solid var(--line);border-radius:8px}
+.sc-tabs button{background:transparent;border-color:transparent;color:var(--muted);padding:4px 12px;border-radius:6px;font-size:13px}
+.sc-tabs button:hover:not(:disabled){background:var(--panel2);border-color:transparent;color:var(--text)}
+.sc-tabs button.on,.sc-tabs button.on:hover:not(:disabled){background:var(--hover);border-color:var(--line2);color:var(--text);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.5)}
+.sc-tabs button[hidden]{display:none}
+
+/* Console view */
+.sc-body{display:flex;flex:1;min-height:0}
+.sc-side{width:264px;flex:none;overflow:auto;background:var(--bg);border-right:1px solid var(--line);padding:12px 8px 16px}
+.sc-filter{width:100%;margin:0 0 4px}
+.sc-gname{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--faint);margin:16px 8px 4px;font-weight:600}
+.sc-btn{display:block;width:100%;text-align:left;margin-bottom:1px;padding:7px 10px !important;background:transparent !important;border-color:transparent !important;color:#d4d4d8 !important;font-weight:400 !important;border-radius:6px}
+.sc-btn:hover:not(:disabled){background:var(--panel2) !important;color:var(--text) !important}
+.sc-btn.active,.sc-btn.active:hover:not(:disabled){background:var(--accent-soft) !important;color:#dbeafe !important;font-weight:500 !important;box-shadow:inset 2px 0 0 var(--accent)}
+.sc-btn.risky::after{content:"⚠";float:right;color:var(--warn);font-size:12px;opacity:.9}
+.sc-main{flex:1;display:flex;flex-direction:column;min-width:0;padding:16px 20px;gap:12px}
+.sc-banner{background:var(--err-soft);border:1px solid rgba(239,68,68,.35);color:var(--err-text);border-radius:8px;padding:12px 16px;white-space:pre-wrap}
+.sc-card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px 20px;box-shadow:0 1px 2px rgba(0,0,0,.3)}
+.sc-card h2{margin:0 0 4px;font-size:18px;font-weight:600;letter-spacing:-.015em}
+.sc-desc{color:var(--muted);margin:0 0 12px}
+.sc-empty{color:var(--faint)}
+.sc-form{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px 16px;margin:12px 0}
+.sc-field label{display:block;font-size:12px;color:var(--muted);margin-bottom:4px;font-weight:500}
+.sc-field input,.sc-field select{width:100%}
+.sc-field.bad input,.sc-field.bad select{border-color:var(--err);box-shadow:0 0 0 3px var(--err-soft)}
+.sc-hint{font-size:12px;color:var(--faint);margin-top:4px}
+.sc-cmd{font-family:var(--mono);font-size:12.5px;background:var(--out);border:1px solid var(--line);border-radius:6px;padding:8px 12px;color:var(--accent-text);overflow-x:auto;white-space:pre}
+.sc-cmd b{color:var(--warn-text);font-weight:normal}
+.sc-actions{display:flex;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap}
+.sc-actions button.primary,.sc-actions button.danger{padding:7px 16px}
+.sc-errors{color:var(--err-text);margin-top:8px;white-space:pre-wrap;font-size:13px}
+.sc-errors:empty{display:none}
+.sc-outbar{display:flex;align-items:center;gap:8px;min-height:32px}
+.sc-outbar button{padding:4px 12px;font-size:13px}
+.sc-runinfo{color:var(--muted);font-size:13px;font-weight:500;font-variant-numeric:tabular-nums;display:inline-flex;align-items:center;gap:8px}
+.sc-runinfo::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--faint)}
+.sc-runinfo.ok{color:var(--ok-text)}.sc-runinfo.ok::before{background:var(--ok)}
+.sc-runinfo.bad{color:var(--err-text)}.sc-runinfo.bad::before{background:var(--err)}
+.sc-runinfo.run{color:var(--warn-text)}.sc-runinfo.run::before{background:var(--warn);animation:scpulse 1.2s ease-in-out infinite}
+.sc-out{flex:1;min-height:160px;margin:0;overflow:auto;background:var(--out);border:1px solid var(--line);border-radius:8px;padding:14px 16px;font:13px/1.55 var(--mono);color:#e4e4e7;white-space:pre-wrap;word-break:break-all;box-shadow:inset 0 1px 3px rgba(0,0,0,.4)}
+.sc-out .c{color:var(--accent-text);font-weight:600}.sc-out .i{color:var(--faint)}.sc-out .e{color:var(--err-text)}
+
+/* Dialog + toast */
+.sc-modal{position:absolute;inset:0;background:rgba(0,0,0,.6);-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;z-index:50;padding:16px}
+.sc-modal[hidden]{display:none}
+.sc-dialog{background:var(--panel);border:1px solid var(--line2);border-radius:12px;padding:24px;width:448px;max-width:100%;box-shadow:0 25px 50px -12px rgba(0,0,0,.7);animation:scin .18s ease-out}
+@keyframes scin{from{opacity:0;transform:translateY(6px) scale(.98)}}
+.sc-dialog h3{margin:0 0 8px;font-size:17px;font-weight:600;letter-spacing:-.01em}
+.sc-dialog p{margin:0 0 16px;color:var(--muted);white-space:pre-wrap;line-height:1.6}
+.sc-dialog .sc-cmd{margin-bottom:16px;white-space:pre-wrap}
+.sc-dialog input,.sc-dialog select{width:100%;margin-bottom:20px;height:38px}
+.sc-dialog .row{display:flex;justify-content:flex-end;gap:8px}
+.sc-dialog .row button{padding:7px 16px}
+.sc-toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:var(--hover);color:var(--text);border:1px solid var(--line2);padding:8px 16px;border-radius:8px;z-index:60;font-size:13px;box-shadow:0 10px 15px -3px rgba(0,0,0,.5);animation:scin .18s ease-out}
+
+/* History view */
+.sc-hist{flex:1;display:flex;flex-direction:column;min-height:0;padding:16px 20px;gap:12px}
+.sc-hist[hidden],.sc-body[hidden]{display:none}
+.sc-hfilters{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 16px}
+.sc-hfilters label{display:flex;flex-direction:column;font-size:12px;color:var(--muted);font-weight:500;gap:4px}
+.sc-hfilters label input,.sc-hfilters label select{font-size:14px;font-weight:400}
+.sc-hsplit{flex:1;display:flex;gap:12px;min-height:0}
+.sc-htable{flex:1.2;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:8px;min-width:0}
+.sc-htable table{width:100%;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+.sc-htable th{position:sticky;top:0;background:var(--panel);text-align:left;padding:10px 12px;font-size:12px;font-weight:500;color:var(--faint);border-bottom:1px solid var(--line2);white-space:nowrap}
+.sc-htable td{padding:8px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+.sc-htable tbody tr{cursor:pointer;transition:background-color .1s ease-out}
+.sc-htable tbody tr:hover{background:rgba(255,255,255,.03)}
+.sc-htable tbody tr.on{background:var(--accent-soft);box-shadow:inset 2px 0 0 var(--accent)}
+.sc-htable td.mono{font-family:var(--mono);font-size:12px;color:var(--accent-text);word-break:break-all}
+.sc-hcount{color:var(--faint);font-size:12px;padding:10px 12px}
+.sc-st{font-weight:500}
+.sc-st.ok{color:var(--ok-text)}.sc-st.failed,.sc-st.error{color:var(--err-text)}.sc-st.rejected{color:#fda4af}.sc-st.stopped,.sc-st.timeout{color:var(--warn-text)}
+.sc-hdetail{flex:1;display:flex;flex-direction:column;gap:12px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px 20px;min-width:0;overflow:auto}
+.sc-meta{display:grid;grid-template-columns:112px 1fr;gap:6px 12px;font-size:13px;margin:0;font-variant-numeric:tabular-nums}
+.sc-meta dt{color:var(--faint)}.sc-meta dd{margin:0;word-break:break-all}
+.sc-hdetail .sc-out{min-height:200px}
+
+/* Troubleshoot view */
+.sc-ts{flex:1;display:flex;flex-direction:column;min-height:0;padding:16px 20px;gap:12px}
+.sc-ts[hidden]{display:none}
+.sc-tsgrid{flex:1;display:flex;gap:16px;min-height:0}
+.sc-tsleft{flex:1.1;overflow:auto;min-width:0}
+.sc-tsright{flex:1;display:flex;flex-direction:column;gap:8px;min-width:0}
+.sc-tsbadge{align-self:flex-end;font-size:12px;font-weight:600;height:34px;display:inline-flex;align-items:center;padding:0 12px;border-radius:999px;background:var(--panel2);border:1px solid var(--line2);color:var(--muted)}
+.sc-tsbadge.open{background:var(--warn-soft);border-color:rgba(245,158,11,.35);color:var(--warn-text)}
+.sc-tsbadge.escalated{background:var(--err-soft);border-color:rgba(239,68,68,.4);color:var(--err-text)}
+.sc-open{display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:13px;color:var(--faint)}
+.sc-open .sc-gname{margin:0 4px 0 0 !important}
+.sc-chip{font-size:12px !important;padding:2px 10px !important;border-radius:999px !important}
+.sc-chip.open{border-color:rgba(245,158,11,.4) !important;color:var(--warn-text);background:var(--warn-soft) !important}
+.sc-chip.escalated{border-color:rgba(239,68,68,.4) !important;color:var(--err-text);background:var(--err-soft) !important}
+.sc-dots{display:flex;gap:4px;flex-wrap:wrap;margin-bottom:16px;align-items:center}
+.sc-dotstep{font-size:12px;font-weight:500;padding:3px 10px;border-radius:999px;border:1px solid var(--line2);color:var(--faint);position:relative}
+.sc-dotstep+.sc-dotstep{margin-left:14px}
+.sc-dotstep+.sc-dotstep::before{content:"";position:absolute;left:-15px;top:50%;width:12px;height:1px;background:var(--line2)}
+.sc-dotstep.past{background:var(--panel2);color:var(--muted)}
+.sc-dotstep.now{background:var(--accent-soft);border-color:var(--accent);color:#dbeafe;font-weight:600}
+.sc-dotstep.esc{background:var(--err-soft);border-color:var(--err);color:var(--err-text);font-weight:600}
+.sc-part{background:var(--panel2);border:1px solid var(--line2);border-radius:8px;padding:12px 16px;margin:8px 0 12px}
+.sc-steps{list-style:none;padding:0;margin:12px 0;display:flex;flex-direction:column;gap:8px}
+.sc-steps li{display:flex;gap:12px;align-items:flex-start;padding:12px 16px;border:1px solid var(--line);border-radius:8px;background:var(--bg);opacity:.55;transition:opacity .15s ease-out,border-color .15s ease-out}
+.sc-steps li.next{opacity:1;border-color:var(--accent);background:var(--panel);box-shadow:0 0 0 3px var(--accent-soft)}
+.sc-steps li.done{opacity:1;border-color:rgba(34,197,94,.3);background:var(--ok-soft)}
+.sc-check{flex:none;width:24px;height:24px;border-radius:50%;display:flex;align-items:center;justify-content:center;border:1.5px solid var(--line2);font-weight:600;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.sc-steps li.done .sc-check{background:var(--ok);border-color:var(--ok);color:#052e16}
+.sc-steps li.next .sc-check{border-color:var(--accent);color:var(--accent-text)}
+.sc-stepbody{flex:1;display:flex;flex-direction:column;gap:8px;align-items:flex-start;padding-top:1px}
+.sc-hint.bad{color:var(--err-text)}
+.sc-mini{margin:0;max-height:140px;overflow:auto;background:var(--out);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font:12px/1.5 var(--mono);color:#d4d4d8;white-space:pre-wrap;align-self:stretch}
+.sc-lock{font-size:13px;color:var(--faint)}
+.sc-timeline{margin-top:16px;padding-top:12px;border-top:1px solid var(--line);font:12px/1.7 var(--mono);color:var(--faint);font-variant-numeric:tabular-nums}
+.sc-timeline:empty{display:none}
+.sc-timeline .sc-gname{font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;margin:0 0 4px}
+.sc-timeline .k-test_fail,.sc-timeline .k-escalated,.sc-timeline .k-verify_fail{color:var(--err-text)}.sc-timeline .k-test_pass,.sc-timeline .k-verify_pass{color:var(--ok-text)}
+.sc details summary{cursor:pointer;color:var(--muted);font-size:13px;margin:12px 0 4px}
+.sc details summary:hover{color:var(--text)}
+
+/* Narrow windows / phones */
+@media (max-width:760px){
+  .sc-top{gap:8px;padding:8px 12px;flex-wrap:wrap}
+  .sc-target{display:none}
+  .sc-tabs{order:5;flex-basis:100%;overflow-x:auto}
+  .sc-tabs button{flex:1}
+  .sc-status{max-width:none;flex:1}
+  .sc-tsgrid,.sc-hsplit{flex-direction:column}
+  .sc-body{flex-direction:column}
+  .sc-side{width:auto;max-height:38vh;border-right:0;border-bottom:1px solid var(--line)}
+  .sc-main,.sc-hist,.sc-ts{padding:12px}
+  .sc-card,.sc-hdetail{padding:16px}
+}
+</style>
+<script>
+/* ---------- Shared logic (mirrored in server_console.py) ---------- */
+const SC = (() => {
+  const SAFE_RE = /^[A-Za-z0-9._:@,+=\/-]*$/;
+  const NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+  const PH_RE = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+  function quote(s) {
+    if (s === "") return "''";
+    if (/^[\w@%+=:,.\/-]+$/.test(s)) return s;
+    return "'" + s.replace(/'/g, "'\"'\"'") + "'";
+  }
+  function normOptions(opts) {
+    return (opts || []).map(o => (typeof o === "string" ? { label: o, value: o } : { label: String(o.label ?? o.value), value: String(o.value) }));
+  }
+  // Give every button a stable id "g<group>b<button>" and normalised inputs.
+  function buttons(cfg) {
+    const list = [];
+    (cfg.groups || []).forEach((g, gi) => (g.buttons || []).forEach((b, bi) => {
+      list.push({ ...b, id: "g" + gi + "b" + bi, group: g.name,
+        inputs: (b.inputs || []).map(i => ({ ...i, type: i.type || "text", options: normOptions(i.options) })) });
+    }));
+    return list;
+  }
+  function validateConfig(cfg) {
+    const errs = [];
+    if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) return ["The config must be a JSON object { ... }."];
+    const s = cfg.server;
+    if (!s || typeof s !== "object") errs.push('Missing "server" section.');
+    else {
+      if (!s.host || typeof s.host !== "string") errs.push('server.host is missing (the server IP or name).');
+      if (!s.username || typeof s.username !== "string") errs.push("server.username is missing.");
+      if (s.auth && !["password", "key"].includes(s.auth)) errs.push('server.auth must be "password" or "key".');
+      if (s.auth === "key" && !s.key_file) errs.push('server.auth is "key" but server.key_file is empty.');
+      if (s.port !== undefined && !(Number.isInteger(s.port) && s.port > 0 && s.port < 65536)) errs.push("server.port must be a number like 22.");
+    }
+    const ts = cfg.troubleshooting;
+    if (ts !== undefined) {
+      if (!ts || typeof ts !== "object" || Array.isArray(ts)) errs.push('"troubleshooting" must be an object.');
+      else {
+        const tests = Array.isArray(ts.tests) ? ts.tests : (errs.push("troubleshooting.tests must be a list."), []);
+        const ids = new Set();
+        tests.forEach((x, i) => {
+          const tl = "Troubleshooting test " + (i + 1);
+          if (!x || typeof x !== "object") { errs.push(tl + ": must be an object."); return; }
+          if (!x.id || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(String(x.id).replace(/-/g, "_"))) errs.push(tl + ': "id" must be a short name like "rack-test".');
+          else if (ids.has(x.id)) errs.push(tl + ': duplicate id "' + x.id + '".'); ids.add(x.id);
+          ["label", "test_command"].forEach(k => { if (!x[k] || typeof x[k] !== "string") errs.push(tl + ': missing "' + k + '".'); });
+          if (!x.target || typeof x.target !== "object" || !Array.isArray(x.target.options) || !x.target.options.length) errs.push(tl + ': "target" needs an "options" list (the units a technician can pick, e.g. racks).');
+        });
+        const atts = ts.attempts;
+        if (tests.length && (!Array.isArray(atts) || !atts.length)) errs.push("troubleshooting.attempts must be a list with at least one attempt.");
+        (Array.isArray(atts) ? atts : []).forEach((a, i) => {
+          const al = "Troubleshooting attempt " + (i + 1);
+          if (!a || typeof a !== "object" || !a.name) { errs.push(al + ': needs a "name".'); return; }
+          if (!Array.isArray(a.steps) || !a.steps.length) { errs.push(al + ': needs a non-empty "steps" list.'); return; }
+          a.steps.forEach((st, j) => { if (!st || typeof st.text !== "string" || !st.text) errs.push(al + ", step " + (j + 1) + ': needs "text".'); });
+        });
+        const fm = ts.failure_map === undefined ? [] : ts.failure_map;
+        if (!Array.isArray(fm)) errs.push("troubleshooting.failure_map must be a list (it can be empty: []).");
+        else fm.forEach((m, i) => { if (!m || !m.pattern || !m.part) errs.push("troubleshooting.failure_map entry " + (i + 1) + ' needs "pattern" and "part".'); else { try { new RegExp(m.pattern, "i"); } catch (e) { errs.push("troubleshooting.failure_map entry " + (i + 1) + ": pattern is not a valid regular expression."); } } });
+        if (ts.parts !== undefined && !Array.isArray(ts.parts)) errs.push("troubleshooting.parts must be a list (it can be empty: []).");
+      }
+    }
+    const ap = cfg.app || {};
+    if (ap.technicians !== undefined && !(Array.isArray(ap.technicians) && ap.technicians.every(t => typeof t === "string" && t.trim()))) errs.push('app.technicians must be a list of names, e.g. ["Ali", "Sam"] (or [] to use the Windows login).');
+    if (!Array.isArray(cfg.groups) || !cfg.groups.length) { errs.push('"groups" must be a list with at least one group.'); return errs; }
+    cfg.groups.forEach((g, gi) => {
+      const gl = 'Group ' + (gi + 1) + (g && g.name ? ' "' + g.name + '"' : "");
+      if (!g || typeof g !== "object") { errs.push(gl + ": must be an object."); return; }
+      if (!g.name || typeof g.name !== "string") errs.push(gl + ': missing "name".');
+      if (!Array.isArray(g.buttons) || !g.buttons.length) { errs.push(gl + ': "buttons" must be a non-empty list.'); return; }
+      const labels = new Set();
+      g.buttons.forEach((b, bi) => {
+        const bl = gl + ", button " + (bi + 1) + (b && b.label ? ' "' + b.label + '"' : "");
+        if (!b || typeof b !== "object") { errs.push(bl + ": must be an object."); return; }
+        if (!b.label || typeof b.label !== "string") errs.push(bl + ': missing "label".');
+        else if (labels.has(b.label)) errs.push(bl + ": duplicate label in this group."); else labels.add(b.label);
+        if (!b.command || typeof b.command !== "string") { errs.push(bl + ': missing "command".'); return; }
+        if (b.timeout !== undefined && !(typeof b.timeout === "number" && b.timeout >= 0)) errs.push(bl + ": timeout must be a number of seconds (0 = no limit).");
+        if (b.inputs !== undefined && !Array.isArray(b.inputs)) { errs.push(bl + ': "inputs" must be a list.'); return; }
+        const names = new Set();
+        (b.inputs || []).forEach((i, ii) => {
+          const il = bl + ", input " + (ii + 1);
+          if (!i || typeof i !== "object") { errs.push(il + ": must be an object."); return; }
+          if (!i.name || !NAME_RE.test(i.name)) { errs.push(il + ': "name" must be letters/numbers/_ (e.g. "rack").'); return; }
+          if (names.has(i.name)) errs.push(il + ': duplicate name "' + i.name + '".'); names.add(i.name);
+          const t = i.type || "text";
+          if (!["text", "select"].includes(t)) errs.push(il + ': type must be "text" or "select".');
+          if (t === "select") {
+            if (!Array.isArray(i.options) || !i.options.length) errs.push(il + ': a select needs a non-empty "options" list.');
+            else {
+              const vals = normOptions(i.options).map(o => o.value);
+              if (vals.some(v => /[\n\r\x00]/.test(v))) errs.push(il + ": option values can't contain line breaks.");
+              if (i.default !== undefined && !vals.includes(String(i.default))) errs.push(il + ": default must be one of the option values.");
+            }
+          }
+          if (i.pattern !== undefined) { try { new RegExp("^(?:" + i.pattern + ")$"); } catch (e) { errs.push(il + ": pattern is not a valid regular expression."); } }
+          if (!b.command.includes("{" + i.name + "}")) errs.push(il + ': command never uses {' + i.name + '}.');
+        });
+      });
+    });
+    return errs;
+  }
+  // Check user-entered values. Returns {ok, values (shell-ready), errors}.
+  function validateValues(btn, raw) {
+    const out = {}, errors = [];
+    (btn.inputs || []).forEach(inp => {
+      const label = inp.label || inp.name;
+      let v = raw && raw[inp.name] !== undefined && raw[inp.name] !== null ? raw[inp.name] : "";
+      if (typeof v !== "string") v = String(v);
+      if (inp.type === "select") {
+        if (!inp.options.some(o => o.value === v)) errors.push({ name: inp.name, msg: label + ": please pick one of the listed options." });
+        else out[inp.name] = v;
+        return;
+      }
+      v = v.trim();
+      const max = inp.max_length || 64;
+      if (!v) { if (inp.required === false) out[inp.name] = ""; else errors.push({ name: inp.name, msg: label + " is required." }); }
+      else if (v.length > max) errors.push({ name: inp.name, msg: label + ": too long (max " + max + " characters)." });
+      else if (!SAFE_RE.test(v)) errors.push({ name: inp.name, msg: label + ": only letters, numbers and . _ : @ , + = / - are allowed (no spaces, ; | & $ ` quotes or brackets)." });
+      else if (v.startsWith("-")) errors.push({ name: inp.name, msg: label + ": can't start with a dash (-)." });
+      else if (v.includes("..")) errors.push({ name: inp.name, msg: label + ': can\'t contain "..".' });
+      else if (inp.pattern && !new RegExp("^(?:" + inp.pattern + ")$").test(v)) errors.push({ name: inp.name, msg: inp.hint ? label + ": " + inp.hint : label + ": doesn't match the expected format." });
+      else out[inp.name] = quote(v);
+    });
+    return { ok: errors.length === 0, values: out, errors };
+  }
+  function build(btn, vals) {
+    return btn.command.replace(PH_RE, (m, n) => (Object.prototype.hasOwnProperty.call(vals, n) ? vals[n] : m));
+  }
+  // Public view of a config: no password/passphrase.
+  function publicConfig(cfg, errors) {
+    const s = cfg.server || {};
+    return {
+      server: { name: s.name || s.host || "server", target: (s.username || "?") + "@" + (s.host || "?") + ((s.port && s.port !== 22) ? ":" + s.port : ""), auth: s.auth || "password" },
+      groups: (cfg.groups || []).map((g, gi) => ({ name: g.name, buttons: (g.buttons || []).map((b, bi) => ({
+        id: "g" + gi + "b" + bi, label: b.label, description: b.description || "", command: b.command, confirm: b.confirm || false,
+        inputs: (b.inputs || []).map(i => ({ name: i.name, label: i.label || i.name, type: i.type || "text", options: normOptions(i.options),
+          default: i.default !== undefined ? String(i.default) : "", placeholder: i.placeholder || "", hint: i.hint || "", pattern: i.pattern, max_length: i.max_length, required: i.required }))
+      })) })),
+      app: { technicians: ((cfg.app && cfg.app.technicians) || []).map(String), pc_user: (cfg.app && cfg.app.pc_user) || "" },
+      errors: errors || []
+    };
+  }
+  const ANSI_RE = /\x1b\[[0-?]*[ -\/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)|\x1b[()][A-Za-z0-9]|\x1b[=>]/g;
+  function clean(t) { return t.replace(ANSI_RE, "").replace(/\r\n/g, "\n").replace(/\r/g, "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, ""); }
+  return { SAFE_RE, quote, normOptions, buttons, validateConfig, validateValues, build, publicConfig, clean };
+})();
+
+/* ---------- The console UI. `backend` provides getConfig/getStatus/connect/reconnect/run/stop ---------- */
+function ConsoleUI(root, backend, opts) {
+  opts = Object.assign({ pollMs: 3000, autoRunNoInputs: true, storeKey: "sc.technician" }, opts || {});
+  root.classList.add("sc");
+  root.innerHTML = `
+    <header class="sc-top">
+      <div class="sc-brand">Server Console</div>
+      <nav class="sc-tabs"><button class="on" data-r="tabConsole">Console</button><button data-r="tabTrouble" hidden>Troubleshoot</button><button data-r="tabHistory">History</button></nav>
+      <div class="sc-target" data-r="target"></div>
+      <div class="sc-grow"></div>
+      <button class="sc-tech" data-r="tech" title="Change technician">Technician: <b data-r="techname">not set</b></button>
+      <div class="sc-status"><span class="sc-dot" data-r="dot"></span><span data-r="stxt">Starting…</span></div>
+      <button data-r="reconnect">Reconnect</button>
+    </header>
+    <div class="sc-body" data-r="viewConsole">
+      <nav class="sc-side" data-r="side"></nav>
+      <main class="sc-main">
+        <div class="sc-banner" data-r="banner" hidden></div>
+        <section class="sc-card" data-r="card"><div class="sc-empty">Pick a button on the left to get started.</div></section>
+        <div class="sc-outbar">
+          <span class="sc-runinfo" data-r="runinfo">Output</span><span class="sc-grow"></span>
+          <button class="danger" data-r="stop" disabled title="Sends Ctrl+C to the running command">■ Stop</button>
+          <button data-r="copy">Copy</button><button data-r="clear">Clear</button>
+        </div>
+        <pre class="sc-out" data-r="out" aria-live="polite"></pre>
+      </main>
+    </div>
+    <div class="sc-ts" data-r="viewTrouble" hidden>
+      <div class="sc-hfilters">
+        <label>Test<select data-r="tsTest"></select></label>
+        <label><span data-r="tsTargetLabel">Unit</span><select data-r="tsTarget"></select></label>
+        <span class="sc-tsbadge" data-r="tsBadge"></span>
+        <span class="sc-grow"></span>
+        <button data-r="tsCsv" title="Every case, attempt, step and check, for Excel">Export case log (CSV)</button>
+      </div>
+      <div class="sc-open"><span class="sc-gname" style="margin:0 6px 0 0">Open cases</span><span data-r="tsOpen"></span></div>
+      <div class="sc-tsgrid">
+        <section class="sc-card sc-tsleft">
+          <div class="sc-dots" data-r="tsDots"></div>
+          <h2 data-r="tsTitle"></h2><p class="sc-desc" data-r="tsDesc"></p>
+          <div data-r="tsPart"></div>
+          <ol class="sc-steps" data-r="tsSteps"></ol>
+          <div class="sc-actions"><button class="primary" data-r="tsRun">▶ Run test</button><span class="sc-lock" data-r="tsLock"></span><span class="sc-grow"></span><button class="danger" data-r="tsClose" hidden>Close case</button></div>
+          <details data-r="tsLogBox" hidden><summary>Failure log from the last failed test</summary><pre class="sc-mini" data-r="tsLog"></pre></details>
+          <div class="sc-timeline" data-r="tsTimeline"></div>
+        </section>
+        <section class="sc-tsright">
+          <div class="sc-outbar"><span class="sc-runinfo" data-r="tsInfo">Test output</span><span class="sc-grow"></span><button class="danger" data-r="tsStop" disabled>■ Stop</button></div>
+          <pre class="sc-out" data-r="tsOut"></pre>
+        </section>
+      </div>
+    </div>
+    <div class="sc-hist" data-r="viewHistory" hidden>
+      <div class="sc-hfilters">
+        <label>Technician<select data-r="hTech"><option value="">Everyone</option></select></label>
+        <label>Button<select data-r="hBtn"><option value="">All buttons</option></select></label>
+        <label>Result<select data-r="hStatus"><option value="">Any</option><option value="ok">Succeeded</option><option value="failed">Failed (exit code not 0)</option><option value="stopped">Stopped</option><option value="timeout">Time limit</option><option value="rejected">Blocked input</option><option value="error">Connection error</option></select></label>
+        <label>From<input type="date" data-r="hFrom"></label>
+        <label>To<input type="date" data-r="hTo"></label>
+        <label>Input/output contains<input data-r="hQ" placeholder="e.g. FAIL"></label>
+        <button class="primary" data-r="hApply">Apply</button><button data-r="hReset">Reset</button>
+        <span class="sc-grow"></span><button data-r="hCsv" title="Opens in Excel">Export CSV</button>
+      </div>
+      <div class="sc-hsplit">
+        <div class="sc-htable"><table><thead><tr><th>When</th><th>Technician</th><th>Button</th><th>Options</th><th>Result</th><th>Took</th></tr></thead><tbody data-r="hRows"></tbody></table><div class="sc-hcount" data-r="hCount"></div></div>
+        <div class="sc-hdetail" data-r="hDetail"><div class="sc-empty">Click a run to see exactly what was typed, what was sent and what came back.</div></div>
+      </div>
+    </div>
+    <div class="sc-modal" data-r="modal" hidden><div class="sc-dialog" role="dialog" aria-modal="true">
+      <h3 data-r="mtitle"></h3><p data-r="mtext"></p><div class="sc-cmd" data-r="mcmd" hidden></div>
+      <input data-r="minput" hidden autocomplete="off"><select data-r="mselect" hidden></select>
+      <div class="row"><button data-r="mcancel">Cancel</button><button class="primary" data-r="mok">OK</button></div>
+    </div></div>`;
+  const R = {}; root.querySelectorAll("[data-r]").forEach(e => (R[e.dataset.r] = e));
+  const S = { cfg: null, btns: [], sel: null, job: null, status: {}, pwOpen: false, pwDismissed: false, tech: "", hSel: null, timer: null, startedAt: 0 };
+
+  /* output */
+  function append(text, cls) {
+    const o = R.out, atBottom = o.scrollHeight - o.scrollTop - o.clientHeight < 60;
+    if (!cls && o.lastChild && o.lastChild.nodeType === 3) o.lastChild.appendData(text);
+    else if (cls) { const s = document.createElement("span"); s.className = cls; s.textContent = text; o.appendChild(s); }
+    else o.appendChild(document.createTextNode(text));
+    if (o.lastChild.nodeType === 3 && o.lastChild.length > 400000) o.lastChild.deleteData(0, 100000);
+    while (o.childNodes.length > 3000) o.removeChild(o.firstChild);
+    if (atBottom) o.scrollTop = o.scrollHeight;
+  }
+  function needsNewline() { const t = R.out.lastChild ? R.out.lastChild.textContent : "\n"; return t && !t.endsWith("\n"); }
+  function toast(msg) { const t = document.createElement("div"); t.className = "sc-toast"; t.textContent = msg; root.appendChild(t); setTimeout(() => t.remove(), 1600); }
+
+  /* modal */
+  let modalResolve = null;
+  function modal({ title, text, cmd, input, choices, okText, danger, cancelText }) {
+    R.mtitle.textContent = title; R.mtext.textContent = text || ""; R.mtext.hidden = !text;
+    R.mcmd.hidden = !cmd; R.mcmd.textContent = cmd || "";
+    R.minput.hidden = !input; R.minput.value = "";
+    R.mselect.hidden = !choices; R.mselect.innerHTML = "";
+    (choices || []).forEach(c => { const o = document.createElement("option"); o.value = o.textContent = c; R.mselect.appendChild(o); });
+    if (choices && S.tech && choices.includes(S.tech)) R.mselect.value = S.tech;
+    if (input) { R.minput.type = input.type || "text"; R.minput.placeholder = input.placeholder || ""; }
+    R.mok.textContent = okText || "OK"; R.mok.className = danger ? "danger" : "primary";
+    R.mcancel.textContent = cancelText || "Cancel";
+    R.modal.hidden = false;
+    setTimeout(() => (input ? R.minput : choices ? R.mselect : R.mok).focus(), 30);
+    return new Promise(res => (modalResolve = res));
+  }
+  function closeModal(ok) { if (R.modal.hidden) return; R.modal.hidden = true; const r = modalResolve; modalResolve = null; r && r({ ok, value: R.mselect.hidden ? R.minput.value : R.mselect.value }); }
+  R.mok.onclick = () => closeModal(true);
+  R.mcancel.onclick = () => closeModal(false);
+  R.modal.addEventListener("keydown", e => { if (e.key === "Escape") closeModal(false); if (e.key === "Enter" && e.target === R.minput) closeModal(true); });
+
+  /* status */
+  function renderStatus(st) {
+    S.status = st || {};
+    R.dot.className = "sc-dot " + (st.state || "");
+    R.stxt.textContent = st.message || st.state || ""; R.stxt.title = R.stxt.textContent;
+    R.reconnect.textContent = st.state === "need_password" ? "Enter password" : "Reconnect";
+    R.reconnect.disabled = st.state === "connecting";
+    if (st.state === "connected") S.pwDismissed = false;
+    if (st.state === "need_password" && !S.pwOpen && !S.pwDismissed) askPassword(st.message);
+  }
+  async function refreshStatus() { try { renderStatus(await backend.getStatus()); } catch (e) { renderStatus({ state: "error", message: "The Server Console app is not responding. Is its window still open?" }); } }
+  async function askPassword(msg) {
+    if (S.pwOpen || !R.modal.hidden) return; S.pwOpen = true;
+    const isKey = S.cfg && S.cfg.server.auth === "key";
+    const r = await modal({ title: "Connect to " + (S.cfg ? S.cfg.server.target : "server"), text: (msg || "") + "\n\nThe " + (isKey ? "passphrase" : "password") + " is only kept in memory while the app runs.",
+      input: { type: "password", placeholder: isKey ? "Key passphrase" : "Password" }, okText: "Connect" });
+    S.pwOpen = false;
+    if (!r.ok) { S.pwDismissed = true; return; }
+    renderStatus({ state: "connecting", message: "Connecting…" });
+    try { renderStatus(await backend.connect(r.value)); } catch (e) { renderStatus({ state: "error", message: String(e.message || e) }); }
+  }
+  R.reconnect.onclick = async () => {
+    if (S.status.state === "need_password") { S.pwDismissed = false; return askPassword(S.status.message); }
+    renderStatus({ state: "connecting", message: "Reconnecting…" });
+    try { renderStatus(await backend.reconnect()); } catch (e) { renderStatus({ state: "error", message: String(e.message || e) }); }
+  };
+
+  /* sidebar + card */
+  function renderSide() {
+    R.side.innerHTML = "";
+    const f = document.createElement("input"); f.className = "sc-filter"; f.placeholder = "Search buttons…"; f.setAttribute("aria-label", "Search buttons");
+    R.side.appendChild(f);
+    f.hidden = S.btns.length < 16;   // only offer search when the list is long
+    const wrap = document.createElement("div"); R.side.appendChild(wrap);
+    const draw = () => {
+      wrap.innerHTML = ""; const term = f.value.trim().toLowerCase();
+      S.cfg.groups.forEach(g => {
+        const bs = g.buttons.filter(b => !term || (b.label + " " + b.description + " " + g.name).toLowerCase().includes(term));
+        if (!bs.length) return;
+        const h = document.createElement("div"); h.className = "sc-gname"; h.textContent = g.name; wrap.appendChild(h);
+        bs.forEach(b => {
+          const el = document.createElement("button"); el.className = "sc-btn" + (b.confirm ? " risky" : "") + (S.sel && S.sel.id === b.id ? " active" : "");
+          el.textContent = b.label; el.title = b.description || b.command; el.dataset.id = b.id;
+          el.onclick = () => select(b, true); wrap.appendChild(el);
+        });
+      });
+    };
+    f.oninput = draw; draw();
+  }
+  function select(b, clicked) {
+    S.sel = b;
+    R.side.querySelectorAll(".sc-btn").forEach(e => e.classList.toggle("active", e.dataset.id === b.id));
+    renderCard();
+    if (clicked && opts.autoRunNoInputs && !b.inputs.length && !S.job) run();
+  }
+  function currentValues() {
+    const v = {}; R.card.querySelectorAll("[data-in]").forEach(e => (v[e.dataset.in] = e.value)); return v;
+  }
+  function renderPreview() {
+    const b = S.sel; if (!b) return;
+    const raw = currentValues(), chk = SC.validateValues(b, raw);
+    const okVals = {}; Object.keys(chk.values).forEach(k => { if (!chk.errors.some(e => e.name === k)) okVals[k] = chk.values[k]; });
+    const html = b.command.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]))
+      .replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (m, n) => (b.inputs.some(i => i.name === n) ? (n in okVals ? okVals[n].replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c])) : "<b>{" + n + "}</b>") : m));
+    R.card.querySelector(".sc-cmd").innerHTML = "$ " + html;
+  }
+  function renderCard() {
+    const b = S.sel; const c = R.card; c.innerHTML = "";
+    const h = document.createElement("h2"); h.textContent = b.label; c.appendChild(h);
+    if (b.description) { const p = document.createElement("p"); p.className = "sc-desc"; p.textContent = b.description; c.appendChild(p); }
+    if (b.inputs.length) {
+      const form = document.createElement("div"); form.className = "sc-form";
+      b.inputs.forEach(i => {
+        const fd = document.createElement("div"); fd.className = "sc-field"; fd.dataset.field = i.name;
+        const lb = document.createElement("label"); lb.textContent = i.label; lb.htmlFor = "in-" + b.id + "-" + i.name; fd.appendChild(lb);
+        let el;
+        if (i.type === "select") { el = document.createElement("select"); i.options.forEach(o => { const op = document.createElement("option"); op.value = o.value; op.textContent = o.label; el.appendChild(op); }); if (i.default) el.value = i.default; }
+        else { el = document.createElement("input"); el.value = i.default || ""; el.placeholder = i.placeholder || ""; el.spellcheck = false; el.autocomplete = "off"; }
+        el.id = lb.htmlFor; el.dataset.in = i.name;
+        el.addEventListener("input", () => { fd.classList.remove("bad"); renderPreview(); });
+        el.addEventListener("change", renderPreview);
+        el.addEventListener("keydown", e => { if (e.key === "Enter") run(); });
+        fd.appendChild(el);
+        if (i.hint) { const hn = document.createElement("div"); hn.className = "sc-hint"; hn.textContent = i.hint; fd.appendChild(hn); }
+        form.appendChild(fd);
+      });
+      c.appendChild(form);
+    }
+    const cmd = document.createElement("div"); cmd.className = "sc-cmd"; cmd.title = "The exact command that will be sent"; c.appendChild(cmd);
+    const act = document.createElement("div"); act.className = "sc-actions";
+    const go = document.createElement("button"); go.className = b.confirm ? "danger" : "primary"; go.textContent = "▶ Run"; go.dataset.r2 = "run"; go.disabled = !!S.job; go.onclick = () => run();
+    act.appendChild(go); c.appendChild(act);
+    const er = document.createElement("div"); er.className = "sc-errors"; c.appendChild(er);
+    renderPreview();
+  }
+
+  /* running */
+  function setRunning(on) {
+    const go = R.card.querySelector('[data-r2="run"]'); if (go) go.disabled = on;
+    R.stop.disabled = !on;
+    clearInterval(S.timer);
+    if (on) { S.startedAt = Date.now(); const tick = () => { R.runinfo.className = "sc-runinfo run"; R.runinfo.textContent = "Running " + S.job.label + " … " + Math.round((Date.now() - S.startedAt) / 1000) + "s"; }; tick(); S.timer = setInterval(tick, 1000); }
+  }
+  async function run() {
+    const b = S.sel; if (!b || S.job) return;
+    const errBox = R.card.querySelector(".sc-errors"); errBox.textContent = "";
+    R.card.querySelectorAll(".sc-field").forEach(f => f.classList.remove("bad"));
+    const raw = currentValues(), chk = SC.validateValues(b, raw);
+    if (!chk.ok) { errBox.textContent = chk.errors.map(e => "• " + e.msg).join("\n"); chk.errors.forEach(e => { const f = R.card.querySelector('[data-field="' + e.name + '"]'); f && f.classList.add("bad"); }); return; }
+    if (techList().length && !techList().includes(S.tech)) { await askTechnician(); if (!techList().includes(S.tech)) { errBox.textContent = "• Please pick your name first (top right: Technician)."; return; } }
+    const cmd = SC.build(b, chk.values);
+    if (b.confirm) {
+      const r = await modal({ title: "Run “" + b.label + "”?", text: typeof b.confirm === "string" ? b.confirm : "This action changes something on the server. Are you sure?", cmd: "$ " + cmd, okText: "Yes, run it", danger: true });
+      if (!r.ok) return;
+    }
+    S.job = { label: b.label, id: null };
+    setRunning(true);
+    if (needsNewline()) append("\n");
+    append((R.out.childNodes.length ? "\n" : "") + "$ " + cmd + "\n", "c");
+    let res;
+    try {
+      const job = await backend.run(b.id, raw, t => append(t), S.tech);
+      S.job.id = job.jobId;
+      res = await job.done;
+    } catch (e) {
+      res = { error: e.message || String(e) };
+      if (e.state) renderStatus({ state: e.state, message: e.message });
+    }
+    S.job = null; setRunning(false);
+    const secs = res.duration !== undefined ? (res.duration < 10 ? res.duration.toFixed(1) : Math.round(res.duration)) + "s" : "";
+    if (needsNewline()) append("\n");
+    if (res.error) { append("[" + res.error + "]\n", "e"); R.runinfo.className = "sc-runinfo bad"; R.runinfo.textContent = b.label + ": failed – " + res.error; }
+    else {
+      if (res.timed_out) append("[Stopped automatically after the time limit]\n", "i");
+      else if (res.stopped) append("[Stopped]\n", "i");
+      const good = res.exit === 0 || res.stopped;
+      append("[Finished · exit code " + (res.exit === null || res.exit === undefined ? "?" : res.exit) + " · " + secs + "]\n", good ? "i" : "e");
+      R.runinfo.className = "sc-runinfo " + (good ? "ok" : "bad");
+      R.runinfo.textContent = b.label + (res.stopped ? " stopped" : good ? " finished" : " finished with errors") + " · exit " + res.exit + " · " + secs;
+    }
+    refreshStatus();
+  }
+  R.stop.onclick = async () => { if (S.job && S.job.id) { R.stop.disabled = true; try { await backend.stop(S.job.id); } catch (e) {} } };
+  R.clear.onclick = () => { R.out.textContent = ""; if (!S.job) { R.runinfo.className = "sc-runinfo"; R.runinfo.textContent = "Output"; } };
+  R.copy.onclick = async () => {
+    const t = R.out.textContent;
+    try { await navigator.clipboard.writeText(t); }
+    catch (e) { const ta = document.createElement("textarea"); ta.value = t; document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); } catch (_) {} ta.remove(); }
+    toast("Output copied");
+  };
+
+  /* technician: picked from the list in config.json (no typing), or the Windows login name */
+  function techList() { return (S.cfg && S.cfg.app.technicians) || []; }
+  function setTech(n) { S.tech = n; R.techname.textContent = n || "not set"; try { n ? localStorage.setItem(opts.storeKey, n) : localStorage.removeItem(opts.storeKey); } catch (e) {} }
+  async function askTechnician() {
+    const list = techList();
+    if (!list.length) return;
+    const r = await modal({ title: "Who is using the console?", text: "Pick your name. It is saved with every button you press, so each run can be found later in History.", choices: list, okText: "That's me", cancelText: "Cancel" });
+    if (r.ok && r.value) { setTech(r.value); toast("Technician: " + r.value); }
+  }
+  R.tech.onclick = askTechnician;
+
+  /* tabs + history */
+  function showTab(name) {
+    if (name === true) name = "history"; if (!name) name = "console";
+    [["console", R.tabConsole, R.viewConsole], ["trouble", R.tabTrouble, R.viewTrouble], ["history", R.tabHistory, R.viewHistory]]
+      .forEach(([n, tab, view]) => { tab.classList.toggle("on", n === name); view.hidden = n !== name; });
+    if (name === "history") loadHistory();
+    if (name === "trouble") tsRefresh();
+  }
+  R.tabConsole.onclick = () => showTab("console");
+  R.tabTrouble.onclick = () => showTab("trouble");
+  R.tabHistory.onclick = () => showTab("history");
+  /* ---------- guided troubleshooting ---------- */
+  const T = { cfg: null, view: null, running: null };
+  const KIND = { test_fail: "✗ Test failed", test_pass: "✓ Test passed", attempt_start: "→ Started", step_done: "☑ Step done", verify_pass: "✓ Verified", verify_fail: "✗ Check failed", part_chosen: "Part chosen", escalated: "⚠ Escalated", closed: "Closed" };
+  function tsSel() { return { test: R.tsTest.value, target: R.tsTarget.value }; }
+  async function tsLoad() {
+    try { T.cfg = await backend.troubleConfig(); } catch (e) { T.cfg = { tests: [] }; }
+    R.tabTrouble.hidden = !T.cfg.tests.length;
+    if (!T.cfg.tests.length) return;
+    const cur = R.tsTest.value; R.tsTest.innerHTML = "";
+    T.cfg.tests.forEach(t => { const o = document.createElement("option"); o.value = t.id; o.textContent = t.label; R.tsTest.appendChild(o); });
+    if (T.cfg.tests.some(t => t.id === cur)) R.tsTest.value = cur;
+    tsTargets();
+  }
+  function tsTargets() {
+    const t = T.cfg.tests.find(x => x.id === R.tsTest.value) || T.cfg.tests[0], cur = R.tsTarget.value;
+    R.tsTargetLabel.textContent = t.target_label; R.tsTarget.innerHTML = "";
+    t.targets.forEach(o => { const op = document.createElement("option"); op.value = o.value; op.textContent = o.label; R.tsTarget.appendChild(op); });
+    if (t.targets.some(o => o.value === cur)) R.tsTarget.value = cur;
+  }
+  R.tsTest.onchange = () => { tsTargets(); tsRefresh(); };
+  R.tsTarget.onchange = () => { R.tsOut.textContent = ""; R.tsInfo.textContent = "Test output"; R.tsInfo.className = "sc-runinfo"; tsRefresh(); };
+  async function tsRefresh() {
+    if (!T.cfg || !T.cfg.tests.length) return;
+    try { tsRender(await backend.troubleCase(R.tsTest.value, R.tsTarget.value)); } catch (e) { R.tsLock.textContent = e.message; }
+    tsCases();
+  }
+  async function tsCases() {
+    let r; try { r = await backend.troubleCases(); } catch (e) { return; }
+    const open = r.cases.filter(c => c.status === "open" || c.status === "escalated");
+    R.tsOpen.innerHTML = "";
+    if (!open.length) { R.tsOpen.textContent = "No open cases."; return; }
+    open.forEach(c => {
+      const b = document.createElement("button"); b.className = "sc-chip " + c.status;
+      b.textContent = "#" + c.id + " " + c.target_label + " · " + (c.status === "escalated" ? "engineer" : "attempt " + c.attempt + "/" + r.max_attempts);
+      b.title = c.test_label; b.onclick = () => { R.tsTest.value = c.test_id; tsTargets(); R.tsTarget.value = c.target; tsRefresh(); };
+      R.tsOpen.appendChild(b);
+    });
+  }
+  function tsRender(v) {
+    T.view = v; const n = v.max_attempts;
+    R.tsDots.innerHTML = "";
+    T.cfg.attempts.forEach((a, i) => { const d = document.createElement("span"); d.className = "sc-dotstep" + (v.status !== "none" && i + 1 < v.attempt ? " past" : "") + (v.status === "open" && i + 1 === v.attempt ? " now" : "") + (v.status === "escalated" ? " past" : ""); d.textContent = (i + 1) + ". " + a.name.replace(/^Attempt \d+:\s*/, ""); R.tsDots.appendChild(d); });
+    const esc = document.createElement("span"); esc.className = "sc-dotstep" + (v.status === "escalated" ? " esc" : ""); esc.textContent = "Engineer"; R.tsDots.appendChild(esc);
+    R.tsBadge.className = "sc-tsbadge " + v.status;
+    R.tsBadge.textContent = v.status === "none" ? (v.last ? "No open case (last: #" + v.last.id + " " + v.last.status + ")" : "No open case") : v.status === "open" ? "Case #" + v.case_id + " · attempt " + v.attempt + " of " + n : "Case #" + v.case_id + " · ESCALATED";
+    R.tsSteps.innerHTML = ""; R.tsPart.innerHTML = ""; R.tsClose.hidden = v.status !== "escalated";
+    R.tsClose.textContent = "Engineer: close case";
+    if (v.status === "none") { R.tsTitle.textContent = "Run the test on " + v.target_label; R.tsDesc.textContent = "Press Run test. If it fails, you'll be guided through up to " + n + " fix attempts, one at a time."; }
+    else if (v.status === "escalated") { R.tsTitle.textContent = "Stop: call an engineer"; R.tsDesc.textContent = v.target_label + " still fails after all " + n + " attempts. Don't run the test again. An engineer reviews case #" + v.case_id + " (all steps and outputs below) and closes it."; }
+    else { R.tsTitle.textContent = v.attempt_name + " on " + v.target_label; R.tsDesc.textContent = "Do each step in order and mark it done. The test unlocks when every step is finished."; }
+    if (v.status === "open" && v.attempt === n) {
+      const p = document.createElement("div"); p.className = "sc-part";
+      if (v.need_part) {
+        p.innerHTML = "<b>Which part are you replacing?</b> ";
+        const s = document.createElement("select"); T.cfg.parts.forEach(x => { const o = document.createElement("option"); o.value = o.textContent = x; s.appendChild(o); });
+        const b = document.createElement("button"); b.className = "primary"; b.textContent = "Use this part";
+        b.onclick = async () => { try { tsRender(await backend.troublePart(R.tsTest.value, R.tsTarget.value, s.value, S.tech)); } catch (e) { toast(e.message); } };
+        p.append(s, " ", b);
+      } else p.textContent = "Part to replace: " + (v.part || T.cfg.default_part) + (v.part_source ? "  (" + v.part_source + ")" : v.part ? "" : "  (no failure-log rule matched, so the default is used)");
+      R.tsPart.appendChild(p);
+    }
+    const next = v.steps.findIndex(s => !s.done);
+    v.steps.forEach((s, i) => {
+      const li = document.createElement("li"); li.className = s.done ? "done" : i === next && v.status === "open" ? "next" : "";
+      const mark = document.createElement("span"); mark.className = "sc-check"; mark.textContent = s.done ? "✓" : String(i + 1);
+      const body = document.createElement("div"); body.className = "sc-stepbody";
+      const tx = document.createElement("div"); tx.textContent = s.text; body.appendChild(tx);
+      if (s.done) { const m = document.createElement("div"); m.className = "sc-hint"; m.textContent = (s.verify ? "Verified" : "Done") + " by " + s.by + " at " + (s.at || "").slice(11); body.appendChild(m); }
+      else if (v.status === "open") {
+        const b = document.createElement("button"); b.className = i === next ? "primary" : ""; b.disabled = i !== next || v.need_part || !!T.running;
+        b.textContent = s.verify ? (s.failed ? "Check again" : s.verify_label || "Check") : "Mark done"; b.dataset.step = i;
+        b.onclick = () => tsStep(i, s, b); body.appendChild(b);
+        if (s.failed) { const m = document.createElement("div"); m.className = "sc-hint bad"; m.textContent = "Not yet: the check failed. Wait a little and press Check again."; body.appendChild(m); }
+      }
+      if (s.verify && s.output) { const pre = document.createElement("pre"); pre.className = "sc-mini"; pre.textContent = s.output.trim().split("\n").slice(-6).join("\n"); body.appendChild(pre); }
+      li.append(mark, body); R.tsSteps.appendChild(li);
+    });
+    R.tsRun.disabled = !v.can_test || !!T.running;
+    R.tsRun.textContent = v.status === "open" ? "▶ Run the test again" : "▶ Run test";
+    R.tsLock.textContent = v.can_test ? (v.status === "open" ? "All steps done. Run the test again." : "") : "🔒 " + v.lock_reason;
+    R.tsLogBox.hidden = !v.failure_log; R.tsLog.textContent = v.failure_log || "";
+    R.tsTimeline.innerHTML = "";
+    (v.events || []).slice().reverse().forEach(e => { const d = document.createElement("div"); d.textContent = e.time.slice(5, 16) + "  " + (e.technician || "") + "  ·  " + (e.attempt ? "A" + e.attempt + "  " : "") + (KIND[e.kind] || e.kind) + (e.detail ? ": " + e.detail : ""); d.className = "k-" + e.kind; R.tsTimeline.appendChild(d); });
+    if (v.events && v.events.length) { const h = document.createElement("div"); h.className = "sc-gname"; h.textContent = "Case log"; R.tsTimeline.prepend(h); }
+  }
+  async function needTech() { if (techList().length && !techList().includes(S.tech)) { await askTechnician(); if (!techList().includes(S.tech)) { toast("Pick your name first (top right)"); return false; } } return true; }
+  async function tsStep(i, s, btn) {
+    if (!(await needTech())) return;
+    btn.disabled = true; btn.textContent = s.verify ? "Checking…" : "Saving…";
+    try { const r = await backend.troubleStep(R.tsTest.value, R.tsTarget.value, i, S.tech); tsRender(r.case); if (s.verify) toast(r.ok ? "Check passed" : "Check failed - try again shortly"); }
+    catch (e) { toast(e.message); tsRefresh(); }
+    tsCases();
+  }
+  R.tsRun.onclick = async () => {
+    if (T.running || !(await needTech())) return;
+    const { test, target } = tsSel(); const label = (T.cfg.tests.find(t => t.id === test) || {}).label;
+    T.running = { id: null }; R.tsRun.disabled = true; R.tsStop.disabled = false;
+    R.tsOut.textContent = ""; R.tsInfo.className = "sc-runinfo run"; R.tsInfo.textContent = "Running " + label + " on " + target + " …";
+    let res;
+    try { const job = await backend.troubleTest(test, target, t => { R.tsOut.appendChild(document.createTextNode(t)); R.tsOut.scrollTop = R.tsOut.scrollHeight; }, S.tech); T.running.id = job.jobId; res = await job.done; }
+    catch (e) { res = { error: e.message }; }
+    T.running = null; R.tsStop.disabled = true;
+    if (res.error && !res.case) { R.tsInfo.className = "sc-runinfo bad"; R.tsInfo.textContent = res.error; R.tsOut.appendChild(document.createTextNode("\n[" + res.error + "]\n")); }
+    else if (res.passed) { R.tsInfo.className = "sc-runinfo ok"; R.tsInfo.textContent = "PASSED"; }
+    else if (res.case) { R.tsInfo.className = "sc-runinfo bad"; R.tsInfo.textContent = res.case.status === "escalated" ? "FAILED - escalated to engineer" : "FAILED - follow attempt " + res.case.attempt; }
+    else { R.tsInfo.className = "sc-runinfo"; R.tsInfo.textContent = "Test stopped (doesn't count)"; }
+    if (res.case) tsRender(res.case); else tsRefresh();
+    tsCases(); refreshStatus();
+  };
+  R.tsStop.onclick = () => { if (T.running && T.running.id) { R.tsStop.disabled = true; backend.stop(T.running.id); } };
+  R.tsClose.onclick = async () => {
+    const v = T.view; if (!v || !(await needTech())) return;
+    const r = await modal({ title: "Close case #" + v.case_id + "?", text: "Only an engineer should do this, after reviewing the case and fixing the unit. It unlocks the test for " + v.target_label + ". Your name is recorded." + ((T.cfg.engineers || []).length ? "\nAllowed: " + T.cfg.engineers.join(", ") : ""), okText: "Close case", danger: true });
+    if (!r.ok) return;
+    try { tsRender(await backend.troubleClose(v.test, v.target, S.tech)); } catch (e) { toast(e.message); }
+    tsCases();
+  };
+  R.tsCsv.onclick = () => backend.troubleCsv();
+
+  const ST_LABEL = { ok: "✓ OK", failed: "✗ Failed", stopped: "■ Stopped", timeout: "⏱ Time limit", rejected: "⛔ Blocked input", error: "⚠ Error" };
+  function fmtInputs(o) { const k = Object.keys(o || {}); return k.length ? k.map(x => x + "=" + o[x]).join(", ") : "—"; }
+  function filters() { return { technician: R.hTech.value, button: R.hBtn.value, status: R.hStatus.value, from: R.hFrom.value, to: R.hTo.value, q: R.hQ.value.trim() }; }
+  function fillSelect(sel, items, first) { const cur = sel.value; sel.innerHTML = ""; [["", first]].concat(items.map(x => [x, x])).forEach(([v, t]) => { const o = document.createElement("option"); o.value = v; o.textContent = t; sel.appendChild(o); }); if (items.includes(cur)) sel.value = cur; }
+  async function loadHistory() {
+    let res;
+    try { res = await backend.history(filters()); } catch (e) { R.hCount.textContent = "Could not load history: " + (e.message || e); return; }
+    fillSelect(R.hTech, res.technicians, "Everyone"); fillSelect(R.hBtn, res.buttons, "All buttons");
+    R.hRows.innerHTML = "";
+    res.runs.forEach(r => {
+      const tr = document.createElement("tr"); tr.dataset.id = r.id; if (S.hSel === r.id) tr.className = "on";
+      [[r.started], [r.technician || "—"], [r.button], [fmtInputs(r.inputs), "mono"], [(ST_LABEL[r.status] || r.status) + (r.exit_code !== null && r.exit_code !== undefined && r.status !== "rejected" ? " (" + r.exit_code + ")" : ""), "sc-st " + r.status], [r.duration !== null && r.duration !== undefined ? r.duration.toFixed(1) + "s" : ""]]
+        .forEach(([t, c]) => { const td = document.createElement("td"); td.textContent = t; if (c) td.className = c; tr.appendChild(td); });
+      tr.onclick = () => showRun(r.id);
+      R.hRows.appendChild(tr);
+    });
+    R.hCount.textContent = res.runs.length ? (res.total > res.runs.length ? "Showing the newest " + res.runs.length + " of " + res.total + " runs" : res.total + " run" + (res.total === 1 ? "" : "s")) : "No runs match these filters yet.";
+  }
+  async function showRun(id) {
+    S.hSel = id; R.hRows.querySelectorAll("tr").forEach(tr => tr.classList.toggle("on", String(tr.dataset.id) === String(id)));
+    const r = await backend.historyRun(id), d = R.hDetail; d.innerHTML = "";
+    const h = document.createElement("h2"); h.style.margin = "0"; h.style.fontSize = "17px"; h.textContent = r.button; d.appendChild(h);
+    const dl = document.createElement("dl"); dl.className = "sc-meta";
+    [["When", r.started + (r.finished ? "  →  " + r.finished.slice(11) : "")], ["Technician", r.technician || "—"], ["PC user", r.pc_user], ["Server", r.server], ["Options chosen", fmtInputs(r.inputs)],
+     ["Command sent", r.command || "(nothing was sent)"], ["Result", (ST_LABEL[r.status] || r.status) + (r.exit_code !== null && r.exit_code !== undefined ? " · exit code " + r.exit_code : "") + (r.duration !== null && r.duration !== undefined ? " · " + r.duration.toFixed(1) + "s" : "")]]
+      .forEach(([k, v]) => { const dt = document.createElement("dt"); dt.textContent = k; const dd = document.createElement("dd"); dd.textContent = v; if (k === "Command sent") dd.style.fontFamily = "Consolas,Menlo,monospace"; dl.append(dt, dd); });
+    d.appendChild(dl);
+    const bar = document.createElement("div"); bar.className = "sc-actions"; bar.style.marginTop = "0";
+    const cp = document.createElement("button"); cp.textContent = "Copy output";
+    const dlb = document.createElement("button"); dlb.textContent = "Download .txt";
+    bar.append(cp, dlb); d.appendChild(bar);
+    const pre = document.createElement("pre"); pre.className = "sc-out"; pre.dataset.r2 = "hout"; pre.textContent = r.output || "(no output)"; d.appendChild(pre);
+    const full = "When: " + r.started + "\nTechnician: " + (r.technician || "") + "\nPC user: " + r.pc_user + "\nServer: " + r.server + "\nButton: " + r.button + "\nInputs: " + fmtInputs(r.inputs) + "\nCommand: " + r.command + "\nResult: " + r.status + " exit=" + r.exit_code + " time=" + r.duration + "s\n\n" + (r.output || "");
+    cp.onclick = async () => { try { await navigator.clipboard.writeText(r.output || ""); } catch (e) {} toast("Output copied"); };
+    dlb.onclick = () => { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([full], { type: "text/plain" })); a.download = "run-" + r.id + "-" + (r.button || "").replace(/[^A-Za-z0-9]+/g, "_") + ".txt"; document.body.appendChild(a); a.click(); a.remove(); };
+  }
+  R.hApply.onclick = loadHistory;
+  R.hQ.addEventListener("keydown", e => { if (e.key === "Enter") loadHistory(); });
+  R.hReset.onclick = () => { R.hTech.value = R.hBtn.value = R.hStatus.value = R.hFrom.value = R.hTo.value = R.hQ.value = ""; loadHistory(); };
+  R.hCsv.onclick = () => backend.exportCsv(filters());
+
+  async function load() {
+    S.cfg = await backend.getConfig();
+    S.btns = []; S.cfg.groups.forEach(g => g.buttons.forEach(b => S.btns.push(b)));
+    S.cfg.app = S.cfg.app || { technicians: [] };
+    if (!techList().length) { setTech(S.cfg.app.pc_user || ""); R.tech.disabled = true; R.tech.title = "Your Windows login name is recorded with each run"; }
+    else { R.tech.disabled = false; R.tech.title = "Change technician"; if (!techList().includes(S.tech)) setTech(""); }
+    R.target.textContent = S.cfg.server.name + " · " + S.cfg.server.target;
+    R.banner.hidden = !S.cfg.errors.length;
+    R.banner.textContent = S.cfg.errors.length ? "config.json has problems, so some buttons may be missing:\n• " + S.cfg.errors.join("\n• ") : "";
+    renderSide();
+    const keep = S.sel && S.btns.find(b => b.id === S.sel.id && b.label === S.sel.label);
+    if (keep) select(keep, false); else { S.sel = null; R.card.innerHTML = '<div class="sc-empty">Pick a button on the left to get started.</div>'; }
+  }
+  const api = { reload: () => load().then(tsLoad), refreshStatus, el: R, state: S, select: id => { const b = S.btns.find(x => x.id === id); b && select(b, false); }, run, closeModal, showTab, tsRefresh, tsState: T, loadHistory, showRun, setTech, destroy() { clearInterval(api._poll); } };
+  try { S.tech = localStorage.getItem(opts.storeKey) || ""; } catch (e) { S.tech = ""; }
+  api.ready = load().then(tsLoad).then(async () => { if (techList().length && !techList().includes(S.tech)) await askTechnician(); }).then(refreshStatus).catch(e => { R.banner.hidden = false; R.banner.textContent = "Could not load: " + (e.message || e); });
+  if (opts.pollMs) api._poll = setInterval(refreshStatus, opts.pollMs);
+  return api;
+}
+</script>
