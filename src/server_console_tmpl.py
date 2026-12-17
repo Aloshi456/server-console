@@ -184,20 +184,29 @@ def validate_config(cfg):
         if "port" in s and not (isinstance(s["port"], int) and 0 < s["port"] < 65536):
             errs.append("server.port must be a number like 22.")
         gw = s.get("gateway")
-        if gw is not None:   # MobaXterm: Edit session > Network settings > SSH gateway (jump host)
-            if not isinstance(gw, dict):
-                errs.append('server.gateway must be {"host": ..., "username": ...} or null (no gateway).')
+        if gw is not None:   # MobaXterm: Edit session > Network settings > SSH gateway (jump host); a list = a chain
+            if isinstance(gw, list):
+                if not gw:
+                    errs.append("server.gateway is an empty list: use null for no gateway.")
+                elif len(gw) > MAX_GATEWAYS:
+                    errs.append("server.gateway: at most %d gateways in a chain." % MAX_GATEWAYS)
+                items = [("server.gateway[%d]" % (n + 1), g) for n, g in enumerate(gw)]
             else:
-                if not gw.get("host") or not isinstance(gw.get("host"), str):
-                    errs.append("server.gateway.host is missing (the SSH gateway / jump host from MobaXterm's Network settings).")
-                if "username" in gw and not (isinstance(gw["username"], str) and gw["username"]):
-                    errs.append("server.gateway.username must be text (leave it out to use server.username).")
-                if gw.get("auth", "same") not in ("same", "password", "key"):
-                    errs.append('server.gateway.auth must be "same" (use the server login), "password" or "key".')
-                if gw.get("auth") == "key" and not gw.get("key_file"):
-                    errs.append('server.gateway.auth is "key" but server.gateway.key_file is empty.')
-                if "port" in gw and not (isinstance(gw["port"], int) and not isinstance(gw["port"], bool) and 0 < gw["port"] < 65536):
-                    errs.append("server.gateway.port must be a number like 22.")
+                items = [("server.gateway", gw)]
+            for gl, g in items:
+                if not isinstance(g, dict):
+                    errs.append('%s must be {"host": ..., "username": ...}%s.' % (gl, "" if gl != "server.gateway" else " or null (no gateway)"))
+                    continue
+                if not g.get("host") or not isinstance(g.get("host"), str):
+                    errs.append("%s.host is missing (the SSH gateway / jump host from MobaXterm's Network settings)." % gl)
+                if "username" in g and not (isinstance(g["username"], str) and g["username"]):
+                    errs.append("%s.username must be text (leave it out to use server.username)." % gl)
+                if g.get("auth", "same") not in ("same", "password", "key"):
+                    errs.append('%s.auth must be "same" (use the server login), "password" or "key".' % gl)
+                if g.get("auth") == "key" and not g.get("key_file"):
+                    errs.append('%s.auth is "key" but %s.key_file is empty.' % (gl, gl))
+                if "port" in g and not (isinstance(g["port"], int) and not isinstance(g["port"], bool) and 0 < g["port"] < 65536):
+                    errs.append("%s.port must be a number like 22." % gl)
     a = cfg.get("app", {})
     if not isinstance(a, dict):
         errs.append('"app" must be an object.')
@@ -307,12 +316,22 @@ def _public_runnable(cfg, b, rid):
     }
 
 
-def _gw_suffix(s):
+MAX_GATEWAYS = 5
+
+
+def _gateways(s):
+    """server.gateway as a list in travel order: null -> [], one object -> [it], a list -> the list."""
     gw = s.get("gateway") if isinstance(s, dict) else None
-    if not (isinstance(gw, dict) and gw.get("host")):
+    items = gw if isinstance(gw, list) else [gw] if gw is not None else []
+    return [g for g in items if isinstance(g, dict) and g.get("host")]
+
+
+def _gw_suffix(s):
+    gws = _gateways(s)
+    if not gws:
         return ""
-    port = gw.get("port", 22)
-    return " via %s@%s%s" % (gw.get("username") or s.get("username", "?"), gw["host"], "" if port == 22 else ":%s" % port)
+    return " via " + " → ".join("%s@%s%s" % (g.get("username") or s.get("username", "?"), g["host"],
+                                              "" if g.get("port", 22) == 22 else ":%s" % g.get("port")) for g in gws)
 
 
 def technicians(cfg):
@@ -612,12 +631,14 @@ class SSHManager:
     def __init__(self, server):
         self.s = server
         self.hops = []
-        gw = server.get("gateway")
-        if isinstance(gw, dict) and gw.get("host"):
-            self.hops.append(self._hop(gw, "gateway", server))
+        gws = _gateways(server)
+        for n, gw in enumerate(gws):                       # gateway 1, gateway 2, ... in travel order
+            h = self._hop(gw, "gateway", server)
+            h["index"], h["count"] = n + 1, len(gws)
+            self.hops.append(h)
         self.hops.append(self._hop(server, "server", None))
         self.client = None
-        self.gw_client = None
+        self.gw_clients = []
         self.pending = None                  # the hop whose password/passphrase we are waiting for
         self.lock = threading.RLock()
         self.state, self.message = "disconnected", "Not connected yet."
@@ -639,6 +660,14 @@ class SSHManager:
     def server_hop(self):
         return self.hops[-1]
 
+    @property
+    def gateways(self):
+        return self.hops[:-1]
+
+    @property
+    def gw_client(self):               # first gateway's connection (None without a gateway)
+        return self.gw_clients[0] if self.gw_clients else None
+
     def _secret(self, h):
         return self.server_hop["secret"] if h["same"] else h["secret"]
 
@@ -646,17 +675,22 @@ class SSHManager:
         (self.server_hop if h["same"] else h)["secret"] = value
 
     def _hop_name(self, h):
-        return ("the gateway " if h["role"] == "gateway" else "") + _target_str(h["username"], h["host"], h["port"])
+        t = _target_str(h["username"], h["host"], h["port"])
+        if h["role"] != "gateway":
+            return t
+        return "the gateway %s" % t if h["count"] == 1 else "gateway %d of %d (%s)" % (h["index"], h["count"], t)
 
     @property
     def target(self):
         s = self.server_hop
         t = _target_str(s["username"], s["host"], s["port"])
-        return t + (" via " + _target_str(self.hops[0]["username"], self.hops[0]["host"], self.hops[0]["port"]) if len(self.hops) > 1 else "")
+        return t + (" via " + " → ".join(_target_str(g["username"], g["host"], g["port"]) for g in self.gateways) if self.gateways else "")
 
     def alive(self):
         """True when every hop's connection is up (server, and the gateway if there is one)."""
-        for c in [self.client] + ([self.gw_client] if len(self.hops) > 1 else []):
+        if len(self.gw_clients) != len(self.gateways):
+            return False
+        for c in [self.client] + self.gw_clients:
             t = c.get_transport() if c else None
             if not (t and t.is_active()):
                 return False
@@ -670,27 +704,30 @@ class SSHManager:
             h = self.server_hop if self.pending["same"] else self.pending   # a shared password belongs to the server login
             st["prompt"] = {"for": h["role"], "target": _target_str(h["username"], h["host"], h["port"]),
                             "kind": "passphrase" if h["auth"] == "key" else "password",
-                            "shared": len(self.hops) > 1 and self.hops[0]["same"]}
+                            "shared": any(g["same"] for g in self.gateways)}
+            if h["role"] == "gateway":
+                st["prompt"].update(index=h["index"], count=h["count"])
         return st
 
     def _close(self):
-        for c in (self.client, self.gw_client):
+        for c in [self.client] + self.gw_clients[::-1]:      # innermost first
             if c:
                 try:
                     c.close()
                 except Exception:
                     pass
-        self.client = self.gw_client = None
+        self.client, self.gw_clients = None, []
 
     def _need(self, h, msg):
         self.pending = h
         self.state, self.message = "need_password", msg
 
     def _ask(self, h):
-        if len(self.hops) > 1 and self.hops[0]["same"]:
-            self._need(h, "Enter the password for %s (also used for the gateway %s)." % (
+        shared = [g for g in self.gateways if g["same"]]
+        if shared and (h["same"] or h is self.server_hop):
+            self._need(h, "Enter the password for %s (also used for %s)." % (
                 _target_str(self.server_hop["username"], self.server_hop["host"], self.server_hop["port"]),
-                _target_str(self.hops[0]["username"], self.hops[0]["host"], self.hops[0]["port"])))
+                ", ".join(self._hop_name(g) for g in shared)))
         else:
             self._need(h, "Enter the password for %s." % self._hop_name(h))
 
@@ -730,7 +767,7 @@ class SSHManager:
                 self._ask(self.hops[0])          # nothing to try yet
                 return False
             self.state, self.message = "connecting", "Connecting to %s…" % (
-                self.hops[0]["host"] + (" (gateway), then " + self.server_hop["host"] if len(self.hops) > 1 else ""))
+                ", then ".join([g["host"] + " (gateway)" for g in self.gateways] + [self.server_hop["host"]]))
             self._close()
             sock, clients = None, []
             for i, h in enumerate(self.hops):
@@ -773,8 +810,12 @@ class SSHManager:
                         self.state, self.message = "error", name[:1].upper() + name[1:] + " refused the key."
                 except (socket.timeout, socket.gaierror, OSError, paramiko.SSHException, EOFError) as e:
                     why = str(e) or e.__class__.__name__
-                    if h["role"] == "gateway":
-                        self.state, self.message = "error", "Can't reach the gateway %s:%s (%s). Retrying automatically." % (h["host"], h["port"], why)
+                    if h["role"] == "gateway" and sock is None:
+                        self.state, self.message = "error", "Can't reach %s%s:%s (%s). Retrying automatically." % (
+                            "the gateway " if h["count"] == 1 else "gateway 1 of %d at " % h["count"], h["host"], h["port"], why)
+                    elif h["role"] == "gateway":
+                        self.state, self.message = "error", ("Reached %s through the previous gateway, but the SSH login there failed (%s). "
+                                                             "Retrying automatically." % (self._hop_name(h), why))
                     elif sock is not None:
                         self.state, self.message = "error", ("Reached %s through the gateway, but the SSH login there failed (%s). "
                                                              "Retrying automatically." % (h["host"], why))
@@ -789,18 +830,18 @@ class SSHManager:
                         except (paramiko.ChannelException, paramiko.SSHException, OSError, EOFError) as e:
                             why = getattr(e, "text", "") or str(e) or e.__class__.__name__
                             self.state, self.message = "error", (
-                                "The gateway %s is up, but it could not open a connection to %s:%s (%s). Check server.host in "
+                                "%s is up, but it could not open a connection to %s:%s (%s). Check that address in "
                                 "config.json, and that the gateway allows forwarding (AllowTcpForwarding). Retrying automatically."
-                                % (h["host"], nxt["host"], nxt["port"], why))
+                                % (self._hop_name(h)[:1].upper() + self._hop_name(h)[1:], nxt["host"], nxt["port"], why))
                             break
                     continue
                 client.close()
                 break
             else:
                 self.client = clients[-1]
-                self.gw_client = clients[0] if len(clients) > 1 else None
+                self.gw_clients = clients[:-1]
                 self.state, self.message = "connected", "Connected to %s" % self.server_hop["host"] + (
-                    " via %s" % self.hops[0]["host"] if len(self.hops) > 1 else "")
+                    " via %s" % " → ".join(g["host"] for g in self.gateways) if self.gateways else "")
                 self.backoff = 3
                 audit("RECONNECT" if self.ever_connected else "CONNECT", self.target)
                 self.ever_connected = True

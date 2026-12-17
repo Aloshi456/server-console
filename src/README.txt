@@ -101,7 +101,20 @@ name, the options they picked, the exact command and the full output.
   e.g. tech@10.0.0.50 via you@10.0.0.5. Messages say which step failed: "Can't reach the gateway ...",
   "Wrong username or password for the gateway ...", or "The gateway ... could not open a connection
   to ..." (then check server.host, or ask IT whether the gateway allows forwarding).
-  Not supported yet: a chain of several gateways, and logins that ask for a second code (MFA/OTP).
+
+  SEVERAL GATEWAYS IN A ROW (a chain: PC -> gateway 1 -> gateway 2 -> server): use a list, in the order
+  the connection travels. Each entry takes the same fields as above (max 5):
+
+     "gateway": [
+       { "host": "10.0.0.5",  "username": "you",  "auth": "password" },
+       { "host": "172.16.0.9", "auth": "same" }
+     ]
+
+  You are asked for each password when that gateway is reached ("SSH gateway 2 of 2: ..."); gateways
+  with "auth": "same" share the server password, so you type it once. The top bar shows the route,
+  e.g. tech@10.0.0.50 via you@10.0.0.5 -> tech@172.16.0.9, and messages name the gateway that failed
+  ("Gateway 2 of 2 (...) is up, but it could not open a connection to ...").
+  Not supported yet: logins that ask for a second code (MFA/OTP).
 
   The status dot (top right): green = connected, amber = connecting,
   red = needs password / cannot reach the server. If the connection drops,

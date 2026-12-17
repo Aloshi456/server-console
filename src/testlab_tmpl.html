@@ -328,10 +328,30 @@ const TESTS = [
     env.s.settings.gatewayDown = false; env.s.settings.gatewayNoRoute = true; st = await env.be.connect(); assert(st.state === "error" && /could not open a connection to 10\.0\.0\.50:22/.test(st.message), st.message);
     env.s.settings.gatewayNoRoute = false; st = await env.be.connect(); assert(st.state === "connected", st.message); return "unreachable gateway / no route / recovers";
   }],
+  ["SSH gateway chain: asks gateway 1, gateway 2, then the server; header shows the route", async () => {
+    const env = await makeEnv(); env.cfg.server.gateway = [{ host: "gw1.lab", username: "jump", auth: "password" }, { host: "gw2.lab", auth: "password" }]; env.be.init();
+    let st = await env.be.getStatus(); assert(st.prompt.for === "gateway" && st.prompt.index === 1 && st.prompt.count === 2, JSON.stringify(st));
+    st = await env.be.connect("gw123"); assert(st.prompt.for === "gateway" && st.prompt.index === 2 && /gateway 2 of 2 \(tech@gw2\.lab\)/.test(st.message), JSON.stringify(st));
+    st = await env.be.connect("nope"); assert(st.prompt.index === 2 && /Wrong .*gateway 2 of 2/.test(st.message), st.message);
+    st = await env.be.connect("gw123"); assert(st.prompt.for === "server", JSON.stringify(st));
+    st = await env.be.connect("test123"); assert(st.state === "connected" && /via jump@gw1\.lab → tech@gw2\.lab$/.test(st.target), JSON.stringify(st));
+    return st.target;
+  }],
+  ["SSH gateway chain, shared login: one prompt; failures name the gateway", async () => {
+    const env = await makeEnv(); env.cfg.server.gateway = [{ host: "gw1.lab" }, { host: "gw2.lab" }]; env.be.init();
+    let st = await env.be.getStatus(); assert(st.prompt.for === "server" && /gateway 1 of 2.*gateway 2 of 2/.test(st.message), st.message);
+    env.s.settings.gatewayNoRoute = true; st = await env.be.connect("test123"); assert(st.state === "error" && /^Gateway 2 of 2 \(tech@gw2\.lab\) is up/.test(st.message), st.message);
+    env.s.settings.gatewayNoRoute = false; env.s.settings.gatewayDown = true; st = await env.be.connect(); assert(/^Can't reach gateway 1 of 2 at gw1\.lab:22/.test(st.message), st.message);
+    env.s.settings.gatewayDown = false; st = await env.be.connect(); assert(st.state === "connected", st.message); return "1 prompt; no-route names gateway 2; down names gateway 1";
+  }],
   ["Config checker: SSH gateway", async () => {
     const c = clone(DEFAULT_CONFIG); c.server.gateway = { auth: "magic", port: 70000 }; const e = SC.validateConfig(c);
     ["server.gateway.host is missing", "server.gateway.auth must be", "server.gateway.port must be"].forEach(t => assert(e.some(x => x.includes(t)), "missed: " + t));
-    c.server.gateway = null; assert(!SC.validateConfig(c).length, "null gateway should be fine"); return e.length + " problems found; null = no gateway";
+    c.server.gateway = null; assert(!SC.validateConfig(c).length, "null gateway should be fine");
+    c.server.gateway = [{ host: "gw1" }, { auth: "magic" }]; const e2 = SC.validateConfig(c);
+    assert(e2.some(x => x.includes("server.gateway[2].host is missing")) && e2.some(x => x.includes("server.gateway[2].auth must be")), e2.join("; "));
+    c.server.gateway = []; assert(SC.validateConfig(c).some(x => /empty list/.test(x)), "empty list");
+    return e.length + " problems found; null = no gateway; chain entries checked one by one";
   }],
   ["Screen: gateway password prompt names the gateway, then the server", async () => {
     const env = await makeEnv(); env.cfg.server.gateway = { host: "gw.lab", auth: "password" }; env.be.init(); const host = $("offscreen"); host.innerHTML = '<div style="height:760px"></div>';
