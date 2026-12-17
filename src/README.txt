@@ -83,6 +83,26 @@ name, the options they picked, the exact command and the full output.
     Conversions > Export OpenSSH key, and point key_file at the exported file.
     If the key has a passphrase, the browser asks for it once at start.
 
+  SSH GATEWAY (JUMP HOST) - only if your MobaXterm session uses one:
+  In MobaXterm: right-click the session > Edit session > Network settings > SSH gateway (jump host).
+  If a gateway is filled in there, copy it into config.json > "server" > "gateway":
+
+     "gateway": { "host": "10.0.0.5", "port": 22, "username": "you", "auth": "same" }
+
+     MobaXterm "Gateway host"      ->  "host"
+     MobaXterm "Port"              ->  "port"        (22 if left as is)
+     MobaXterm "Username"          ->  "username"    (leave out = same as server.username)
+     MobaXterm "Use SSH key"       ->  "auth": "key" and "key_file" (exported OpenSSH key, as above)
+     same password as the server   ->  "auth": "same"      (you are asked once)
+     its own password              ->  "auth": "password"  (you are asked for the gateway, then the server)
+
+  The app logs in to the gateway, opens a tunnel from it to "host", then logs in to the server through
+  it - exactly what MobaXterm does. "gateway": null (the default) = no gateway. The top bar then shows
+  e.g. tech@10.0.0.50 via you@10.0.0.5. Messages say which step failed: "Can't reach the gateway ...",
+  "Wrong username or password for the gateway ...", or "The gateway ... could not open a connection
+  to ..." (then check server.host, or ask IT whether the gateway allows forwarding).
+  Not supported yet: a chain of several gateways, and logins that ask for a second code (MFA/OTP).
+
   The status dot (top right): green = connected, amber = connecting,
   red = needs password / cannot reach the server. If the connection drops,
   the app reconnects by itself. The Reconnect button forces a retry.

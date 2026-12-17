@@ -120,7 +120,10 @@ table.t td{border-bottom:1px solid var(--line);padding:6px 10px;vertical-align:t
       <div class="box"><h2>Connection</h2>
         <div class="row"><button id="smDrop">Drop connection now</button></div>
         <div class="row"><label><input type="checkbox" id="smDown"> Network down (reconnect attempts fail)</label></div>
+        <div class="row"><label><input type="checkbox" id="smGwDown"> SSH gateway unreachable</label></div>
+        <div class="row"><label><input type="checkbox" id="smGwNoRoute"> Gateway can't reach the server</label></div>
         <p style="margin-top:8px">The console should show amber “Reconnecting…”, then green again by itself.</p>
+        <p>The gateway switches only matter when config.json has a gateway, e.g. <span class="mono">"gateway": {"host": "gw.lab", "auth": "password"}</span> in Button Config (gateway password <span class="mono">gw123</span>; with <span class="mono">"auth": "same"</span> the server password is used for both).</p>
       </div>
       <div class="box"><h2>Speed</h2>
         <div class="row"><label>Network latency (ms) <input type="number" id="smLat" min="0" max="5000" style="width:90px"></label></div>
@@ -220,11 +223,13 @@ $("auExport").onclick = () => download("audit.log", backend.audit.map(e => backe
 $("auClear").onclick = () => { backend.audit.length = 0; renderAudit(); };
 
 /* simulator settings */
-function syncSimFields() { $("smSite").checked = !!sim.settings.siteConfigured; $("smPw").value = sim.settings.password; $("smReject").checked = sim.settings.rejectLogins; $("smDown").checked = sim.settings.networkDown; $("smLat").value = sim.settings.latency; $("smSpeed").value = String(sim.settings.speed); $("smTimeout").value = (lab.config.app || {}).default_timeout ?? 300; }
+function syncSimFields() { $("smSite").checked = !!sim.settings.siteConfigured; $("smPw").value = sim.settings.password; $("smReject").checked = sim.settings.rejectLogins; $("smDown").checked = sim.settings.networkDown; $("smGwDown").checked = !!sim.settings.gatewayDown; $("smGwNoRoute").checked = !!sim.settings.gatewayNoRoute; $("smLat").value = sim.settings.latency; $("smSpeed").value = String(sim.settings.speed); $("smTimeout").value = (lab.config.app || {}).default_timeout ?? 300; }
 $("smPw").oninput = e => (sim.settings.password = e.target.value);
 $("smSite").onchange = e => (sim.settings.siteConfigured = e.target.checked);
 $("smReject").onchange = e => (sim.settings.rejectLogins = e.target.checked);
 $("smDown").onchange = e => (sim.settings.networkDown = e.target.checked);
+$("smGwDown").onchange = e => (sim.settings.gatewayDown = e.target.checked);
+$("smGwNoRoute").onchange = e => (sim.settings.gatewayNoRoute = e.target.checked);
 $("smLat").oninput = e => (sim.settings.latency = Math.max(0, +e.target.value || 0));
 $("smSpeed").onchange = e => (sim.settings.speed = +e.target.value);
 $("smTimeout").oninput = e => { lab.config.app = lab.config.app || {}; lab.config.app.default_timeout = Math.max(0, +e.target.value || 0); showCfg(); };
@@ -303,6 +308,41 @@ const TESTS = [
     const e = SC.validateConfig(bad); assert(e.some(x => /missing "command"/.test(x)) && e.some(x => /default must be/.test(x)) && e.some(x => /never uses \{unused\}/.test(x)), e.join("; ")); return e.length + " problems found";
   }],
   ["Wrong password is refused", async () => { const env = await makeEnv(); await env.be.connect("nope"); assert(env.be.state === "need_password" && /Wrong/.test(env.be.message), env.be.message); assert(env.be.audit.some(a => a.event === "LOGIN_FAILED"), "not audited"); return env.be.message; }],
+  ["SSH gateway, same login: one password, then connected via the gateway", async () => {
+    const env = await makeEnv(); env.cfg.server.gateway = { host: "gw.lab", username: "jump" }; env.be.init();
+    let st = await env.be.getStatus(); assert(st.state === "need_password" && st.prompt.for === "server" && st.prompt.shared && /also used for the gateway jump@gw\.lab/.test(st.message), JSON.stringify(st));
+    st = await env.be.connect("test123"); assert(st.state === "connected" && /tech@10\.0\.0\.50 via jump@gw\.lab/.test(st.target), JSON.stringify(st));
+    const pc = await env.be.getConfig(); assert(/via jump@gw\.lab/.test(pc.server.target), pc.server.target); return st.target;
+  }],
+  ["SSH gateway, own password: asks gateway then server; wrong gateway password asks again", async () => {
+    const env = await makeEnv(); env.cfg.server.gateway = { host: "gw.lab", auth: "password" }; env.be.init();
+    let st = await env.be.getStatus(); assert(st.prompt.for === "gateway" && st.prompt.target === "tech@gw.lab", JSON.stringify(st));
+    st = await env.be.connect("nope"); assert(st.state === "need_password" && st.prompt.for === "gateway" && /Wrong .* gateway/.test(st.message), JSON.stringify(st));
+    st = await env.be.connect("gw123"); assert(st.state === "need_password" && st.prompt.for === "server", JSON.stringify(st));
+    st = await env.be.connect("test123"); assert(st.state === "connected", JSON.stringify(st));
+    assert(env.be.audit.some(a => a.event === "LOGIN_FAILED" && /gateway/.test(a.note)), "gateway failure not audited"); return "gateway → server, 1 wrong gateway password re-asked";
+  }],
+  ["SSH gateway problems say which hop failed", async () => {
+    const env = await makeEnv(); env.cfg.server.gateway = { host: "gw.lab" }; env.be.init();
+    env.s.settings.gatewayDown = true; let st = await env.be.connect("test123"); assert(st.state === "error" && /Can't reach the gateway gw\.lab:22/.test(st.message), st.message);
+    env.s.settings.gatewayDown = false; env.s.settings.gatewayNoRoute = true; st = await env.be.connect(); assert(st.state === "error" && /could not open a connection to 10\.0\.0\.50:22/.test(st.message), st.message);
+    env.s.settings.gatewayNoRoute = false; st = await env.be.connect(); assert(st.state === "connected", st.message); return "unreachable gateway / no route / recovers";
+  }],
+  ["Config checker: SSH gateway", async () => {
+    const c = clone(DEFAULT_CONFIG); c.server.gateway = { auth: "magic", port: 70000 }; const e = SC.validateConfig(c);
+    ["server.gateway.host is missing", "server.gateway.auth must be", "server.gateway.port must be"].forEach(t => assert(e.some(x => x.includes(t)), "missed: " + t));
+    c.server.gateway = null; assert(!SC.validateConfig(c).length, "null gateway should be fine"); return e.length + " problems found; null = no gateway";
+  }],
+  ["Screen: gateway password prompt names the gateway, then the server", async () => {
+    const env = await makeEnv(); env.cfg.server.gateway = { host: "gw.lab", auth: "password" }; env.be.init(); const host = $("offscreen"); host.innerHTML = '<div style="height:760px"></div>';
+    try { localStorage.setItem("sc.selftest", "Ana"); } catch (e) {}
+    const u = ConsoleUI(host.firstChild, env.be, { pollMs: 0, storeKey: "sc.selftest" }); const R = u.el;
+    await until(() => !R.modal.hidden && /SSH gateway: tech@gw\.lab/.test(R.mtitle.textContent), 3000, "gateway prompt");
+    R.minput.value = "gw123"; R.mok.click();
+    await until(() => !R.modal.hidden && /Connect to tech@10\.0\.0\.50/.test(R.mtitle.textContent), 3000, "server prompt");
+    R.minput.value = "test123"; R.mok.click(); await until(() => env.be.state === "connected", 3000, "connected");
+    assert(/via tech@gw\.lab/.test(R.target.textContent), R.target.textContent); u.destroy(); return "2 prompts, header: " + R.target.textContent;
+  }],
   ["Correct password connects", async () => { const env = await makeEnv(); await env.login(); return env.be.message; }],
   ["Every default button runs on the simulator", async () => {
     const env = await makeEnv(); await env.login(); const done = [];

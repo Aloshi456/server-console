@@ -8,6 +8,7 @@ A click-only web dashboard that lets technicians run predefined Linux test comma
 
 - **Buttons, not typing.** Every command is whitelisted in `config.json`. Options are dropdowns only, and technicians pick their name from a list (or the Windows login is used).
 - **One SSH session** to the configured server, with live streaming output, a Stop button and auto-reconnect.
+- **SSH gateway (jump host).** Like MobaXterm's *Network settings → SSH gateway*: set `server.gateway` and the app logs in to the gateway, tunnels to the server and logs in there. `"auth": "same"` reuses the server login (one password prompt), `"password"` asks for the gateway first, `"key"` uses a key file. Both hops' host keys are remembered, a drop on either hop reconnects, and errors say which hop failed.
 - **History and audit.** Every run is stored in `history.db` (SQLite): technician, button, options, exact command, output, exit code and time. There is a History tab with CSV export, plus a plain-text `audit.log`.
 - **Category buttons (v2.3).** The 62-item technician menu is 11 category buttons (Server info, Health & sensors, Power & resets, Boot/POST/BIOS, Firmware, Logs, AINIC & devices, Test run, Multi-server checks, Rack operations, Help). Each has an **Action** dropdown; every action keeps its own command, inputs, confirm prompt and timeout. Multi-server boxes take a list (or `rack:<RACK SN>`), and server/rack boxes remember each technician's last entry.
 - **Jump-host helper `sctl` (v2.3).** The Linux commands behind every action live in one bash script on the jump host (`src/jumphost/sctl`): ipmitool and Redfish to the BMCs, ssh to the BMC / OS. Logins and site-specific commands are in one `sctl.env`; anything not filled in reports `NOT CONFIGURED` instead of guessing. `src/ACTIONS.md` maps every old menu item to its action and command.
@@ -29,6 +30,7 @@ A click-only web dashboard that lets technicians run predefined Linux test comma
 | `gen.py` | Assembles `out/ServerConsole_Builder/server_console.py` and `out/ServerConsole_TestLab.html` |
 | `pkg.sh` | Runs `gen.py` and zips the Windows package into `pkg/` |
 | `test/` | Playwright UI tests (`test_app.js` expects the app running against an sshd; `test_lab*.js` use the generated Test Lab) |
+| `test/test_gateway.py` | SSH gateway login against two real SSH servers it starts itself: `python test/test_gateway.py` (needs paramiko + flask) |
 | `test/test_ts_api.py` | Troubleshooting API test against a fake SSH connection: `python test/test_ts_api.py` (no server needed) |
 | `test/sctl/run_all.sh` | Tests `sctl` against stub tools and a mock Redfish BMC: `bash test/sctl/run_all.sh` (needs bash, python3, openssl) |
 
@@ -49,7 +51,7 @@ On Windows, see `src/README.txt` for `run.bat` (no install) and `build.bat` (mak
 
 `src/config.json` is an example only. The host, rack names and commands are placeholders, and the password is intentionally empty: the app asks for it at login and never saves it. Do not commit real server addresses or credentials; keep them in a local copy (`config.local.json` is git-ignored).
 
-Still to be filled in for production: the real test command and log command, password vs key auth, the real software/hardware action lists for troubleshooting, the firmware image lists (marked EXAMPLE), the rack-scan source, and the site commands in `sctl.env` (asiccc, CPLD dump, AMC journal, EAM logs, AINIC diagnostics, autorun, test route, scans, ZTSA-701 values, XGMI hang codes).
+Still to be filled in for production: the real test command and log command, password vs key auth, the SSH gateway if your MobaXterm sessions use one, the real software/hardware action lists for troubleshooting, the firmware image lists (marked EXAMPLE), the rack-scan source, and the site commands in `sctl.env` (asiccc, CPLD dump, AMC journal, EAM logs, AINIC diagnostics, autorun, test route, scans, ZTSA-701 values, XGMI hang codes).
 
 ## Roadmap
 

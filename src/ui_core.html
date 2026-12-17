@@ -338,6 +338,17 @@ const SC = (() => {
       if (s.auth && !["password", "key"].includes(s.auth)) errs.push('server.auth must be "password" or "key".');
       if (s.auth === "key" && !s.key_file) errs.push('server.auth is "key" but server.key_file is empty.');
       if (s.port !== undefined && !(Number.isInteger(s.port) && s.port > 0 && s.port < 65536)) errs.push("server.port must be a number like 22.");
+      const gw = s.gateway;
+      if (gw !== undefined && gw !== null) {   // MobaXterm: Edit session > Network settings > SSH gateway (jump host)
+        if (typeof gw !== "object" || Array.isArray(gw)) errs.push('server.gateway must be {"host": ..., "username": ...} or null (no gateway).');
+        else {
+          if (!gw.host || typeof gw.host !== "string") errs.push("server.gateway.host is missing (the SSH gateway / jump host from MobaXterm's Network settings).");
+          if (gw.username !== undefined && !(typeof gw.username === "string" && gw.username)) errs.push("server.gateway.username must be text (leave it out to use server.username).");
+          if (!["same", "password", "key"].includes(gw.auth === undefined ? "same" : gw.auth)) errs.push('server.gateway.auth must be "same" (use the server login), "password" or "key".');
+          if (gw.auth === "key" && !gw.key_file) errs.push('server.gateway.auth is "key" but server.gateway.key_file is empty.');
+          if (gw.port !== undefined && !(Number.isInteger(gw.port) && gw.port > 0 && gw.port < 65536)) errs.push("server.gateway.port must be a number like 22.");
+        }
+      }
     }
     const ts = cfg.troubleshooting;
     if (ts !== undefined) {
@@ -453,10 +464,11 @@ const SC = (() => {
     default: i.default !== undefined ? String(i.default) : "", placeholder: i.placeholder || "", hint: i.hint || "", pattern: i.pattern, max_length: i.max_length, required: i.required,
     max_items: i.max_items, remember: !!i.remember }; }
   function publicRunnable(cfg, b, id) { return { id, label: b.label, description: b.description || "", command: b.command || "", confirm: b.confirm || false, inputs: goodInputs(cfg, b.inputs).map(publicInput) }; }
+  function gwSuffix(s) { const g = s && s.gateway; return g && typeof g === "object" && g.host ? " via " + (g.username || s.username || "?") + "@" + g.host + (g.port && g.port !== 22 ? ":" + g.port : "") : ""; }
   function publicConfig(cfg, errors) {
     const s = cfg.server || {};
     return {
-      server: { name: s.name || s.host || "server", target: (s.username || "?") + "@" + (s.host || "?") + ((s.port && s.port !== 22) ? ":" + s.port : ""), auth: s.auth || "password" },
+      server: { name: s.name || s.host || "server", target: (s.username || "?") + "@" + (s.host || "?") + ((s.port && s.port !== 22) ? ":" + s.port : "") + gwSuffix(s), auth: s.auth || "password" },
       groups: (cfg.groups || []).map((g, gi) => ({ name: g.name, buttons: (g.buttons || []).map((b, bi) => {
         const pb = publicRunnable(cfg, b, "g" + gi + "b" + bi);
         if (Array.isArray(b.actions)) pb.actions = b.actions.map((a, ai) => (a && typeof a === "object" ? Object.assign(publicRunnable(cfg, a, "g" + gi + "b" + bi + "a" + ai), { label: b.label + " › " + a.label, short: a.label, menu: a.menu !== undefined ? String(a.menu) : "" }) : null)).filter(Boolean);
@@ -596,13 +608,16 @@ function ConsoleUI(root, backend, opts) {
     R.reconnect.textContent = st.state === "need_password" ? "Enter password" : "Reconnect";
     R.reconnect.disabled = st.state === "connecting";
     if (st.state === "connected") S.pwDismissed = false;
-    if (st.state === "need_password" && !S.pwOpen && !S.pwDismissed) askPassword(st.message);
+    if (st.state === "need_password" && !S.pwOpen && !S.pwDismissed) askPassword(st);
   }
   async function refreshStatus() { try { renderStatus(await backend.getStatus()); } catch (e) { renderStatus({ state: "error", message: "The Server Console app is not responding. Is its window still open?" }); } }
-  async function askPassword(msg) {
+  // st.prompt (when present) says which hop is asking: the SSH gateway or the server.
+  async function askPassword(st) {
     if (S.pwOpen || !R.modal.hidden) return; S.pwOpen = true;
-    const isKey = S.cfg && S.cfg.server.auth === "key";
-    const r = await modal({ title: "Connect to " + (S.cfg ? S.cfg.server.target : "server"), text: (msg || "") + "\n\nThe " + (isKey ? "passphrase" : "password") + " is only kept in memory while the app runs.",
+    const p = (st && st.prompt) || null, msg = st && st.message;
+    const isKey = p ? p.kind === "passphrase" : !!(S.cfg && S.cfg.server.auth === "key");
+    const title = p && p.for === "gateway" ? "SSH gateway: " + p.target : "Connect to " + (p ? p.target + (p.shared ? " (and gateway)" : "") : S.cfg ? S.cfg.server.target : "server");
+    const r = await modal({ title, text: (msg || "") + "\n\nThe " + (isKey ? "passphrase" : "password") + " is only kept in memory while the app runs.",
       input: { type: "password", placeholder: isKey ? "Key passphrase" : "Password" }, okText: "Connect" });
     S.pwOpen = false;
     if (!r.ok) { S.pwDismissed = true; return; }
@@ -610,7 +625,7 @@ function ConsoleUI(root, backend, opts) {
     try { renderStatus(await backend.connect(r.value)); } catch (e) { renderStatus({ state: "error", message: String(e.message || e) }); }
   }
   R.reconnect.onclick = async () => {
-    if (S.status.state === "need_password") { S.pwDismissed = false; return askPassword(S.status.message); }
+    if (S.status.state === "need_password") { S.pwDismissed = false; return askPassword(S.status); }
     renderStatus({ state: "connecting", message: "Reconnecting…" });
     try { renderStatus(await backend.reconnect()); } catch (e) { renderStatus({ state: "error", message: String(e.message || e) }); }
   };

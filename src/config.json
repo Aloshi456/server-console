@@ -8,7 +8,9 @@
     "auth": "password",
     "password": "",
     "key_file": "",
-    "key_passphrase": ""
+    "key_passphrase": "",
+    "gateway": null,
+    "_gateway_help": "Only if MobaXterm connects through an SSH gateway (Edit session > Network settings > SSH gateway / jump host). Replace null with {\"host\": \"gateway-name-or-ip\", \"port\": 22, \"username\": \"you\", \"auth\": \"same\"}. \"auth\": \"same\" = use the same login as the server (one password), \"password\" = ask for the gateway password separately, \"key\" = add \"key_file\" (and optional \"key_passphrase\"). Leave null when MobaXterm has no gateway."
   },
   "app": {
     "port": 5000,

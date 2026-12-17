@@ -183,6 +183,21 @@ def validate_config(cfg):
             errs.append('server.auth is "key" but server.key_file is empty.')
         if "port" in s and not (isinstance(s["port"], int) and 0 < s["port"] < 65536):
             errs.append("server.port must be a number like 22.")
+        gw = s.get("gateway")
+        if gw is not None:   # MobaXterm: Edit session > Network settings > SSH gateway (jump host)
+            if not isinstance(gw, dict):
+                errs.append('server.gateway must be {"host": ..., "username": ...} or null (no gateway).')
+            else:
+                if not gw.get("host") or not isinstance(gw.get("host"), str):
+                    errs.append("server.gateway.host is missing (the SSH gateway / jump host from MobaXterm's Network settings).")
+                if "username" in gw and not (isinstance(gw["username"], str) and gw["username"]):
+                    errs.append("server.gateway.username must be text (leave it out to use server.username).")
+                if gw.get("auth", "same") not in ("same", "password", "key"):
+                    errs.append('server.gateway.auth must be "same" (use the server login), "password" or "key".')
+                if gw.get("auth") == "key" and not gw.get("key_file"):
+                    errs.append('server.gateway.auth is "key" but server.gateway.key_file is empty.')
+                if "port" in gw and not (isinstance(gw["port"], int) and not isinstance(gw["port"], bool) and 0 < gw["port"] < 65536):
+                    errs.append("server.gateway.port must be a number like 22.")
     a = cfg.get("app", {})
     if not isinstance(a, dict):
         errs.append('"app" must be an object.')
@@ -266,7 +281,7 @@ def public_config(cfg, errors):
         groups.append({"name": g.get("name"), "buttons": btns})
     return {
         "server": {"name": s.get("name") or s.get("host") or "server",
-                   "target": "%s@%s%s" % (s.get("username", "?"), s.get("host", "?"), "" if port == 22 else ":%s" % port),
+                   "target": "%s@%s%s" % (s.get("username", "?"), s.get("host", "?"), "" if port == 22 else ":%s" % port) + _gw_suffix(s),
                    "auth": s.get("auth", "password")},
         "app": {"technicians": technicians(cfg), "pc_user": PC_USER},
         "groups": groups, "errors": errors,
@@ -290,6 +305,14 @@ def _public_runnable(cfg, b, rid):
         "command": b.get("command", ""), "confirm": b.get("confirm", False),
         "inputs": [_public_input(i) for i in resolve_inputs(cfg, b.get("inputs", [])) if isinstance(i, dict) and "_bad_preset" not in i],
     }
+
+
+def _gw_suffix(s):
+    gw = s.get("gateway") if isinstance(s, dict) else None
+    if not (isinstance(gw, dict) and gw.get("host")):
+        return ""
+    port = gw.get("port", 22)
+    return " via %s@%s%s" % (gw.get("username") or s.get("username", "?"), gw["host"], "" if port == 22 else ":%s" % port)
 
 
 def technicians(cfg):
@@ -577,112 +600,216 @@ class _SaveNewHostKey(paramiko.MissingHostKeyPolicy):
         print("Remembered the server's identity (%s key) in known_hosts." % key.get_name())
 
 
+def _target_str(user, host, port):
+    return "%s@%s%s" % (user, host, "" if int(port or 22) == 22 else ":%s" % port)
+
+
 class SSHManager:
+    """One SSH session to config.json's server, optionally through an SSH gateway (jump host),
+    the same way MobaXterm's "SSH gateway" setting works: log in to the gateway, open a tunnel
+    from it to the server, then log in to the server through that tunnel."""
+
     def __init__(self, server):
         self.s = server
-        self.auth = server.get("auth", "password")
-        self.secret = (server.get("password") if self.auth == "password" else server.get("key_passphrase")) or None
+        self.hops = []
+        gw = server.get("gateway")
+        if isinstance(gw, dict) and gw.get("host"):
+            self.hops.append(self._hop(gw, "gateway", server))
+        self.hops.append(self._hop(server, "server", None))
         self.client = None
+        self.gw_client = None
+        self.pending = None                  # the hop whose password/passphrase we are waiting for
         self.lock = threading.RLock()
         self.state, self.message = "disconnected", "Not connected yet."
         self.ever_connected = False
         self.next_retry = 0.0
         self.backoff = 3
 
+    @staticmethod
+    def _hop(d, role, parent):
+        same = role == "gateway" and d.get("auth", "same") == "same"
+        src = parent if same else d
+        auth = src.get("auth", "password")
+        return {"role": role, "host": d["host"], "port": int(d.get("port", 22)),
+                "username": d.get("username") or (parent or {}).get("username"), "auth": auth,
+                "key_file": src.get("key_file", ""), "same": same,
+                "secret": None if same else ((d.get("password") if auth == "password" else d.get("key_passphrase")) or None)}
+
+    @property
+    def server_hop(self):
+        return self.hops[-1]
+
+    def _secret(self, h):
+        return self.server_hop["secret"] if h["same"] else h["secret"]
+
+    def _set_secret(self, h, value):
+        (self.server_hop if h["same"] else h)["secret"] = value
+
+    def _hop_name(self, h):
+        return ("the gateway " if h["role"] == "gateway" else "") + _target_str(h["username"], h["host"], h["port"])
+
     @property
     def target(self):
-        port = self.s.get("port", 22)
-        return "%s@%s%s" % (self.s.get("username"), self.s.get("host"), "" if port == 22 else ":%s" % port)
+        s = self.server_hop
+        t = _target_str(s["username"], s["host"], s["port"])
+        return t + (" via " + _target_str(self.hops[0]["username"], self.hops[0]["host"], self.hops[0]["port"]) if len(self.hops) > 1 else "")
 
     def alive(self):
-        c = self.client
-        t = c.get_transport() if c else None
-        return bool(t and t.is_active())
+        """True when every hop's connection is up (server, and the gateway if there is one)."""
+        for c in [self.client] + ([self.gw_client] if len(self.hops) > 1 else []):
+            t = c.get_transport() if c else None
+            if not (t and t.is_active()):
+                return False
+        return True
 
     def status(self):
         if self.state == "connected" and not self.alive():
             self.state, self.message = "reconnecting", "Connection lost. Reconnecting…"
-        return {"state": self.state, "message": self.message, "target": self.target}
+        st = {"state": self.state, "message": self.message, "target": self.target}
+        if self.state == "need_password" and self.pending is not None:
+            h = self.server_hop if self.pending["same"] else self.pending   # a shared password belongs to the server login
+            st["prompt"] = {"for": h["role"], "target": _target_str(h["username"], h["host"], h["port"]),
+                            "kind": "passphrase" if h["auth"] == "key" else "password",
+                            "shared": len(self.hops) > 1 and self.hops[0]["same"]}
+        return st
 
     def _close(self):
-        if self.client:
-            try:
-                self.client.close()
-            except Exception:
-                pass
-        self.client = None
+        for c in (self.client, self.gw_client):
+            if c:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+        self.client = self.gw_client = None
+
+    def _need(self, h, msg):
+        self.pending = h
+        self.state, self.message = "need_password", msg
+
+    def _ask(self, h):
+        if len(self.hops) > 1 and self.hops[0]["same"]:
+            self._need(h, "Enter the password for %s (also used for the gateway %s)." % (
+                _target_str(self.server_hop["username"], self.server_hop["host"], self.server_hop["port"]),
+                _target_str(self.hops[0]["username"], self.hops[0]["host"], self.hops[0]["port"])))
+        else:
+            self._need(h, "Enter the password for %s." % self._hop_name(h))
+
+    def _pkey(self, h):
+        """Load the hop's key file. Returns (pkey, ok). On a problem the state/message is set."""
+        kf = os.path.expandvars(os.path.expanduser(h["key_file"] or ""))
+        kf = kf if os.path.isabs(kf) else os.path.join(BASE, kf)
+        sec = self._secret(h)
+        who = " (for %s)" % self._hop_name(h) if len(self.hops) > 1 else ""
+        try:
+            return paramiko.PKey.from_path(kf, sec.encode("utf-8") if sec else None), True
+        except FileNotFoundError:
+            self.state, self.message = "error", "Key file not found%s: %s" % (who, kf)
+        except paramiko.PasswordRequiredException:
+            self._need(h, "The key file%s needs its passphrase." % who)
+        except Exception as e:
+            if not sec and "protected" in str(e).lower():
+                self._need(h, "The key file%s needs its passphrase." % who)
+            elif sec and not kf.lower().endswith(".ppk"):
+                self._set_secret(h, None)
+                self._need(h, "Wrong passphrase for the key file%s. Try again." % who)
+            else:
+                self.state, self.message = "error", ("Couldn't read the key file%s (%s). It must be in OpenSSH format: "
+                                                     "a PuTTY/MobaXterm .ppk key has to be exported with PuTTYgen "
+                                                     "(Conversions > Export OpenSSH key)." % (who, e))
+        return None, False
 
     def connect(self, secret=None):
         with self.lock:
             if secret is not None:
-                self.secret = secret or None
-            if self.auth == "password" and not self.secret:
-                self.state, self.message = "need_password", "Enter the password for %s." % self.target
+                h = self.pending
+                if h is None:   # no prompt shown yet: the first hop that uses a password/passphrase
+                    h = next((x for x in self.hops if not self._secret(x)), self.server_hop)
+                self._set_secret(h, secret or None)
+                self.pending = None
+            if self.hops[0]["auth"] == "password" and not self._secret(self.hops[0]):
+                self._ask(self.hops[0])          # nothing to try yet
                 return False
-            self.state, self.message = "connecting", "Connecting to %s…" % self.s.get("host")
+            self.state, self.message = "connecting", "Connecting to %s…" % (
+                self.hops[0]["host"] + (" (gateway), then " + self.server_hop["host"] if len(self.hops) > 1 else ""))
             self._close()
-            client = paramiko.SSHClient()
-            if os.path.exists(KNOWN_HOSTS):
+            sock, clients = None, []
+            for i, h in enumerate(self.hops):
+                client = paramiko.SSHClient()
+                if os.path.exists(KNOWN_HOSTS):
+                    try:
+                        client.load_host_keys(KNOWN_HOSTS)
+                    except Exception as e:
+                        print("Could not read known_hosts:", e)
+                client.set_missing_host_key_policy(_SaveNewHostKey())
+                kw = dict(hostname=h["host"], port=h["port"], username=h["username"], timeout=10, banner_timeout=15,
+                          auth_timeout=15, look_for_keys=False, allow_agent=False)
+                if sock is not None:
+                    kw["sock"] = sock
+                if h["auth"] == "password" and not self._secret(h):
+                    self._ask(h)                 # the gateway login worked; now ask for this hop's password
+                    break
+                if h["auth"] == "key":
+                    kw["pkey"], ok = self._pkey(h)
+                    if not ok:
+                        break
+                else:
+                    kw["password"] = self._secret(h)
                 try:
-                    client.load_host_keys(KNOWN_HOSTS)
-                except Exception as e:
-                    print("Could not read known_hosts:", e)
-            client.set_missing_host_key_policy(_SaveNewHostKey())
-            kw = dict(hostname=self.s["host"], port=int(self.s.get("port", 22)), username=self.s["username"],
-                      timeout=10, banner_timeout=15, auth_timeout=15, look_for_keys=False, allow_agent=False)
-            if self.auth == "key":
-                kf = os.path.expandvars(os.path.expanduser(self.s.get("key_file", "")))
-                kf = kf if os.path.isabs(kf) else os.path.join(BASE, kf)
-                try:
-                    kw["pkey"] = paramiko.PKey.from_path(kf, self.secret.encode("utf-8") if self.secret else None)
-                except FileNotFoundError:
-                    self.state, self.message = "error", "Key file not found: %s" % kf
-                    return False
+                    client.connect(**kw)
+                    client.get_transport().set_keepalive(20)
                 except paramiko.PasswordRequiredException:
-                    self.state, self.message = "need_password", "The key file needs its passphrase."
-                    return False
-                except Exception as e:
-                    if not self.secret and "protected" in str(e).lower():
-                        self.state, self.message = "need_password", "The key file needs its passphrase."
-                    elif self.secret and not kf.lower().endswith(".ppk"):
-                        self.secret = None
-                        self.state, self.message = "need_password", "Wrong passphrase for the key file. Try again."
+                    self._set_secret(h, None)
+                    self._need(h, "The key file needs its passphrase.")
+                except paramiko.BadHostKeyException:
+                    self.state, self.message = "error", ("SECURITY WARNING: the identity of %s changed since last time. "
+                                                         "If IT re-installed it, delete the known_hosts file next to the app and try again."
+                                                         % self._hop_name(h))
+                except paramiko.AuthenticationException:
+                    if h["auth"] == "password":
+                        self._set_secret(h, None)
+                        self._need(h, "Wrong username or password for %s. Try again." % self._hop_name(h))
                     else:
-                        self.state, self.message = "error", ("Couldn't read the key file (%s). It must be in OpenSSH format: "
-                                                             "a PuTTY/MobaXterm .ppk key has to be exported with PuTTYgen "
-                                                             "(Conversions > Export OpenSSH key)." % e)
-                    return False
-            else:
-                kw["password"] = self.secret
-            try:
-                client.connect(**kw)
-                client.get_transport().set_keepalive(20)
-            except paramiko.PasswordRequiredException:
-                self.secret = None
-                self.state, self.message = "need_password", "The key file needs its passphrase."
-            except paramiko.BadHostKeyException:
-                self.state, self.message = "error", ("SECURITY WARNING: the server's identity changed since last time. "
-                                                     "If IT re-installed the server, delete the known_hosts file next to the app and try again.")
-            except paramiko.AuthenticationException:
-                if self.auth == "password":
-                    self.secret = None
-                    self.state, self.message = "need_password", "Wrong username or password for %s. Try again." % self.target
+                        name = self._hop_name(h)
+                        self.state, self.message = "error", name[:1].upper() + name[1:] + " refused the key."
+                except (socket.timeout, socket.gaierror, OSError, paramiko.SSHException, EOFError) as e:
+                    why = str(e) or e.__class__.__name__
+                    if h["role"] == "gateway":
+                        self.state, self.message = "error", "Can't reach the gateway %s:%s (%s). Retrying automatically." % (h["host"], h["port"], why)
+                    elif sock is not None:
+                        self.state, self.message = "error", ("Reached %s through the gateway, but the SSH login there failed (%s). "
+                                                             "Retrying automatically." % (h["host"], why))
+                    else:
+                        self.state, self.message = "error", "Can't reach %s:%s (%s). Retrying automatically." % (h["host"], h["port"], why)
                 else:
-                    self.state, self.message = "error", "The server refused the key for %s." % self.target
-            except (socket.timeout, socket.gaierror, OSError, paramiko.SSHException, EOFError) as e:
-                self.state, self.message = "error", "Can't reach %s:%s (%s). Retrying automatically." % (
-                    self.s["host"], self.s.get("port", 22), str(e) or e.__class__.__name__)
+                    clients.append(client)
+                    if i + 1 < len(self.hops):          # tunnel from this hop to the next one
+                        nxt = self.hops[i + 1]
+                        try:
+                            sock = client.get_transport().open_channel("direct-tcpip", (nxt["host"], nxt["port"]), ("127.0.0.1", 0), timeout=10)
+                        except (paramiko.ChannelException, paramiko.SSHException, OSError, EOFError) as e:
+                            why = getattr(e, "text", "") or str(e) or e.__class__.__name__
+                            self.state, self.message = "error", (
+                                "The gateway %s is up, but it could not open a connection to %s:%s (%s). Check server.host in "
+                                "config.json, and that the gateway allows forwarding (AllowTcpForwarding). Retrying automatically."
+                                % (h["host"], nxt["host"], nxt["port"], why))
+                            break
+                    continue
+                client.close()
+                break
             else:
-                self.client = client
-                self.state, self.message = "connected", "Connected to %s" % self.s.get("host")
+                self.client = clients[-1]
+                self.gw_client = clients[0] if len(clients) > 1 else None
+                self.state, self.message = "connected", "Connected to %s" % self.server_hop["host"] + (
+                    " via %s" % self.hops[0]["host"] if len(self.hops) > 1 else "")
                 self.backoff = 3
-                if not self.ever_connected:
-                    audit("CONNECT", self.target)
-                else:
-                    audit("RECONNECT", self.target)
+                audit("RECONNECT" if self.ever_connected else "CONNECT", self.target)
                 self.ever_connected = True
                 return True
-            client.close()
+            for c in clients:
+                try:
+                    c.close()
+                except Exception:
+                    pass
             if self.state == "need_password" and "Wrong" in self.message:
                 audit("LOGIN_FAILED", self.target, note=self.message)
             return False

@@ -15,7 +15,7 @@ const FAULT_SCRIPTS = { pass: [], once: ["A"], partial: ["A", "B"], same2: ["A",
 const FAULT_LABELS = [["pass", "Pass"], ["once", "Fail once (same log), then pass"], ["partial", "Fail, then a different failure, then pass"], ["same2", "Same failure twice, then pass"], ["always", "Always the same failure (escalates)"]];
 class SimServer {
   constructor() {
-    this.settings = { latency: 120, password: "test123", rejectLogins: false, networkDown: false, speed: 1, faults: { rack03: "once", rack05: "partial", rack06: "always" }, siteConfigured: false };
+    this.settings = { latency: 120, password: "test123", rejectLogins: false, networkDown: false, speed: 1, faults: { rack03: "once", rack05: "partial", rack06: "always" }, siteConfigured: false, gatewayPassword: "gw123", gatewayDown: false, gatewayNoRoute: false };
     this.hostname = "testserver01"; this.user = "tech";
     this.reset();
   }
@@ -746,26 +746,46 @@ class SimBackend {
     this._wd = setInterval(() => this.watchdog(), 700);
   }
   get cfg() { return this.cfgFn(); }
-  get target() { const s = this.cfg.server || {}; return (s.username || "?") + "@" + (s.host || "?") + (s.port && s.port !== 22 ? ":" + s.port : ""); }
-  init() { const s = this.cfg.server || {}; this.secret = (s.auth === "key" ? s.key_passphrase : s.password) || null; this.state = "disconnected"; this.everConnected = false; if (this.secret || s.auth === "key") setTimeout(() => this.connect(), 10); else { this.state = "need_password"; this.message = "Enter the password for " + this.target + ". (Test Lab password: " + this.sim.settings.password + ")"; } }
+  // SSH gateway (jump host), like MobaXterm's Network settings > SSH gateway. Mirrors SSHManager in server_console.py.
+  gw() { const g = (this.cfg.server || {}).gateway; return g && typeof g === "object" && g.host ? g : null; }
+  gwTarget() { const g = this.gw(), s = this.cfg.server || {}; return g ? (g.username || s.username || "?") + "@" + g.host + (g.port && g.port !== 22 ? ":" + g.port : "") : ""; }
+  get srvTarget() { const s = this.cfg.server || {}; return (s.username || "?") + "@" + (s.host || "?") + (s.port && s.port !== 22 ? ":" + s.port : ""); }
+  get target() { return this.srvTarget + (this.gw() ? " via " + this.gwTarget() : ""); }
+  needWhich() { const s = this.cfg.server || {}, g = this.gw(); if (g && g.auth === "password" && !this.gwSecret) return "gateway"; if (s.auth !== "key" && !this.secret) return "server"; return null; }
+  needMsg(which, wrong) {
+    const g = this.gw(), shared = g && (g.auth === undefined || g.auth === "same");
+    if (which === "gateway") return (wrong ? "Wrong username or password for the gateway " + this.gwTarget() + ". Try again." : "Enter the password for the gateway " + this.gwTarget() + ".") + " (Test Lab gateway password: " + this.sim.settings.gatewayPassword + ")";
+    return (wrong ? "Wrong username or password for " + (shared ? "the gateway " + this.gwTarget() : this.srvTarget) + ". Try again." : "Enter the password for " + this.srvTarget + (shared ? " (also used for the gateway " + this.gwTarget() + ")" : "") + ".") + " (Test Lab password: " + this.sim.settings.password + ")";
+  }
+  init() { const s = this.cfg.server || {}, g = this.gw(); this.secret = (s.auth === "key" ? s.key_passphrase : s.password) || null; this.gwSecret = g && g.auth === "password" ? g.password || null : null; this.pending = null; this.state = "disconnected"; this.everConnected = false;
+    const w = this.needWhich(); if (!w) setTimeout(() => this.connect(), 10); else { this.pending = w; this.state = "need_password"; this.message = this.needMsg(w); } }
   now() { return fmtStamp(new Date()); }
   log(event, extra) { const e = Object.assign({ time: this.now(), pc_user: this.pcUser, server: this.target, event }, extra || {}); this.audit.push(e); this.onChange("audit"); }
   auditLine(e) { const p = [e.time, "pc_user=" + e.pc_user]; if (e.tech) p.push('technician="' + e.tech + '"'); p.push("server=" + e.server, e.event); if (e.label) p.push('button="' + e.label + '"'); if (e.exit !== undefined && e.exit !== "") p.push("exit=" + e.exit); if (e.duration !== undefined) p.push("time=" + e.duration.toFixed(1) + "s"); if (e.note) p.push("note=" + e.note); if (e.cmd) p.push("cmd=" + e.cmd); return p.join(" | "); }
   getConfig() { return Promise.resolve(Object.assign(SC.publicConfig(this.cfg, SC.validateConfig(this.cfg)), {})).then(c => { c.app.pc_user = this.pcUser; return c; }); }
-  async getStatus() { return { state: this.state, message: this.message, target: this.target }; }
+  async getStatus() {
+    const st = { state: this.state, message: this.message, target: this.target }, g = this.gw();
+    if (this.state === "need_password" && this.pending) st.prompt = { for: this.pending, target: this.pending === "gateway" ? this.gwTarget() : this.srvTarget, kind: "password", shared: !!(g && (g.auth === undefined || g.auth === "same")) };
+    return st;
+  }
   delay(ms) { return new Promise(r => setTimeout(r, ms)); }
   async connect(secret) {
-    if (secret !== undefined) this.secret = secret || null;
-    const s = this.cfg.server || {}, isKey = s.auth === "key";
-    if (!isKey && !this.secret) { this.state = "need_password"; this.message = "Enter the password for " + this.target + ". (Test Lab password: " + this.sim.settings.password + ")"; return this.getStatus(); }
-    this.state = "connecting"; this.message = "Connecting to " + s.host + "…";
-    await this.delay(this.sim.settings.latency * 2);
-    if (this.sim.settings.networkDown) { this.state = "error"; this.message = "Can't reach " + s.host + ":" + (s.port || 22) + " (timed out). Retrying automatically."; return this.getStatus(); }
-    if (this.sim.settings.rejectLogins || (!isKey && this.secret !== this.sim.settings.password)) {
-      this.secret = null; this.state = "need_password"; this.message = "Wrong username or password for " + this.target + ". Try again.";
-      this.log("LOGIN_FAILED", { note: this.message }); return this.getStatus();
-    }
-    this.state = "connected"; this.message = "Connected to " + s.host + " (simulated)";
+    if (secret !== undefined) { const w = this.pending || this.needWhich() || "server"; if (w === "gateway") this.gwSecret = secret || null; else this.secret = secret || null; this.pending = null; }
+    const s = this.cfg.server || {}, isKey = s.auth === "key", g = this.gw(), set = this.sim.settings;
+    const ask = w => { this.pending = w; this.state = "need_password"; this.message = this.needMsg(w); return this.getStatus(); };
+    const w0 = this.needWhich(); if (w0 === "gateway" || (w0 && !g)) return ask(w0);   // hop by hop: the gateway is checked before the server password is asked
+    this.state = "connecting"; this.message = "Connecting to " + (g ? g.host + " (gateway), then " : "") + s.host + "…";
+    await this.delay(set.latency * (g ? 3 : 2));
+    const fail = (which, msg) => { this.pending = which; this.state = "need_password"; this.message = msg; this.log("LOGIN_FAILED", { note: msg }); return this.getStatus(); };
+    if (g) {
+      if (set.networkDown || set.gatewayDown) { this.state = "error"; this.message = "Can't reach the gateway " + g.host + ":" + (g.port || 22) + " (timed out). Retrying automatically."; return this.getStatus(); }
+      const own = g.auth === "password", ok = g.auth === "key" || (own ? this.gwSecret === set.gatewayPassword : isKey || this.secret === set.password);
+      if (set.rejectLogins || !ok) { if (own) { this.gwSecret = null; return fail("gateway", this.needMsg("gateway", true)); } if (!isKey) { this.secret = null; return fail("server", this.needMsg("server", true)); } }
+      if (this.needWhich() === "server") return ask("server");
+      if (set.gatewayNoRoute) { this.state = "error"; this.message = "The gateway " + g.host + " is up, but it could not open a connection to " + s.host + ":" + (s.port || 22) + " (Connect failed). Check server.host in config.json, and that the gateway allows forwarding (AllowTcpForwarding). Retrying automatically."; return this.getStatus(); }
+    } else if (set.networkDown) { this.state = "error"; this.message = "Can't reach " + s.host + ":" + (s.port || 22) + " (timed out). Retrying automatically."; return this.getStatus(); }
+    if (set.rejectLogins || (!isKey && this.secret !== set.password)) { this.secret = null; return fail("server", "Wrong username or password for " + this.srvTarget + ". Try again."); }
+    this.state = "connected"; this.message = "Connected to " + s.host + (g ? " via " + g.host : "") + " (simulated)";
     this.log(this.everConnected ? "RECONNECT" : "CONNECT"); this.everConnected = true; this.nextTry = 0;
     return this.getStatus();
   }
