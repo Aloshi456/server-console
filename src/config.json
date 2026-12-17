@@ -1,5 +1,5 @@
 {
-  "_help": "Edit this file in Notepad, save, then restart Server Console (no rebuild needed). Technicians never type: every choice is a dropdown defined here. See README.txt.",
+  "_help": "Edit in Notepad, save, restart Server Console. Buttons in 'groups'. A button with \"actions\" is a category: the technician picks the action from a dropdown. \"input_presets\" are inputs shared by many actions. See README.txt.",
   "server": {
     "name": "Test server",
     "host": "10.0.0.50",
@@ -23,7 +23,1087 @@
     "_technicians_help": "Names technicians pick from (click only). Leave the list empty [] to record the Windows login name automatically instead.",
     "history_days": 365
   },
+  "input_presets": {
+    "server": {
+      "label": "Server",
+      "type": "text",
+      "placeholder": "Serial, BMC IP or OS IP",
+      "pattern": "\\d{1,3}(?:\\.\\d{1,3}){3}|[A-Za-z0-9][A-Za-z0-9_-]{3,39}",
+      "max_length": 40,
+      "remember": true,
+      "hint": "Scan the serial barcode, or type the BMC or OS IP."
+    },
+    "servers": {
+      "label": "Servers",
+      "type": "list",
+      "placeholder": "ZT2541101\nZT2541102\nrack:RK25A01",
+      "pattern": "rack:[A-Za-z0-9][A-Za-z0-9_-]{2,39}|\\d{1,3}(?:\\.\\d{1,3}){3}|[A-Za-z0-9][A-Za-z0-9_-]{3,39}",
+      "max_length": 46,
+      "max_items": 64,
+      "remember": true,
+      "hint": "One per line: scan barcodes or paste from Excel. rack:<RACK SN> adds every server in that rack. Kept for you next time (replaces Set Environment, menu 50/51)."
+    },
+    "rack": {
+      "label": "Rack SN",
+      "type": "text",
+      "placeholder": "e.g. RK25A01",
+      "pattern": "[A-Za-z0-9][A-Za-z0-9_-]{2,39}",
+      "max_length": 40,
+      "remember": true,
+      "hint": "Scan or type the rack serial number."
+    },
+    "lines": {
+      "label": "Lines",
+      "type": "select",
+      "default": "200",
+      "options": [
+        "50",
+        "200",
+        "1000",
+        "5000"
+      ]
+    }
+  },
   "groups": [
+    {
+      "name": "Server tools",
+      "buttons": [
+        {
+          "label": "Server info",
+          "description": "Who is this server: IPs, FRU, CPU, BIOS owner, scans.",
+          "actions": [
+            {
+              "label": "Check IPs (BMC, OS, USB drive)",
+              "menu": "1",
+              "description": "BMC and OS IPs from the rack scan, whether they answer, the BMC network settings, and USB drives / USB network seen by the OS.",
+              "command": "~/sctl/sctl ips {server}",
+              "inputs": [
+                "server"
+              ]
+            },
+            {
+              "label": "Check FRU (IPMI, Redfish)",
+              "menu": "8",
+              "description": "Field-replaceable-unit data: serials, part numbers, model.",
+              "command": "~/sctl/sctl fru {server} {source}",
+              "inputs": [
+                "server",
+                {
+                  "name": "source",
+                  "label": "Source",
+                  "type": "select",
+                  "options": [
+                    {
+                      "label": "IPMI and Redfish",
+                      "value": "both"
+                    },
+                    {
+                      "label": "IPMI only",
+                      "value": "ipmi"
+                    },
+                    {
+                      "label": "Redfish only",
+                      "value": "redfish"
+                    }
+                  ],
+                  "default": "both"
+                }
+              ]
+            },
+            {
+              "label": "Check FRU 85 Board Extra",
+              "menu": "56",
+              "description": "Prints FRU ID 85 and its Board Extra fields.",
+              "command": "~/sctl/sctl fru85 {server}",
+              "inputs": [
+                "server"
+              ]
+            },
+            {
+              "label": "Check CPU revision",
+              "menu": "22",
+              "description": "CPU family / model / stepping / microcode from Redfish, plus lscpu if the OS is up.",
+              "command": "~/sctl/sctl cpu-rev {server}",
+              "inputs": [
+                "server"
+              ]
+            },
+            {
+              "label": "Check CFGOWNER",
+              "menu": "34",
+              "description": "BIOS attribute(s) named like CFGOWNER, with any value pending after reboot.",
+              "command": "~/sctl/sctl cfgowner {server}",
+              "inputs": [
+                "server"
+              ]
+            },
+            {
+              "label": "Redfish discovery",
+              "menu": "31",
+              "description": "Lists what the BMC's Redfish service offers (systems, chassis, managers, services).",
+              "command": "~/sctl/sctl rf-discover {server}",
+              "inputs": [
+                "server"
+              ]
+            },
+            {
+              "label": "Check assembly scan",
+              "menu": "6",
+              "description": "The assembly scan record for this serial.",
+              "command": "~/sctl/sctl scan assembly {server}",
+              "inputs": [
+                "server"
+              ]
+            },
+            {
+              "label": "Check offline scan",
+              "menu": "7",
+              "description": "The offline scan record for this serial.",
+              "command": "~/sctl/sctl scan offline {server}",
+              "inputs": [
+                "server"
+              ]
+            }
+          ]
+        },
+        {
+          "label": "Health & sensors",
+          "description": "Sensors, leaks, EAM and AMC health.",
+          "actions": [
+            {
+              "label": "Check sensors (IPMI, Redfish)",
+              "menu": "5",
+              "description": "All sensor readings. Anything not OK is marked <-- CHECK.",
+              "command": "~/sctl/sctl sensors {server} {source}",
+              "inputs": [
+                "server",
+                {
+                  "name": "source",
+                  "label": "Source",
+                  "type": "select",
+                  "options": [
+                    {
+                      "label": "IPMI and Redfish",
+                      "value": "both"
+                    },
+                    {
+                      "label": "IPMI only",
+                      "value": "ipmi"
+                    },
+                    {
+                      "label": "Redfish only",
+                      "value": "redfish"
+                    }
+                  ],
+                  "default": "both"
+                }
+              ]
+            },
+            {
+              "label": "Leak detection",
+              "menu": "23",
+              "description": "Redfish leak detectors plus IPMI leak sensors. Exit code 1 = leak found.",
+              "command": "~/sctl/sctl leak {server}",
+              "inputs": [
+                "server"
+              ]
+            },
+            {
+              "label": "Leak monitoring (multiple servers)",
+              "menu": "30",
+              "description": "Keeps checking the leak detectors of every server listed. Prints only changes (and beeps on a leak). Press Stop to end.",
+              "command": "~/sctl/sctl leak-watch {interval} {servers}",
+              "inputs": [
+                "servers",
+                {
+                  "name": "interval",
+                  "label": "Check every",
+                  "type": "select",
+                  "options": [
+                    {
+                      "label": "15 seconds",
+                      "value": "15"
+                    },
+                    {
+                      "label": "30 seconds",
+                      "value": "30"
+                    },
+                    {
+                      "label": "60 seconds",
+                      "value": "60"
+                    }
+                  ],
+                  "default": "30"
+                }
+              ],
+              "timeout": 0
+            },
+            {
+              "label": "Check EAM state",
+              "menu": "24",
+              "description": "EAM resources and their power/health.",
+              "command": "~/sctl/sctl eam-state {server}",
+              "inputs": [
+                "server"
+              ]
+            },
+            {
+              "label": "Check EAM thermal",
+              "menu": "25",
+              "description": "EAM temperature sensors.",
+              "command": "~/sctl/sctl eam-thermal {server}",
+              "inputs": [
+                "server"
+              ]
+            },
+            {
+              "label": "Check AMC",
+              "menu": "26",
+              "description": "AMC manager: firmware, state, health.",
+              "command": "~/sctl/sctl amc {server}",
+              "inputs": [
+                "server"
+              ]
+            }
+          ]
+        },
+        {
+          "label": "Power & resets",
+          "description": "Power state, power cycles and controller resets.",
+          "actions": [
+            {
+              "label": "Power status",
+              "menu": "13",
+              "description": "Is the server on? Plus health and boot progress.",
+              "command": "~/sctl/sctl power {server} status",
+              "inputs": [
+                "server"
+              ]
+            },
+            {
+              "label": "Power on",
+              "menu": "13",
+              "description": "Turns the server on.",
+              "command": "~/sctl/sctl power {server} on",
+              "inputs": [
+                "server"
+              ],
+              "confirm": "Power ON {server}?"
+            },
+            {
+              "label": "Power off (hard)",
+              "menu": "13",
+              "description": "Cuts host power immediately, like holding the power button.",
+              "command": "~/sctl/sctl power {server} off",
+              "inputs": [
+                "server"
+              ],
+              "confirm": "Hard power OFF {server}? Anything running on it stops without shutting down."
+            },
+            {
+              "label": "Graceful shutdown",
+              "menu": "13",
+              "description": "Asks the OS to shut down cleanly.",
+              "command": "~/sctl/sctl power {server} soft",
+              "inputs": [
+                "server"
+              ],
+              "confirm": "Ask the OS on {server} to shut down?"
+            },
+            {
+              "label": "DC cycle",
+              "menu": "13",
+              "description": "Host power off then on (the BMC stays up).",
+              "command": "~/sctl/sctl power {server} dc-cycle",
+              "inputs": [
+                "server"
+              ],
+              "confirm": "DC cycle {server}? The host reboots hard."
+            },
+            {
+              "label": "AC cycle",
+              "menu": "13",
+              "description": "Removes and restores all power to the tray (the BMC reboots too). Waits until the BMC answers again.",
+              "command": "~/sctl/sctl power {server} ac-cycle",
+              "inputs": [
+                "server"
+              ],
+              "confirm": "AC cycle {server}? ALL power to the tray is cut, the BMC reboots too.",
+              "timeout": 900
+            },
+            {
+              "label": "DC cycle a list of servers",
+              "menu": "48",
+              "description": "DC cycles each server in turn, then shows everyone's status.",
+              "command": "~/sctl/sctl power-multi dc-cycle {servers}",
+              "inputs": [
+                "servers"
+              ],
+              "confirm": "DC cycle {servers}?",
+              "timeout": 3600
+            },
+            {
+              "label": "AC cycle a list of servers",
+              "menu": "47",
+              "description": "AC cycles each server in turn (a few seconds apart), then shows everyone's status.",
+              "command": "~/sctl/sctl power-multi ac-cycle {servers}",
+              "inputs": [
+                "servers"
+              ],
+              "confirm": "AC cycle {servers}? ALL power to each tray is cut.",
+              "timeout": 3600
+            },
+            {
+              "label": "Reset BMC",
+              "menu": "19",
+              "description": "Cold reset of the BMC. The host keeps running. Waits until the BMC is back.",
+              "command": "~/sctl/sctl bmc-reset {server}",
+              "inputs": [
+                "server"
+              ],
+              "confirm": "Cold reset the BMC of {server}? It is unreachable for a few minutes.",
+              "timeout": 900
+            },
+            {
+              "label": "Reset AMC",
+              "menu": "20",
+              "description": "Graceful restart of the AMC.",
+              "command": "~/sctl/sctl amc-reset {server}",
+              "inputs": [
+                "server"
+              ],
+              "confirm": "Restart the AMC of {server}?"
+            }
+          ]
+        },
+        {
+          "label": "Boot, POST & BIOS",
+          "description": "Boot device, POST problems and BIOS settings.",
+          "actions": [
+            {
+              "label": "Check boot options",
+              "menu": "12",
+              "description": "Current boot override, boot order and allowed targets.",
+              "command": "~/sctl/sctl boot-show {server}",
+              "inputs": [
+                "server"
+              ]
+            },
+            {
+              "label": "Change boot device",
+              "menu": "12",
+              "description": "Sets the boot override through Redfish.",
+              "command": "~/sctl/sctl boot-set {server} {target} {mode}",
+              "inputs": [
+                "server",
+                {
+                  "name": "target",
+                  "label": "Boot from",
+                  "type": "select",
+                  "options": [
+                    {
+                      "label": "Network (PXE)",
+                      "value": "Pxe"
+                    },
+                    {
+                      "label": "Disk",
+                      "value": "Hdd"
+                    },
+                    {
+                      "label": "USB",
+                      "value": "Usb"
+                    },
+                    {
+                      "label": "BIOS setup",
+                      "value": "BiosSetup"
+                    },
+                    {
+                      "label": "No override (normal)",
+                      "value": "None"
+                    }
+                  ],
+                  "default": "Pxe"
+                },
+                {
+                  "name": "mode",
+                  "label": "For",
+                  "type": "select",
+                  "options": [
+                    {
+                      "label": "Next boot only",
+                      "value": "Once"
+                    },
+                    {
+                      "label": "Every boot",
+                      "value": "Continuous"
+                    }
+                  ],
+                  "default": "Once"
+                }
+              ],
+              "confirm": "Change the boot device of {server} to {target} ({mode})?"
+            },
+            {
+              "label": "Change boot to BIOS",
+              "menu": "55",
+              "description": "Next boot goes into BIOS setup.",
+              "command": "~/sctl/sctl boot-bios {server} {when}",
+              "inputs": [
+                "server",
+                {
+                  "name": "when",
+                  "label": "When",
+                  "type": "select",
+                  "options": [
+                    {
+                      "label": "At next reboot",
+                      "value": "next"
+                    },
+                    {
+                      "label": "Reboot now",
+                      "value": "now"
+                    }
+                  ],
+                  "default": "next"
+                }
+              ],
+              "confirm": "Boot {server} into BIOS setup ({when})?"
+            },
+            {
+              "label": "No POST diagnostics",
+              "menu": "9",
+              "description": "For a server that does not POST: power, boot progress, last POST codes, SEL and BMC errors in one report.",
+              "command": "~/sctl/sctl nopost {server}",
+              "inputs": [
+                "server"
+              ],
+              "timeout": 300
+            },
+            {
+              "label": "Check POST codes for XGMI hang",
+              "menu": "28",
+              "description": "POST codes of the latest boot. Codes listed in XGMI_HANG_CODES are flagged and a verdict is printed.",
+              "command": "~/sctl/sctl postcodes {server} {count}",
+              "inputs": [
+                "server",
+                {
+                  "name": "count",
+                  "label": "Show last",
+                  "type": "select",
+                  "options": [
+                    "20",
+                    "50",
+                    "200"
+                  ],
+                  "default": "50"
+                }
+              ]
+            },
+            {
+              "label": "Check OCI BIOS setting ZTSA-701",
+              "menu": "59",
+              "description": "Compares each server's BIOS with the ZTSA-701 values (current and pending).",
+              "command": "~/sctl/sctl ztsa701 check {servers}",
+              "inputs": [
+                "servers"
+              ]
+            },
+            {
+              "label": "Change OCI BIOS setting ZTSA-701",
+              "menu": "57/58",
+              "description": "Writes the ZTSA-701 BIOS values to every server listed. Takes effect at each server's next reboot.",
+              "command": "~/sctl/sctl ztsa701 apply {servers}",
+              "inputs": [
+                "servers"
+              ],
+              "confirm": "Change the BIOS (ZTSA-701) on {servers}?",
+              "timeout": 1800
+            }
+          ]
+        },
+        {
+          "label": "Firmware",
+          "description": "Versions, updates and CPLD dumps.",
+          "actions": [
+            {
+              "label": "Check firmware versions",
+              "menu": "4",
+              "description": "Every firmware the BMC reports, with versions.",
+              "command": "~/sctl/sctl fw-list {server}",
+              "inputs": [
+                "server"
+              ]
+            },
+            {
+              "label": "Update BMC / BIOS / CPLD",
+              "menu": "15",
+              "description": "Uploads the picked image through Redfish and follows the update to the end. Only images listed here AND present in the jump host firmware folder can be used.",
+              "command": "~/sctl/sctl fw-update {server} {image}",
+              "inputs": [
+                "server",
+                {
+                  "name": "image",
+                  "label": "Firmware image",
+                  "type": "select",
+                  "options": [
+                    {
+                      "label": "BMC  ·  obmc-2.15.0.tar  (EXAMPLE - replace)",
+                      "value": "bmc/obmc-2.15.0.tar"
+                    },
+                    {
+                      "label": "BIOS  ·  bios-1.3.0.bin  (EXAMPLE - replace)",
+                      "value": "bios/bios-1.3.0.bin"
+                    },
+                    {
+                      "label": "HPM CPLD  ·  hpm-cpld-0x0D.jed  (EXAMPLE - replace)",
+                      "value": "hpm_cpld/hpm-cpld-0x0D.jed"
+                    },
+                    {
+                      "label": "LBB CPLD  ·  lbb-cpld-0x05.jed  (EXAMPLE - replace)",
+                      "value": "lbb_cpld/lbb-cpld-0x05.jed"
+                    }
+                  ]
+                }
+              ],
+              "confirm": "Flash {image} on {server}? Do not power off or unplug it until this says FINISHED.",
+              "timeout": 2400
+            },
+            {
+              "label": "Update AMC",
+              "menu": "16",
+              "description": "Uploads the AMC image and follows the update.",
+              "command": "~/sctl/sctl fw-update {server} {image}",
+              "inputs": [
+                "server",
+                {
+                  "name": "image",
+                  "label": "AMC image",
+                  "type": "select",
+                  "options": [
+                    {
+                      "label": "AMC  ·  amc-1.0.0.tar  (EXAMPLE - replace)",
+                      "value": "amc/amc-1.0.0.tar"
+                    }
+                  ]
+                }
+              ],
+              "confirm": "Flash {image} on {server}? Do not power off until FINISHED.",
+              "timeout": 2400
+            },
+            {
+              "label": "Update PMC (power shelf)",
+              "menu": "17",
+              "description": "Updates the power shelf controller of the rack.",
+              "command": "~/sctl/sctl rack-fw-update {rack} {image}",
+              "inputs": [
+                "rack",
+                {
+                  "name": "image",
+                  "label": "PMC image",
+                  "type": "select",
+                  "options": [
+                    {
+                      "label": "PMC  ·  pmc-1.1.bin  (EXAMPLE - replace)",
+                      "value": "pmc/pmc-1.1.bin"
+                    }
+                  ]
+                }
+              ],
+              "confirm": "Flash {image} on the power shelf of rack {rack}?",
+              "timeout": 2400
+            },
+            {
+              "label": "Update PSUs (power shelf)",
+              "menu": "18",
+              "description": "Updates the PSUs through the rack's power shelf controller.",
+              "command": "~/sctl/sctl rack-fw-update {rack} {image}",
+              "inputs": [
+                "rack",
+                {
+                  "name": "image",
+                  "label": "PSU image",
+                  "type": "select",
+                  "options": [
+                    {
+                      "label": "PSU  ·  psu-2.0.hex  (EXAMPLE - replace)",
+                      "value": "psu/psu-2.0.hex"
+                    }
+                  ]
+                }
+              ],
+              "confirm": "Flash {image} on the PSUs of rack {rack}?",
+              "timeout": 3600
+            },
+            {
+              "label": "In-band update commands",
+              "menu": "32",
+              "description": "Shows the in-band (from the OS) update commands for this server. Runs nothing.",
+              "command": "~/sctl/sctl fw-inband {server}",
+              "inputs": [
+                "server"
+              ]
+            },
+            {
+              "label": "CPLD dump",
+              "menu": "14",
+              "description": "Dumps the CPLD registers and saves the dump on the jump host.",
+              "command": "~/sctl/sctl cpld-dump {server}",
+              "inputs": [
+                "server"
+              ]
+            },
+            {
+              "label": "Compare CPLD dump",
+              "menu": "33",
+              "description": "Takes a fresh dump and compares it with another server's dump, or with the golden dump.",
+              "command": "~/sctl/sctl cpld-compare {server} {other}",
+              "inputs": [
+                "server",
+                {
+                  "name": "other",
+                  "label": "Compare with (empty = golden dump)",
+                  "type": "text",
+                  "required": false,
+                  "pattern": "\\d{1,3}(?:\\.\\d{1,3}){3}|[A-Za-z0-9][A-Za-z0-9_-]{3,39}",
+                  "max_length": 40,
+                  "placeholder": "Serial of a good server"
+                }
+              ]
+            },
+            {
+              "label": "asiccc tool - check FW / drivers",
+              "menu": "60",
+              "description": "Runs the asiccc check on each server.",
+              "command": "~/sctl/sctl asiccc {servers}",
+              "inputs": [
+                "servers"
+              ],
+              "timeout": 1800
+            }
+          ]
+        },
+        {
+          "label": "Logs & error records",
+          "description": "BMC/AMC journals and CPER error records.",
+          "actions": [
+            {
+              "label": "Check boot logs (BMC journalctl)",
+              "menu": "10",
+              "description": "",
+              "command": "~/sctl/sctl bmc-journal {server} {which} {lines}",
+              "inputs": [
+                "server",
+                {
+                  "name": "which",
+                  "label": "Show",
+                  "type": "select",
+                  "options": [
+                    {
+                      "label": "Errors and warnings",
+                      "value": "errors"
+                    },
+                    {
+                      "label": "From the start of the BMC boot",
+                      "value": "boot"
+                    },
+                    {
+                      "label": "Latest lines",
+                      "value": "latest"
+                    }
+                  ],
+                  "default": "errors"
+                },
+                "lines"
+              ]
+            },
+            {
+              "label": "Get AMC journalctl",
+              "menu": "11",
+              "description": "",
+              "command": "~/sctl/sctl amc-journal {server} {lines}",
+              "inputs": [
+                "server",
+                "lines"
+              ]
+            },
+            {
+              "label": "Download all AMC CPER files",
+              "menu": "35",
+              "description": "Saves every CPER error record to the jump host (sctl-collect/<serial>/cper).",
+              "command": "~/sctl/sctl cper-get {server}",
+              "inputs": [
+                "server"
+              ],
+              "timeout": 600
+            },
+            {
+              "label": "Decode the CPER files",
+              "menu": "36",
+              "description": "Decodes the downloaded CPER files and shows severity and section types (downloads them first if needed).",
+              "command": "~/sctl/sctl cper-decode {server}",
+              "inputs": [
+                "server"
+              ],
+              "timeout": 600
+            },
+            {
+              "label": "Collect EAM logs",
+              "menu": "37",
+              "description": "Collects the EAM logs and saves them on the jump host.",
+              "command": "~/sctl/sctl eam-logs {server}",
+              "inputs": [
+                "server"
+              ],
+              "timeout": 600
+            }
+          ]
+        },
+        {
+          "label": "AINIC & devices",
+          "description": "AINIC (Vulcano) cards and I2C devices.",
+          "actions": [
+            {
+              "label": "Check AINIC (Vulcano) cards",
+              "menu": "27",
+              "description": "AINIC PCI devices, link speed/width and network ports (needs the OS up).",
+              "command": "~/sctl/sctl ainic {server}",
+              "inputs": [
+                "server"
+              ]
+            },
+            {
+              "label": "AINIC full diagnostics",
+              "menu": "38",
+              "description": "Card check, kernel messages and the vendor diagnostics.",
+              "command": "~/sctl/sctl ainic-diag {server}",
+              "inputs": [
+                "server"
+              ],
+              "timeout": 900
+            },
+            {
+              "label": "List I2C devices",
+              "menu": "21",
+              "description": "Lists the BMC's I2C buses, or scans one bus for devices.",
+              "command": "~/sctl/sctl i2c {server} {bus}",
+              "inputs": [
+                "server",
+                {
+                  "name": "bus",
+                  "label": "Bus",
+                  "type": "select",
+                  "options": [
+                    {
+                      "label": "List buses only",
+                      "value": "list"
+                    },
+                    {
+                      "label": "Scan bus 0",
+                      "value": "0"
+                    },
+                    {
+                      "label": "Scan bus 1",
+                      "value": "1"
+                    },
+                    {
+                      "label": "Scan bus 2",
+                      "value": "2"
+                    },
+                    {
+                      "label": "Scan bus 3",
+                      "value": "3"
+                    },
+                    {
+                      "label": "Scan bus 4",
+                      "value": "4"
+                    },
+                    {
+                      "label": "Scan bus 5",
+                      "value": "5"
+                    },
+                    {
+                      "label": "Scan bus 6",
+                      "value": "6"
+                    },
+                    {
+                      "label": "Scan bus 7",
+                      "value": "7"
+                    },
+                    {
+                      "label": "Scan bus 8",
+                      "value": "8"
+                    },
+                    {
+                      "label": "Scan bus 9",
+                      "value": "9"
+                    },
+                    {
+                      "label": "Scan bus 10",
+                      "value": "10"
+                    },
+                    {
+                      "label": "Scan bus 11",
+                      "value": "11"
+                    },
+                    {
+                      "label": "Scan bus 12",
+                      "value": "12"
+                    },
+                    {
+                      "label": "Scan bus 13",
+                      "value": "13"
+                    },
+                    {
+                      "label": "Scan bus 14",
+                      "value": "14"
+                    },
+                    {
+                      "label": "Scan bus 15",
+                      "value": "15"
+                    }
+                  ],
+                  "default": "list"
+                }
+              ],
+              "confirm": "Scan I2C bus {bus} on the BMC of {server}? Probing can upset some devices; only do this when asked."
+            }
+          ]
+        },
+        {
+          "label": "Test run",
+          "description": "Autorun, server output and test route.",
+          "actions": [
+            {
+              "label": "Autorun server",
+              "menu": "3",
+              "description": "Starts the autorun on the server OS in the background.",
+              "command": "~/sctl/sctl autorun {server}",
+              "inputs": [
+                "server"
+              ],
+              "confirm": "Start the autorun on {server}?"
+            },
+            {
+              "label": "Follow autorun log",
+              "menu": "3",
+              "description": "Shows the autorun log as it grows. Press Stop when done.",
+              "command": "~/sctl/sctl autorun-log {server} {lines}",
+              "inputs": [
+                "server",
+                "lines"
+              ],
+              "timeout": 0
+            },
+            {
+              "label": "View server STDOUT (console)",
+              "menu": "2",
+              "description": "The server's serial console output (BIOS, boot, OS) as captured by the BMC.",
+              "command": "~/sctl/sctl console {server} {lines} {follow}",
+              "inputs": [
+                "server",
+                "lines",
+                {
+                  "name": "follow",
+                  "label": "Mode",
+                  "type": "select",
+                  "options": [
+                    {
+                      "label": "Show and keep following (Stop to end)",
+                      "value": "follow"
+                    },
+                    {
+                      "label": "Show once",
+                      "value": "once"
+                    }
+                  ],
+                  "default": "follow"
+                }
+              ],
+              "timeout": 0
+            },
+            {
+              "label": "Check test route",
+              "menu": "29",
+              "description": "The server's test route.",
+              "command": "~/sctl/sctl test-route {server}",
+              "inputs": [
+                "server"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Rack & multi-server",
+      "buttons": [
+        {
+          "label": "Multi-server checks",
+          "description": "One table for many servers. Differences from the majority are marked *.",
+          "actions": [
+            {
+              "label": "Get latest status of servers",
+              "menu": "39",
+              "description": "Ping, power, health, boot progress and the last SEL entry, one row per server.",
+              "command": "~/sctl/sctl status {servers}",
+              "inputs": [
+                "servers"
+              ],
+              "timeout": 900
+            },
+            {
+              "label": "Check server IPs",
+              "menu": "52",
+              "description": "BMC and OS IPs and whether they answer.",
+              "command": "~/sctl/sctl ips-multi {servers}",
+              "inputs": [
+                "servers"
+              ],
+              "timeout": 600
+            },
+            {
+              "label": "Check server FWs",
+              "menu": "53",
+              "description": "Firmware versions side by side; a * marks a version that differs from most servers.",
+              "command": "~/sctl/sctl fw-multi {servers}",
+              "inputs": [
+                "servers"
+              ],
+              "timeout": 900
+            },
+            {
+              "label": "Check server drivers",
+              "menu": "54",
+              "description": "Kernel, amdgpu, ROCm and ionic versions side by side; * marks differences.",
+              "command": "~/sctl/sctl drivers-multi {servers}",
+              "inputs": [
+                "servers"
+              ],
+              "timeout": 900
+            }
+          ]
+        },
+        {
+          "label": "Rack operations",
+          "description": "Whole-rack views and actions from the rack scan.",
+          "actions": [
+            {
+              "label": "Get rack scan",
+              "menu": "40",
+              "description": "Every tray of the rack: slot, type, serial, BMC/OS IP, MAC.",
+              "command": "~/sctl/sctl rackscan {rack}",
+              "inputs": [
+                "rack"
+              ]
+            },
+            {
+              "label": "Check node / switch trays",
+              "menu": "45",
+              "description": "Every compute and switch tray: answers ping? powered on?",
+              "command": "~/sctl/sctl rack-trays {rack}",
+              "inputs": [
+                "rack"
+              ],
+              "timeout": 900
+            },
+            {
+              "label": "Check rack PMC / PSU",
+              "menu": "41",
+              "description": "Power shelf controller and its PSUs.",
+              "command": "~/sctl/sctl rack-power {rack}",
+              "inputs": [
+                "rack"
+              ]
+            },
+            {
+              "label": "Check rack switch trays",
+              "menu": "42",
+              "description": "Each switch tray's BMC, OS and health.",
+              "command": "~/sctl/sctl rack-switches {rack}",
+              "inputs": [
+                "rack"
+              ],
+              "timeout": 600
+            },
+            {
+              "label": "Check NVMes of all servers",
+              "menu": "44",
+              "description": "NVMe count and models per server (uses the OS).",
+              "command": "~/sctl/sctl rack-nvme {rack}",
+              "inputs": [
+                "rack"
+              ],
+              "timeout": 900
+            },
+            {
+              "label": "Create ARC json file",
+              "menu": "43",
+              "description": "Writes the rack's ARC json on the jump host and shows it.",
+              "command": "~/sctl/sctl arc-json {rack}",
+              "inputs": [
+                "rack"
+              ]
+            },
+            {
+              "label": "AC cycle servers from rack scan",
+              "menu": "46",
+              "description": "AC cycles every compute server of the rack, one after another, then shows their status.",
+              "command": "~/sctl/sctl rack-ac-cycle {rack}",
+              "inputs": [
+                "rack"
+              ],
+              "confirm": "AC cycle EVERY server in rack {rack}? All power to each tray is cut.",
+              "timeout": 3600
+            },
+            {
+              "label": "AC cycle switch trays",
+              "menu": "49",
+              "description": "AC cycles the switch trays given by their OS IP.",
+              "command": "~/sctl/sctl switch-ac-cycle {switch_ips}",
+              "inputs": [
+                {
+                  "preset": "servers",
+                  "name": "switch_ips",
+                  "label": "Switch tray OS IPs",
+                  "pattern": "\\d{1,3}(?:\\.\\d{1,3}){3}",
+                  "max_length": 15,
+                  "max_items": 16,
+                  "placeholder": "10.20.1.219",
+                  "hint": "OS IP of each switch tray, one per line."
+                }
+              ],
+              "confirm": "AC cycle switch trays {switch_ips}? Network through them drops.",
+              "timeout": 1800
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Help",
+      "buttons": [
+        {
+          "label": "Help & setup",
+          "description": "What each action does, and whether the jump-host helper is set up.",
+          "actions": [
+            {
+              "label": "Help: list all actions",
+              "menu": "61",
+              "description": "Every action the jump-host helper knows, with the old menu numbers.",
+              "command": "~/sctl/sctl help",
+              "inputs": []
+            },
+            {
+              "label": "Check the helper setup",
+              "menu": "",
+              "description": "Checks that sctl is installed and configured: tools, logins, rack scans, firmware folder, and which site commands are still empty.",
+              "command": "~/sctl/sctl selftest",
+              "inputs": []
+            }
+          ]
+        }
+      ]
+    },
     {
       "name": "System",
       "buttons": [
@@ -258,7 +1338,7 @@
     }
   ],
   "troubleshooting": {
-    "_help": "Guided hardware fixes. When a test fails, the technician is walked through the attempts below in order. The test stays locked until every step of the current attempt is done. After the last attempt fails, the case goes to an engineer. {target} = the unit picked (e.g. rack03), {part} = the part to replace.",
+    "_help": "Troubleshoot tab: a failed test shows the FAIL LOG. The technician ticks the SOFTWARE and HARDWARE actions they did, writes FEEDBACK, then re-runs the test to get the NEW LOG. The round is then marked Option 1 (same fail log, no improvement), Option 2 (different log, partial improvement) or Option 3 (failure mode resolved). After max_rounds without Option 3 the case goes to an engineer. {target} = the unit picked.",
     "tests": [
       {
         "id": "rack-test",
@@ -278,69 +1358,49 @@
           ]
         },
         "test_command": "grep -q 'result: PASS' /exports/{target}/results/summary.txt && echo 'Test PASSED'",
-        "log_command": "tail -n 40 /exports/{target}/logs/test.log",
+        "log_command": "cat /exports/{target}/logs/last_run.log",
+        "_log_command_help": "Must print the log of the LATEST test run only: the outcome is decided by comparing this log with the previous one.",
         "timeout": 600
       }
     ],
-    "attempts": [
-      {
-        "name": "Attempt 1: Reboot",
-        "steps": [
-          {
-            "text": "Tell your lead that you are rebooting {target}."
-          },
-          {
-            "text": "Restart {target}: hold the power button for 5 seconds, wait 10 seconds, press it again."
-          },
-          {
-            "text": "Wait until {target} is back online, then press Check.",
-            "verify": "ping -c 1 -W 2 {target}-bmc",
-            "verify_label": "Check it is online"
-          }
-        ]
-      },
-      {
-        "name": "Attempt 2: Reseat",
-        "steps": [
-          {
-            "text": "Power off {target} and unplug both power cables."
-          },
-          {
-            "text": "Slide the server out and reseat the parts named in the failure log (memory, cards, cables). Push each one in firmly."
-          },
-          {
-            "text": "Slide the server back in, plug in power and switch it on."
-          },
-          {
-            "text": "Wait until {target} is back online, then press Check.",
-            "verify": "ping -c 1 -W 2 {target}-bmc",
-            "verify_label": "Check it is online"
-          }
-        ]
-      },
-      {
-        "name": "Attempt 3: Replace",
-        "steps": [
-          {
-            "text": "Get a replacement {part} from stock and write down its serial number."
-          },
-          {
-            "text": "Power off {target}, replace the {part}, then power it back on."
-          },
-          {
-            "text": "Wait until {target} is back online, then press Check.",
-            "verify": "ping -c 1 -W 2 {target}-bmc",
-            "verify_label": "Check it is online"
-          }
-        ]
-      }
-    ],
-    "failure_map": [],
-    "_failure_map_help": "To be filled in: [{\"pattern\": \"text found in the failure log\", \"part\": \"part to replace\"}]. The first match decides the {part} for the replace attempt.",
-    "parts": [],
-    "_parts_help": "Optional click-only list of parts the technician can pick when no failure_map entry matches. Leave [] to use default_part.",
+    "actions": {
+      "_help": "EXAMPLE lists - replace with your real ones. Plain text, or {\"id\": \"...\", \"label\": \"...\"} to keep reports stable if you later reword a label.",
+      "software": [
+        "DC cycle (host reboot)",
+        "AC cycle",
+        "BMC reset",
+        "AMC reset",
+        "Re-flash BIOS",
+        "Re-flash BMC",
+        "Re-flash CPLD (HPM / LBB)",
+        "Restore BIOS defaults / re-apply ZTSA-701",
+        "Reload drivers / re-run autorun",
+        "Other software action (describe in feedback)"
+      ],
+      "hardware": [
+        "Reseat DIMM(s)",
+        "Replace DIMM",
+        "Reseat AINIC card",
+        "Replace AINIC card",
+        "Reseat cables (power / PCIe / MCIO)",
+        "Reseat NVMe drive",
+        "Replace NVMe drive",
+        "Reseat / replace PSU",
+        "Reseat tray in rack",
+        "Check coolant connections",
+        "Replace board / tray",
+        "Other hardware action (describe in feedback)"
+      ]
+    },
+    "feedback": {
+      "required": true,
+      "min_length": 10,
+      "max_length": 2000,
+      "prompt": "What did you do and what did you notice? (e.g. which DIMM you reseated, anything that looked wrong)"
+    },
+    "max_rounds": 3,
+    "_max_rounds_help": "Rounds without Option 3 before the case goes to an engineer. 0 = never escalate.",
     "engineers": [],
-    "_engineers_help": "Names (from app.technicians) allowed to close an escalated case. Leave [] to let anyone close it after a warning.",
-    "default_part": "server"
+    "_engineers_help": "Names (from app.technicians) allowed to close an escalated case. Leave [] to let anyone close it after a warning."
   }
 }

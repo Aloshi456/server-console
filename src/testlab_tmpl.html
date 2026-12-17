@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Server Console Test Lab</title>
+<title>Server Console Test Lab 2.3</title>
 <style>
 /* Test Lab chrome: same zinc/blue tokens as the console, kept quieter so the console stays the focus. */
 :root{color-scheme:dark;--bg:#09090b;--panel:#111113;--panel2:#1c1c1f;--hover:#27272a;--line:#232327;--line2:#34343a;--text:#f4f4f5;--muted:#a1a1aa;--faint:#71717a;
@@ -55,7 +55,7 @@ table.t td{border-bottom:1px solid var(--line);padding:6px 10px;vertical-align:t
 <body>
 <div class="lab">
   <div class="lab-bar">
-    <b>Server Console · Test Lab</b><span class="pill">Simulated server · nothing real is touched</span>
+    <b>Server Console 2.3 · Test Lab</b><span class="pill">Simulated server · nothing real is touched</span>
     <nav class="lab-tabs" id="tabs">
       <button data-p="console" class="on">Console</button><button data-p="config">Button Config</button>
       <button data-p="audit">Audit Log</button><button data-p="selftest">Self-Test</button><button data-p="sim">Simulator Settings</button>
@@ -129,9 +129,15 @@ table.t td{border-bottom:1px solid var(--line);padding:6px 10px;vertical-align:t
         <p>The time limit stops any command that runs longer (buttons can set their own "timeout"; 0 = none).</p>
       </div>
       <div class="box"><h2>Troubleshooting demo</h2>
-        <p>How each rack's test behaves in the Console's <b>Troubleshoot</b> tab.</p>
-        <table class="t"><thead><tr><th>Rack</th><th>Next tests</th><th>Offline</th></tr></thead><tbody id="smFaults"></tbody></table>
-        <p style="margin-top:8px">Offline = the "is it back online?" check keeps failing, so the attempt can't be finished.</p>
+        <p>How each rack's test behaves in the Console's <b>Troubleshoot</b> tab (fail log → actions + feedback → new log → outcome).</p>
+        <table class="t"><thead><tr><th>Rack</th><th>What the next test runs do</th></tr></thead><tbody id="smFaults"></tbody></table>
+        <p style="margin-top:8px">Changing a rack starts its script again. Outcomes: same failure = Option 1, different failure = Option 2, pass = Option 3.</p>
+      </div>
+      <div class="box"><h2>Jump-host helper (sctl)</h2>
+        <p>The category buttons call <span class="mono">~/sctl/sctl</span>. This fake site has racks <span class="mono">RK25A01</span> and <span class="mono">RK25A02</span>: servers <span class="mono">ZT25A101</span>–<span class="mono">ZT25A118</span> and <span class="mono">ZT25A201</span>–<span class="mono">ZT25A218</span>, switch trays at slots 19–20.</p>
+        <div class="row"><label><input type="checkbox" id="smSite"> Site settings filled in (sctl.env)</label></div>
+        <p>Off = what you will see on day one: site-specific actions (ZTSA-701, asiccc, CPLD dump, AMC journal, EAM logs, autorun, test route, scans…) say NOT CONFIGURED. On = example output.</p>
+        <p>Faults to find: <span class="mono">ZT25A105</span> BMC offline · <span class="mono">ZT25A107</span> old BMC firmware · <span class="mono">ZT25A112</span> leak on the manifold · <span class="mono">ZT25A203</span> stuck at POST 0xB2 (XGMI hang) · <span class="mono">ZT25A109</span> one NVMe missing · <span class="mono">ZT25A110</span> old amdgpu · rack <span class="mono">RK25A02</span> PSU4 critical.</p>
       </div>
       <div class="box"><h2>Simulated files</h2>
         <div class="row"><button id="smReset">Reset files</button></div>
@@ -175,7 +181,8 @@ function parseCfg() {
   return c;
 }
 function countButtons(c) { return c.groups.reduce((n, g) => n + g.buttons.length, 0); }
-$("cfgCheck").onclick = () => { const c = parseCfg(); if (c) cfgMsg(true, "Looks good: " + c.groups.length + " groups, " + countButtons(c) + " buttons. Press Apply to try it."); };
+function countActions(c) { return c.groups.reduce((n, g) => n + g.buttons.reduce((k, b) => k + (Array.isArray(b.actions) ? b.actions.length : 1), 0), 0); }
+$("cfgCheck").onclick = () => { const c = parseCfg(); if (c) cfgMsg(true, "Looks good: " + c.groups.length + " groups, " + countButtons(c) + " buttons, " + countActions(c) + " runnable actions. Press Apply to try it."); };
 function applyConfig(c) {
   const serverChanged = JSON.stringify(c.server) !== JSON.stringify(lab.config.server);
   lab.config = c; if (serverChanged) backend.init();
@@ -213,25 +220,24 @@ $("auExport").onclick = () => download("audit.log", backend.audit.map(e => backe
 $("auClear").onclick = () => { backend.audit.length = 0; renderAudit(); };
 
 /* simulator settings */
-function syncSimFields() { $("smPw").value = sim.settings.password; $("smReject").checked = sim.settings.rejectLogins; $("smDown").checked = sim.settings.networkDown; $("smLat").value = sim.settings.latency; $("smSpeed").value = String(sim.settings.speed); $("smTimeout").value = (lab.config.app || {}).default_timeout ?? 300; }
+function syncSimFields() { $("smSite").checked = !!sim.settings.siteConfigured; $("smPw").value = sim.settings.password; $("smReject").checked = sim.settings.rejectLogins; $("smDown").checked = sim.settings.networkDown; $("smLat").value = sim.settings.latency; $("smSpeed").value = String(sim.settings.speed); $("smTimeout").value = (lab.config.app || {}).default_timeout ?? 300; }
 $("smPw").oninput = e => (sim.settings.password = e.target.value);
+$("smSite").onchange = e => (sim.settings.siteConfigured = e.target.checked);
 $("smReject").onchange = e => (sim.settings.rejectLogins = e.target.checked);
 $("smDown").onchange = e => (sim.settings.networkDown = e.target.checked);
 $("smLat").oninput = e => (sim.settings.latency = Math.max(0, +e.target.value || 0));
 $("smSpeed").onchange = e => (sim.settings.speed = +e.target.value);
 $("smTimeout").oninput = e => { lab.config.app = lab.config.app || {}; lab.config.app.default_timeout = Math.max(0, +e.target.value || 0); showCfg(); };
 $("smDrop").onclick = () => { backend.drop(); ui.refreshStatus(); };
-$("smReset").onclick = () => { sim.reset(); renderTree(); };
+$("smReset").onclick = () => { sim.reset(); renderTree(); };  // also resets simulated hardware (power, firmware, BIOS)
 function renderFaults() {
   const tb = $("smFaults"); tb.innerHTML = "";
   for (let r = 1; r <= 8; r++) {
     const rack = "rack0" + r, tr = document.createElement("tr");
-    const sel = document.createElement("select"); [[0, "Pass"], [1, "Fail once, then pass"], [2, "Fail twice, then pass"], [3, "Fail 3 times, then pass"], [99, "Always fail (escalates)"]].forEach(([v, t]) => { const o = document.createElement("option"); o.value = v; o.textContent = t; sel.appendChild(o); });
-    sel.value = String(sim.settings.faults[rack] || 0); sel.onchange = () => (sim.settings.faults[rack] = +sel.value);
-    const cb = document.createElement("input"); cb.type = "checkbox"; cb.checked = sim.settings.offline.includes(rack);
-    cb.onchange = () => { sim.settings.offline = sim.settings.offline.filter(x => x !== rack); if (cb.checked) sim.settings.offline.push(rack); };
+    const sel = document.createElement("select"); FAULT_LABELS.forEach(([v, t]) => { const o = document.createElement("option"); o.value = v; o.textContent = t; sel.appendChild(o); });
+    sel.value = sim.settings.faults[rack] || "pass"; sel.onchange = () => { sim.settings.faults[rack] = sel.value; (sim.faultPos || {})[rack] = 0; };
     const td = x => { const d = document.createElement("td"); if (typeof x === "string") d.textContent = x; else d.appendChild(x); return d; };
-    tr.append(td(rack), td(sel), td(cb)); tb.appendChild(tr);
+    tr.append(td(rack), td(sel)); tb.appendChild(tr);
   }
 }
 function renderTree() { const lines = []; sim.walk("/exports").concat(["/var/log/syslog"]).forEach(p => { const n = sim.fs.get(p); const depth = p.split("/").length - 2; lines.push("  ".repeat(depth) + p.split("/").pop() + (n.dir ? "/" : "   " + humanB(n.size))); }); $("smTree").textContent = lines.join("\n"); }
@@ -266,22 +272,41 @@ async function runCollect(env, label, values, opts) {
   const res = await job.done; return { res, out, chunks };
 }
 async function expectReject(env, label, values, tech) { try { await env.be.run(bid(env.cfg, label), values, () => {}, tech || "Ana"); } catch (e) { return e.message; } throw new Error("was NOT rejected: " + JSON.stringify(values)); }
-async function tsRun(env, unit) { let out = ""; const j = await env.be.troubleTest("rack-test", unit, t => (out += t), "Ana"); return { res: await j.done, out }; }
-async function tsSteps(env, unit, c) { for (let i = 0; i < c.steps.length; i++) { const r = await env.be.troubleStep("rack-test", unit, i, "Ana"); assert(r.ok, "step " + (i + 1) + " failed: " + (r.output || "")); c = r.case; } return c; }
+async function tsRun(env, unit, draft) { let out = ""; const j = await env.be.troubleTest("rack-test", unit, t => (out += t), "Ana", draft); return { res: await j.done, out }; }
+const DRAFT = { software: ["ac-cycle"], hardware: ["reseat-dimm-s"], feedback: "Reseated DIMM_A2 and AC cycled the rack" };
+// Every runnable id (plain buttons and category actions) with sample values for the fake site.
+const SAMPLE = { server: "ZT25A101", servers: "ZT25A101\nZT25A102", rack: "RK25A01", switch_ips: "10.20.1.29", other: "" };
+function runnables(cfg) { const out = []; SC.publicConfig(cfg).groups.forEach(g => g.buttons.forEach(b => (b.actions || [b]).forEach(a => out.push(a)))); return out; }
+function sampleValues(r) { const v = {}; r.inputs.forEach(i => (v[i.name] = i.name in SAMPLE ? SAMPLE[i.name] : i.default || (i.options[0] || {}).value || "")); return v; }
+async function runId(env, id, values, during, tech) { let out = ""; const job = await env.be.run(id, values, t => (out += t), tech || "Ana"); if (during) await during(job, () => out); const res = await job.done; return { res, out }; }
+async function runAllActions(site) {
+  const env = await makeEnv(); env.s.settings.siteConfigured = site; await env.login(); const notConf = [], ran = [], flagged = [];
+  for (const r of runnables(env.cfg).filter(x => /^g\d+b\d+a\d+$/.test(x.id))) {
+    const full = env.be.findButton(r.id), live = full.timeout === 0;
+    const x = await runId(env, r.id, sampleValues(r), live ? async job => { await wait(300); await env.be.stop(job.jobId); } : null);
+    assert(!/is not simulated|Traceback|Unknown action|Simulator error/.test(x.out) && !x.res.error, r.label + ": " + (x.res.error || x.out.slice(0, 160)));
+    if (x.res.exit === 4) { assert(/NOT CONFIGURED/.test(x.out), r.label + " exit 4 without NOT CONFIGURED"); notConf.push(r.short); }
+    else if (x.res.exit === 1 && /\d+ of \d+ OK, [1-9]\d* failed|WRONG|not OK|LEAK|different from most/.test(x.out)) flagged.push(r.short);   // a check that found a planted fault
+    else assert(live ? x.res.stopped : x.res.exit === 0, r.label + " exit " + x.res.exit + ": " + x.out.slice(-200));
+    ran.push(r.label);
+  }
+  return { ran, notConf, flagged };
+}
 function defaults(env, label) { const b = env.be.findButton(bid(env.cfg, label)); const v = {}; b.inputs.forEach(i => (v[i.name] = i.default || (i.options[0] || {}).value || "")); return v; }
 
 const TESTS = [
   ["Default config.json is valid", async () => { const e = SC.validateConfig(DEFAULT_CONFIG); assert(!e.length, e.join("; ")); return countButtons(DEFAULT_CONFIG) + " buttons"; }],
   ["Your current config (Button Config tab) is valid", async () => { const e = SC.validateConfig(lab.config); assert(!e.length, e.join("; ")); return "ok"; }],
   ["Config checker catches common mistakes", async () => {
-    const bad = clone(DEFAULT_CONFIG); delete bad.groups[0].buttons[0].command; bad.groups[1].buttons[0].inputs[0].default = "rack99"; bad.groups[1].buttons[1].inputs.push({ name: "unused", type: "select", options: ["a"] });
+    const bad = clone(DEFAULT_CONFIG), G = n => bad.groups.find(g => g.name === n);
+    delete G("System").buttons[0].command; G("Rack logs").buttons[0].inputs[0].default = "rack99"; G("Rack logs").buttons[1].inputs.push({ name: "unused", type: "select", options: ["a"] });
     const e = SC.validateConfig(bad); assert(e.some(x => /missing "command"/.test(x)) && e.some(x => /default must be/.test(x)) && e.some(x => /never uses \{unused\}/.test(x)), e.join("; ")); return e.length + " problems found";
   }],
   ["Wrong password is refused", async () => { const env = await makeEnv(); await env.be.connect("nope"); assert(env.be.state === "need_password" && /Wrong/.test(env.be.message), env.be.message); assert(env.be.audit.some(a => a.event === "LOGIN_FAILED"), "not audited"); return env.be.message; }],
   ["Correct password connects", async () => { const env = await makeEnv(); await env.login(); return env.be.message; }],
   ["Every default button runs on the simulator", async () => {
     const env = await makeEnv(); await env.login(); const done = [];
-    for (const g of DEFAULT_CONFIG.groups) for (const b of g.buttons) {
+    for (const g of DEFAULT_CONFIG.groups) for (const b of g.buttons.filter(x => !x.actions)) {
       const live = b.timeout === 0;
       const r = await runCollect(env, b.label, defaults(env, b.label), { during: live ? async (job) => { await wait(250); await env.be.stop(job.jobId); } : null });
       assert(!/is not simulated/.test(r.out), b.label + ": " + r.out.slice(0, 120));
@@ -289,6 +314,73 @@ const TESTS = [
       done.push(b.label);
     }
     return done.length + " buttons OK";
+  }],
+  ["Category buttons: all actions run (site settings empty, like day one)", async () => {
+    const r = await runAllActions(false); assert(r.notConf.length >= 8, "expected NOT CONFIGURED actions, got " + r.notConf.length);
+    return r.ran.length + " actions OK; " + r.notConf.length + " say NOT CONFIGURED until sctl.env is filled in";
+  }, 60000],
+  ["Category buttons: all actions run (site settings filled in)", async () => {
+    const r = await runAllActions(true); assert(!r.notConf.length, "still NOT CONFIGURED: " + r.notConf.join(", ")); return r.ran.length + " actions OK, none NOT CONFIGURED" + (r.flagged.length ? "; found planted faults in: " + r.flagged.join(", ") : "");
+  }, 60000],
+  ["Every menu item 1-61 (except 50/51/62) has an action", async () => {
+    const have = new Set(); runnables(DEFAULT_CONFIG).forEach(a => String(a.menu || "").split("/").filter(Boolean).forEach(m => have.add(+m)));
+    const missing = []; for (let i = 1; i <= 61; i++) if (![50, 51].includes(i) && !have.has(i)) missing.push(i);
+    assert(!missing.length, "missing menu items: " + missing.join(", ")); return have.size + " menu numbers mapped; 50/51 = remembered server lists + rack:<SN>; 62 = Exit (not needed)";
+  }],
+  ["Category id needs an action; plain id of a category is refused", async () => {
+    const env = await makeEnv(); await env.login(); const pc = SC.publicConfig(env.cfg), cat = pc.groups[0].buttons[0];
+    let m = ""; try { await env.be.run(cat.id, {}, () => {}, "Ana"); } catch (e) { m = e.message; } assert(/Unknown button/.test(m), "category id ran: " + m);
+    m = ""; try { await env.be.run(cat.id + "a999", {}, () => {}, "Ana"); } catch (e) { m = e.message; } assert(/Unknown button/.test(m), "bad action ran"); return "refused: " + cat.id + " and " + cat.id + "a999";
+  }],
+  ["Server list: rack:<SN> expands, one bad item blocks the whole run", async () => {
+    const env = await makeEnv(); await env.login(); const st = runnables(env.cfg).find(a => / status /.test(a.command));
+    const x = await runId(env, st.id, { servers: "rack:RK25A01" }); assert(x.res.exit === 0 && /18 servers/.test(x.out) && /ZT25A118/.test(x.out), x.out.slice(0, 200));
+    let m = ""; try { await runId(env, st.id, { servers: "ZT25A101\nZT25A10$(reboot)" }); } catch (e) { m = e.message; }
+    assert(/only letters/.test(m) && !env.be.runs.some(h => /reboot/.test(h.command)), "not blocked: " + m);
+    const h = env.be.runs.filter(r => r.status === "ok").pop(); assert(h.inputs.Servers === "rack:RK25A01" && h.command.endsWith("status rack:RK25A01"), JSON.stringify(h.inputs));
+    return "18 servers from rack:RK25A01; injection in item 2 blocked, nothing sent";
+  }],
+  ["Fault demo: leak, firmware mismatch, XGMI hang, offline BMC are flagged", async () => {
+    const env = await makeEnv(); env.s.settings.siteConfigured = true; await env.login(); const A = s => runnables(env.cfg).find(a => a.short === s);
+    let x = await runId(env, A("Leak detection").id, { server: "ZT25A112" }); assert(x.res.exit === 1 && /LEAK DETECTED/.test(x.out), "leak");
+    x = await runId(env, A("Check server FWs").id, { servers: "ZT25A106\nZT25A107\nZT25A108" }); assert(x.res.exit === 1 && /2\.14\.0\*/.test(x.out), "fw mismatch: " + x.out);
+    x = await runId(env, A("Check POST codes for XGMI hang").id, { server: "ZT25A203", count: "50" }); assert(x.res.exit === 1 && /XGMI hang signature/.test(x.out), "xgmi");
+    x = await runId(env, A("Power status").id, { server: "ZT25A105" }); assert(x.res.exit === 3, "offline bmc exit " + x.res.exit);
+    return "leak exit 1 · 2.14.0* marked · XGMI verdict · offline BMC exit 3";
+  }],
+  ["Config checker: presets and actions", async () => {
+    const bad = clone(DEFAULT_CONFIG); const cat = bad.groups[0].buttons[0];
+    cat.actions[0].inputs = ["nosuch"]; cat.actions[1].label = cat.actions[2].label; bad.groups[0].buttons[1].command = "x"; bad.groups[0].buttons[2].actions[0].command = "~/sctl/sctl power";
+    const e = SC.validateConfig(bad);
+    ["no input preset called \"nosuch\"", "duplicate action label", "both \"command\" and \"actions\"", "never uses {server}"].forEach(t => assert(e.some(x => x.includes(t)), "missed: " + t + " in " + e.join("; ")));
+    return e.length + " problems found";
+  }],
+  ["Screen: category → action → remembered server → confirm shows it", async () => {
+    const env = await makeEnv(); await env.login(); const host = $("offscreen"); host.innerHTML = '<div style="height:760px"></div>';
+    try { localStorage.setItem("sc.selftest", "Ana"); Object.keys(localStorage).filter(k => k.startsWith("sc.last.Ana.") || k.startsWith("sc.act.")).forEach(k => localStorage.removeItem(k)); } catch (e) {}
+    const u = ConsoleUI(host.firstChild, env.be, { pollMs: 0, storeKey: "sc.selftest" }); await u.ready; const R = u.el;
+    [...host.querySelectorAll(".sc-btn")].find(b => b.textContent.startsWith("Power & resets")).click();
+    const act = host.querySelector('[data-r2="action"]'); assert(act && act.options.length === 10, "action dropdown");
+    act.value = [...act.options].find(o => /Power status/.test(o.textContent)).value; act.dispatchEvent(new Event("change"));
+    host.querySelector('[data-in="server"]').value = "ZT25A104"; host.querySelector('[data-r2="run"]').click();
+    await until(() => /Chassis Power is on/.test(R.out.textContent) && R.stop.disabled, 4000, "status output");
+    act.value = [...act.options].find(o => /^13 · AC cycle/.test(o.textContent)).value; act.dispatchEvent(new Event("change"));
+    assert(host.querySelector('[data-in="server"]').value === "ZT25A104", "server not kept when switching action");
+    host.querySelector('[data-r2="run"]').click(); await until(() => !R.modal.hidden, 2000, "confirm"); const txt = R.mtext.textContent; R.mcancel.click(); await wait(200);
+    assert(/ZT25A104/.test(txt) && env.be.runs.length === 1, "confirm text: " + txt);
+    u.destroy(); const u2 = ConsoleUI(host.firstChild, env.be, { pollMs: 0, storeKey: "sc.selftest" }); await u2.ready;
+    [...host.querySelectorAll(".sc-btn")].find(b => b.textContent.startsWith("Health & sensors")).click();
+    assert(host.querySelector('[data-in="server"]').value === "ZT25A104", "server not remembered after reload"); u2.destroy();
+    return "confirm: " + txt.slice(0, 60) + "…; server remembered";
+  }],
+  ["Screen: search finds an action by name or old menu number", async () => {
+    const env = await makeEnv(); await env.login(); const host = $("offscreen"); host.innerHTML = '<div style="height:760px"></div>';
+    try { localStorage.setItem("sc.selftest", "Ana"); } catch (e) {}
+    const u = ConsoleUI(host.firstChild, env.be, { pollMs: 0, storeKey: "sc.selftest" }); await u.ready;
+    const f = host.querySelector(".sc-filter"); f.value = "#35"; f.dispatchEvent(new Event("input"));
+    const btns = [...host.querySelectorAll(".sc-btn")]; assert(btns.length === 1 && btns[0].textContent.startsWith("Logs"), btns.map(b => b.textContent).join("|"));
+    btns[0].click(); const sel = host.querySelector('[data-r2="action"]'); assert(/^35 · Download all AMC CPER/.test(sel.selectedOptions[0].textContent), sel.selectedOptions[0].textContent);
+    u.destroy(); return "#35 → Logs & error records › Download all AMC CPER files";
   }],
   ["Rack log size: all racks is bigger than one rack", async () => {
     const env = await makeEnv(); await env.login();
@@ -341,40 +433,66 @@ const TESTS = [
     const csv = env.be.csv({}); assert(csv.startsWith("﻿Run,Started") && csv.includes("Ben") && csv.includes("All racks"), "csv"); return "filters, search and CSV OK";
   }],
   ["Downloaded config.json never contains the password", async () => { const c = clone(DEFAULT_CONFIG); c.server.password = "s3cret!"; const t = exportConfig(c); assert(!t.includes("s3cret!") && /"password": ""/.test(t), t.slice(0, 200)); return "password removed"; }],
-  ["Troubleshoot: failing test opens attempt 1 and locks re-test", async () => {
-    const env = await makeEnv(); await env.login(); env.s.settings.faults.rack02 = 99;
-    const r = await tsRun(env, "rack02"); assert(r.res.case.status === "open" && r.res.case.attempt === 1 && /failure log/.test(r.out), JSON.stringify(r.res).slice(0, 150));
-    let m = ""; try { await env.be.troubleTest("rack-test", "rack02", () => {}, "Ana"); } catch (e) { m = e.message; } assert(/locked/.test(m), "not locked");
-    m = ""; try { await env.be.troubleStep("rack-test", "rack02", 1, "Ana"); } catch (e) { m = e.message; } assert(/in order/.test(m), "order not enforced");
-    return r.res.case.attempt_name + "; re-test locked; steps in order";
+  ["Troubleshoot: a fail opens a case with the fail log; re-test needs actions + feedback", async () => {
+    const env = await makeEnv(); await env.login(); env.s.settings.faults.rack02 = "always";
+    const r = await tsRun(env, "rack02"); const c = r.res.case;
+    assert(c.status === "open" && c.round === 1 && /DIMM_A2/.test(c.fail_log), "case: " + JSON.stringify(c).slice(0, 200));
+    const tries = [[{}, /Tick at least one action/], [{ software: ["ac-cycle"], feedback: "short" }, /feedback/], [{ software: ["no-such-action"], feedback: "long enough feedback" }, /Unknown software action/]];
+    for (const [d, rx] of tries) { let m = ""; try { await env.be.troubleTest("rack-test", "rack02", () => {}, "Ana", d); } catch (e) { m = e.message; } assert(rx.test(m), "not refused: " + JSON.stringify(d) + " -> " + m); }
+    assert(!env.be.rounds.length, "a round was recorded without actions/feedback");
+    return "fail log shown; no action / short feedback / unknown action all refused";
   }],
-  ["Troubleshoot: finishing every step unlocks; pass closes the case", async () => {
-    const env = await makeEnv(); await env.login(); env.s.settings.faults.rack04 = 1;
-    let r = await tsRun(env, "rack04"); let c = await tsSteps(env, "rack04", r.res.case);
-    assert(c.can_test, "still locked: " + c.lock_reason);
-    r = await tsRun(env, "rack04"); assert(r.res.passed && r.res.case.status === "none" && r.res.case.last.status === "fixed", JSON.stringify(r.res).slice(0, 150));
-    return "fixed on attempt 1";
+  ["Troubleshoot: same failure again = Option 1; the new log becomes round 2's fail log", async () => {
+    const env = await makeEnv(); await env.login(); env.s.settings.faults.rack02 = "always";
+    await tsRun(env, "rack02"); const r = await tsRun(env, "rack02", DRAFT);
+    assert(r.res.outcome === "same" && r.res.case.status === "open" && r.res.case.round === 2 && /Option 1/.test(r.out), JSON.stringify(r.res).slice(0, 200));
+    const rd = r.res.case.rounds[0]; assert(rd.software[0] === "AC cycle" && rd.hardware[0] === "Reseat DIMM(s)" && rd.feedback === DRAFT.feedback, JSON.stringify(rd));
+    return "Option 1 (ECC count changed, still the same failure); round 2 open";
   }],
-  ["Troubleshoot: 3 failed attempts escalate to an engineer", async () => {
-    const env = await makeEnv(); await env.login(); env.s.settings.faults.rack06 = 99; const names = [];
-    let r = await tsRun(env, "rack06");
-    for (let a = 1; a <= 3; a++) { names.push(r.res.case.attempt_name); if (a === 3) assert(/server/.test(r.res.case.steps[0].text), "default part not used"); await tsSteps(env, "rack06", r.res.case); r = await tsRun(env, "rack06"); }
+  ["Troubleshoot: different failure = Option 2 (gone/new lines), then a pass = Option 3", async () => {
+    const env = await makeEnv(); await env.login(); env.s.settings.faults.rack05 = "partial";
+    await tsRun(env, "rack05"); let r = await tsRun(env, "rack05", DRAFT);
+    assert(r.res.outcome === "different" && r.res.case.rounds[0].gone.some(x => /dimm_a2/.test(x)) && r.res.case.rounds[0].new.some(x => /pcie link degraded/.test(x)), JSON.stringify(r.res.case.rounds[0]));
+    assert(/LnkSta|PCIe/.test(r.res.case.fail_log), "fail log not updated to the new log");
+    r = await tsRun(env, "rack05", { software: [], hardware: ["reseat-ainic-card"], feedback: "Reseated the AINIC in slot 3" });
+    assert(r.res.outcome === "resolved" && r.res.case.status === "none" && r.res.case.last.status === "resolved", JSON.stringify(r.res).slice(0, 200));
+    return "Option 2 (DIMM error gone, PCIe error new) → Option 3 resolved";
+  }],
+  ["Troubleshoot: 3 rounds without a fix escalate to an engineer; CSV has every round", async () => {
+    const env = await makeEnv(); await env.login(); env.s.settings.faults.rack06 = "always";
+    let r = await tsRun(env, "rack06"); for (let i = 0; i < 3; i++) r = await tsRun(env, "rack06", DRAFT);
     assert(r.res.case.status === "escalated" && /call an engineer/.test(r.out), r.res.case.status);
-    let m = ""; try { await env.be.troubleTest("rack-test", "rack06", () => {}, "Ana"); } catch (e) { m = e.message; } assert(/engineer/.test(m), "escalated not locked");
-    const v = await env.be.troubleClose("rack-test", "rack06", "Ben"); assert(v.status === "none", "close failed");
-    const csv = env.be.troubleCsvText(); assert((csv.match(/step_done/g) || []).length >= 7 && /escalated/.test(csv), "case log incomplete");
-    return names.join(" → ") + " → engineer";
+    let m = ""; try { await env.be.troubleTest("rack-test", "rack06", () => {}, "Ana", DRAFT); } catch (e) { m = e.message; } assert(/locked/.test(m), "escalated not locked");
+    const v = await env.be.troubleClose("rack-test", "rack06", "Ben"); assert(v.status === "none" && v.last.status === "closed", "close failed");
+    const csv = env.be.troubleCsvText(); assert((csv.match(/Option 1 - Same fail log/g) || []).length === 3 && csv.includes(DRAFT.feedback) && csv.includes("Reseat DIMM(s)"), csv.slice(0, 300));
+    return "escalated after 3 × Option 1; engineer closed; CSV has 3 rounds with feedback";
   }],
-  ["Troubleshoot: offline unit fails the online check", async () => {
-    const env = await makeEnv(); await env.login(); env.s.settings.faults.rack07 = 99; env.s.settings.offline = ["rack07"];
-    const r = await tsRun(env, "rack07"); await env.be.troubleStep("rack-test", "rack07", 0, "Ana"); await env.be.troubleStep("rack-test", "rack07", 1, "Ana");
-    const v = await env.be.troubleStep("rack-test", "rack07", 2, "Ana"); assert(v.ok === false && !v.case.can_test && v.case.steps[2].failed, JSON.stringify(v).slice(0, 150));
-    return "check failed, test stays locked";
+  ["Troubleshoot: failure fingerprint ignores times/counts, not part names", async () => {
+    const t = DEFAULT_CONFIG.troubleshooting, a = "2026-12-15 10:00:01 ERROR rack03 memtest FAIL: DIMM_A2 uncorrectable ECC error count=17\nINFO ok";
+    const b = "2026-12-16 11:22:33 ERROR rack03 memtest FAIL: DIMM_A2 uncorrectable ECC error count=4", c = "2026-12-16 11:22:33 ERROR rack03 memtest FAIL: DIMM_B1 uncorrectable ECC error count=4";
+    assert(SC.tsClassify(t, false, a, b).outcome === "same", "time/count should not matter");
+    assert(SC.tsClassify(t, false, a, c).outcome === "different", "DIMM_A2 vs DIMM_B1 must differ");
+    assert(SC.tsClassify(t, true, a, "").outcome === "resolved", "pass = resolved");
+    return "same / different / resolved as expected";
   }],
-  ["Troubleshoot: a failure_map rule picks the part (when you add one)", async () => {
-    const env = await makeEnv(); env.cfg.troubleshooting.failure_map = [{ pattern: "DIMM_\\w+", part: "memory DIMM" }]; await env.login(); env.s.settings.faults.rack08 = 99;
-    let r = await tsRun(env, "rack08"); for (let a = 1; a < 3; a++) { await tsSteps(env, "rack08", r.res.case); r = await tsRun(env, "rack08"); }
-    assert(r.res.case.part === "memory DIMM" && /memory DIMM/.test(r.res.case.steps[0].text), JSON.stringify(r.res.case).slice(0, 200)); return r.res.case.steps[0].text;
+  ["Screen: Troubleshoot follows the flow (fail log → actions + feedback → new log → outcome)", async () => {
+    const env = await makeEnv(); await env.login(); env.s.settings.faults.rack03 = "once";
+    const host = $("offscreen"); host.innerHTML = '<div style="height:760px"></div>';
+    try { localStorage.setItem("sc.selftest", "Ana"); Object.keys(localStorage).filter(k => k.startsWith("sc.tsdraft.")).forEach(k => localStorage.removeItem(k)); } catch (e) {}
+    const u = ConsoleUI(host.firstChild, env.be, { pollMs: 0, storeKey: "sc.selftest" }); await u.ready; const R = u.el;
+    u.showTab("trouble"); R.tsTarget.value = "rack03"; R.tsTarget.dispatchEvent(new Event("change")); await wait(100);
+    assert(R.tsActs.hidden && !R.tsRun.disabled, "before a fail: no checklist, test runnable");
+    R.tsRun.click(); await until(() => u.tsState.view && u.tsState.view.status === "open" && !u.tsState.running, 4000, "case opened");
+    assert(/DIMM_A2/.test(R.tsLog.textContent) && R.tsRun.disabled && /Tick at least one/.test(R.tsLock.textContent), "fail log / lock: " + R.tsLock.textContent);
+    const boxes = R.tsActs.querySelectorAll("input[type=checkbox]"); assert(boxes.length === 22, boxes.length + " checkboxes");
+    [...boxes].find(b => b.value === "reseat-dimm-s").click();
+    assert(R.tsRun.disabled && /feedback/.test(R.tsLock.textContent), "feedback not required: " + R.tsLock.textContent);
+    R.tsFeedback.value = "Reseated DIMM_A2 firmly"; R.tsFeedback.dispatchEvent(new Event("input"));
+    assert(!R.tsRun.disabled, "run still locked: " + R.tsLock.textContent);
+    R.tsRun.click(); await until(() => !u.tsState.running && host.querySelector(".sc-opt.o-resolved.on"), 4000, "Option 3 shown");
+    assert(/Option 3/.test(R.tsInfo.textContent) && env.be.rounds.length === 1 && env.be.rounds[0].feedback === "Reseated DIMM_A2 firmly", R.tsInfo.textContent);
+    const h = env.be.runs.filter(x => /Troubleshoot/.test(x.button)).pop(); assert(h.inputs.Feedback === "Reseated DIMM_A2 firmly" && /Reseat DIMM/.test(h.inputs["Hardware actions"]), "history: " + JSON.stringify(h.inputs));
+    u.destroy(); return "fail log → 1 action + feedback unlocks → new log → Option 3 highlighted; feedback in History";
   }],
   ["Screen: pick technician, click a button, see output", async () => {
     const env = await makeEnv(); const host = $("offscreen"); host.innerHTML = '<div style="height:760px"></div>';
@@ -416,7 +534,7 @@ async function runSelfTests() {
   const state = []; renderTests(state); $("stRun").disabled = true; let pass = 0;
   for (let i = 0; i < TESTS.length; i++) {
     state[i] = { s: "run" }; renderTests(state);
-    try { const d = await Promise.race([TESTS[i][1](), wait(20000).then(() => { throw new Error("test took too long"); })]); state[i] = { s: "pass", d: d || "" }; pass++; }
+    try { const d = await Promise.race([TESTS[i][1](), wait(TESTS[i][2] || 20000).then(() => { throw new Error("test took too long"); })]); state[i] = { s: "pass", d: d || "" }; pass++; }
     catch (e) { state[i] = { s: "fail", d: e.message }; }
     renderTests(state);
   }

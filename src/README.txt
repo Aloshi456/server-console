@@ -1,5 +1,18 @@
-SERVER CONSOLE  (version 2.2)
+SERVER CONSOLE  (version 2.3)
 =============================
+
+NEW IN 2.3
+  - The technician menu (62 items) is now 11 CATEGORY buttons: Server info, Health & sensors,
+    Power & resets, Boot/POST/BIOS, Firmware, Logs, AINIC & devices, Test run, Multi-server
+    checks, Rack operations, Help. Pick a category, then the action from the "Action" list.
+    The old menu number is shown in front of each action, and the search box finds "#35".
+  - The Linux commands live in ONE helper on the jump host: jumphost/sctl (section 8).
+  - Servers boxes take many servers (scan, type or paste a list; rack:<RACK SN> = whole rack).
+  - Server / Servers / Rack SN boxes remember each technician's last entry
+    (this replaces "Set Environment", menu 50/51).
+  - ACTIONS.md lists every menu item, its button, the exact command and what it needs.
+  - Troubleshoot tab follows: fail log -> software / hardware actions + technician feedback
+    -> new log -> Option 1 / 2 / 3 (section 7).
 
 Technicians press buttons. The app sends the matching Linux command to the
 server over SSH (the same way MobaXterm connects) and shows the output live.
@@ -43,6 +56,9 @@ name, the options they picked, the exact command and the full output.
   python\             a private copy of Python 3.13 with flask + paramiko (for run.bat)
   wheels\             (from ServerConsole_BuildKit.zip) offline package files for build.bat
   ServerConsole_TestLab.html   try everything without a server, in any browser
+  ACTIONS.md          old menu number -> category / action -> command -> what it still needs
+  jumphost\sctl               the Linux helper: copy to the jump host (section 8)
+  jumphost\sctl.env.example   its settings template (logins, folders, site commands)
 
   Created by the app while it runs (next to the app):
   history.db          every run: who, when, button, options, command, output
@@ -112,6 +128,34 @@ name, the options they picked, the exact command and the full output.
      Blocked attempts are saved in History as "Blocked input".
    - "confirm" buttons (marked with a warning sign) ask "Are you sure?" first.
 
+  CATEGORY BUTTONS (one sidebar entry, an "Action" dropdown picks the command):
+
+  {
+    "label": "Power & resets",
+    "description": "Power state, power cycles and controller resets.",
+    "actions": [
+      { "label": "Power status", "menu": "13", "command": "~/sctl/sctl power {server} status",
+        "inputs": ["server"] },
+      { "label": "AC cycle", "menu": "13", "command": "~/sctl/sctl power {server} ac-cycle",
+        "inputs": ["server"], "timeout": 900,
+        "confirm": "AC cycle {server}? ALL power to the tray is cut." }
+    ]
+  }
+
+  Each action has its own command, inputs, confirm and timeout. {name} in a confirm text
+  shows what the technician entered, so they confirm the right server. "menu" is the old
+  menu number (shown in the dropdown and searchable).
+
+  INPUT PRESETS ("input_presets" at the top of config.json): define a box once, use it by
+  name. "inputs": ["server"] uses the "server" preset. To change one detail:
+  {"preset": "servers", "name": "switch_ips", "label": "Switch tray OS IPs", "max_items": 16}
+  "remember": true  = the box is pre-filled with the technician's last entry.
+
+  LIST BOXES ("type": "list"): several values, one per line (or separated by spaces , ;).
+  Each value is checked like a text box (letters, numbers . _ : @ , + = / -, plus "pattern");
+  one bad value blocks the whole run. Values are passed as separate quoted words.
+  "max_items" (default 64) limits how many.
+
   "app" settings:
     "port": 5000            web page port (the next free one is used if busy)
     "open_browser": true    open the browser automatically
@@ -136,42 +180,88 @@ name, the options they picked, the exact command and the full output.
   "Export CSV" saves the filtered list for Excel.
 
 
-7. GUIDED HARDWARE TROUBLESHOOTING  (Troubleshoot tab, config.json > "troubleshooting")
--------------------------------------------------------------------------------------
-  For problems that need hands on the hardware. The technician picks the test
-  and the unit (e.g. rack03) and presses Run test.
+7. GUIDED TROUBLESHOOTING  (Troubleshoot tab, config.json > "troubleshooting")
+-----------------------------------------------------------------------------
+  The flow, left to right on screen:
 
-   - Test passes: nothing else to do.
-   - Test fails: a CASE opens at Attempt 1 (Reboot). The failure log is shown.
-     The technician does each step in order and presses "Mark done". Steps with
-     a check (e.g. "is it back online?") run a command and only count when it passes.
-   - "Run the test again" stays LOCKED until every step of the attempt is done.
-   - Still failing: Attempt 2 (Reseat), then Attempt 3 (Replace).
-   - Still failing after the last attempt: the case is ESCALATED. The test stays
-     locked and the screen says "Stop: call an engineer". Only an engineer can
-     close it ("engineers" list; empty = anyone, after a warning).
-  Every test, step, check, attempt and result is saved with the technician's
-  name (history.db). "Export case log (CSV)" gives the full trail for Excel.
+    FAIL LOG  ->  ACTIONS (Software / Hardware) + FEEDBACK  ->  NEW LOG  ->  OUTCOME
+                                                                     Option 1  same fail log, no improvement
+                                                                     Option 2  different log, partial improvement
+                                                                     Option 3  failure mode resolved
+
+   - The technician picks the test and the unit (e.g. rack03) and presses Run test.
+     Passes: nothing else to do. Fails: a CASE opens and the fail log is shown.
+   - The technician ticks every action they did (as many as apply) from the Software and
+     Hardware lists, and writes feedback: what they did and what they noticed.
+   - "Run the test again" stays LOCKED until at least one action is ticked and the feedback
+     is written. Ticks and text are kept in the browser if the page is closed.
+   - The re-test gives the NEW LOG and the round is marked automatically:
+       Option 3 if the test passes (case resolved);
+       Option 1 if the new log shows the same failure as before;
+       Option 2 if the failure changed (the screen lists the error lines that went away / appeared).
+     After Option 1 or 2 the new log becomes the fail log of the next round.
+   - After "max_rounds" rounds (default 3) without Option 3, the case is ESCALATED: the test
+     stays locked and the screen says "Stop: call an engineer". Only an engineer can close it.
+  "Export rounds (CSV)" gives one row per round: unit, technician, software actions, hardware
+  actions, feedback, outcome, error lines gone/new, both logs. This is the feedback data.
+
+  How "same" is decided: the error lines of both logs (lines with error / fail / fatal /
+  critical / timeout / uncorrectable / mismatch / degraded / not found / hang) are compared,
+  ignoring timestamps and plain numbers (counts, PIDs). Names and codes like DIMM_A2, slot
+  names and 0x1F are kept, so DIMM_A2 -> DIMM_B1 counts as a different failure.
+  Tune it with "signature": {"pattern": "...", "ignore": "..."} if your logs need it.
 
   Settings in "troubleshooting":
-    "tests":    the test to run. "test_command" passes when its exit code is 0.
-                THE INCLUDED TEST IS AN EXAMPLE - replace it with your real test.
-                "target" = the click-only list of units. "log_command" = shows the
-                failure log after a failed test. {target} = the unit picked.
-    "attempts": the attempts in order, each with "steps". A step is
-                {"text": "..."} (technician marks it done) or
-                {"text": "...", "verify": "command"} (must pass to count).
-                You can add or remove attempts; the last one is the "replace" one.
-    "failure_map": EMPTY for now. Later add rules like
-                {"pattern": "DIMM", "part": "memory DIMM"}: when the failure log
-                contains the pattern, {part} in the steps becomes that part.
-    "parts":    optional click-only list of parts to pick when no rule matches.
-    "default_part": used when nothing matches and "parts" is empty ("server").
-  Tip: keep the real test ONLY in the troubleshooting section (not as a normal
-  button), so nobody can re-run it outside the locked flow.
+    "tests":       the test. "test_command" passes when its exit code is 0. "target" = the
+                   click-only list of units. "log_command" = prints the log of the LATEST
+                   run only (it is what gets compared). {target} = the unit picked.
+                   THE INCLUDED TEST IS AN EXAMPLE - replace it with your real test.
+    "actions":     {"software": [...], "hardware": [...]}: the tick lists. Plain text, or
+                   {"id": "reseat-dimm", "label": "Reseat DIMM(s)"} so reports stay stable
+                   if you reword a label later. THE INCLUDED LISTS ARE EXAMPLES.
+    "feedback":    "required" (true), "min_length" (10), "max_length" (2000), "prompt".
+    "max_rounds":  rounds before escalation (3). 0 = never escalate.
+    "engineers":   names allowed to close an escalated case ([] = anyone, after a warning).
+  A config.json from version 2.2 (Reboot / Reseat / Replace "attempts") still works: the
+  attempt names become the hardware list. Old 2.2 cases stay in history.db untouched.
 
 
-8. IF SOMETHING GOES WRONG
+8. JUMP-HOST HELPER  (jumphost\sctl)
+-----------------------------------
+  The category buttons run  ~/sctl/sctl <action> ...  on the server in config.json (the jump
+  host). sctl holds the real commands: ipmitool and Redfish to the BMCs, ssh to the BMC / OS.
+  Every command it sends is printed first ("$ ..." or "[redfish] ..."), passwords as ****,
+  so History shows exactly what happened.
+
+  Install once (as the Linux user in config.json), e.g. with MobaXterm's file browser:
+     mkdir -p ~/sctl/rackscans ~/sctl/firmware
+     copy sctl and sctl.env.example into ~/sctl/
+     cd ~/sctl && cp sctl.env.example sctl.env && chmod 600 sctl.env && chmod 700 sctl
+     edit sctl.env (BMC login at least), then run:  ~/sctl/sctl selftest
+     (or press Help & setup > Check the helper setup in the console)
+  If you see  $'\r': command not found  the file got Windows line endings: run  dos2unix sctl
+
+  Needs on the jump host: bash, python3, ipmitool, ssh, ping. sshpass only if BMC/OS logins
+  use passwords instead of SSH keys. cper-convert (libcper) only for "Decode the CPER files".
+
+  RACK SCANS: one CSV per rack in ~/sctl/rackscans/<RACK SN>.csv:
+     slot,type,serial,bmc_ip,os_ip,bmc_mac        (type = compute | switch | pmc)
+  This is how a scanned serial finds its BMC/OS IP. Or set RACKSCAN_CMD to pull it from MES.
+
+  FIRMWARE: put images in ~/sctl/firmware/<component>/ (bmc, bios, hpm_cpld, lbb_cpld, amc, pmc,
+  psu) AND list them in config.json (Firmware > image dropdowns, now marked EXAMPLE). Only
+  images in both places can be flashed.
+
+  SITE COMMANDS: in-house tools (asiccc, CPLD dump, AMC journal, EAM logs, AINIC diagnostics,
+  autorun, test route, scans, ZTSA-701 values, XGMI hang codes) are set in sctl.env. Until a
+  line is filled in, that action prints NOT CONFIGURED (exit code 4) instead of guessing.
+  "Check the helper setup" lists what is still empty. ACTIONS.md shows which action needs what.
+
+  Exit codes: 0 OK · 1 a check found a problem · 2 bad input / server not in a rack scan ·
+              3 BMC or host did not answer · 4 not configured in sctl.env
+
+
+9. IF SOMETHING GOES WRONG
 --------------------------
   "Windows protected your PC" (SmartScreen): More info > Run anyway, or ask IT.
   run.bat closes at once: open a Command Prompt in the folder and type run.bat

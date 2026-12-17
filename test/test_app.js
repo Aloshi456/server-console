@@ -66,15 +66,19 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   // injection straight at the API (bypassing the UI)
   const api = await page.evaluate(async () => {
     const tok = TOKEN, post = (b) => fetch('/api/run', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Token': tok }, body: JSON.stringify(b) }).then(async r => ({ s: r.status, t: await r.text() }));
+    // Look buttons up by what they are, not by position (v2.3 put category buttons first).
+    const cfg = await fetch('/api/config', { headers: { 'X-Token': tok } }).then(r => r.json());
+    const find = pred => { for (const g of cfg.groups) for (const b of g.buttons) if (pred(b)) return b.id; return 'missing'; };
+    const TXT = find(b => (b.inputs || []).some(i => i.name === 'txt')), RACK = find(b => b.label === 'Rack log size'), UP = find(b => b.label === 'Uptime');
     return {
-      semi: await post({ button: 'g5b1', values: { txt: 'a; id' }, technician: 'Sam' }),
-      backtick: await post({ button: 'g5b1', values: { txt: 'a`id`' }, technician: 'Sam' }),
-      newline: await post({ button: 'g5b1', values: { txt: 'abc\nid' }, technician: 'Sam' }),
-      badselect: await post({ button: 'g1b0', values: { rack: '*; id #' }, technician: 'Sam' }),
-      notech: await post({ button: 'g0b0', values: {}, technician: 'Mallory' }),
+      semi: await post({ button: TXT, values: { txt: 'a; id' }, technician: 'Sam' }),
+      backtick: await post({ button: TXT, values: { txt: 'a`id`' }, technician: 'Sam' }),
+      newline: await post({ button: TXT, values: { txt: 'abc\nid' }, technician: 'Sam' }),
+      badselect: await post({ button: RACK, values: { rack: '*; id #' }, technician: 'Sam' }),
+      notech: await post({ button: UP, values: {}, technician: 'Mallory' }),
       nobutton: await post({ button: 'g99b0', values: {} }),
-      notoken: await fetch('/api/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"button":"g0b0"}' }).then(r => r.status),
-      formpost: await fetch('/api/run', { method: 'POST', headers: { 'X-Token': tok, 'Content-Type': 'text/plain' }, body: '{"button":"g0b0"}' }).then(r => r.status),
+      notoken: await fetch('/api/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ button: UP }) }).then(r => r.status),
+      formpost: await fetch('/api/run', { method: 'POST', headers: { 'X-Token': tok, 'Content-Type': 'text/plain' }, body: JSON.stringify({ button: UP }) }).then(r => r.status),
     };
   });
   check('API rejects ";" injection', api.semi.s === 400, api.semi.t);

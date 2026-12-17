@@ -42,7 +42,7 @@ except ImportError as _e:  # friendly message for the "plain python" route
     input("Press Enter to close...")
     sys.exit(1)
 
-APP_VERSION = "2.2"
+APP_VERSION = "2.3"
 
 
 def _base_dir():
@@ -76,6 +76,94 @@ def _norm_options(opts):
     return out
 
 
+INPUT_TYPES = ("text", "select", "list")
+LIST_SPLIT_RE = re.compile(r"[\s,;]+")
+
+
+def resolve_inputs(cfg, inputs):
+    """Turn an inputs list into full input objects. An entry may be a full object, the name of an
+    "input_presets" entry ("server"), or {"preset": "server", ...overrides}. Unknown presets come back
+    as {"_bad_preset": name} so validate_config can report them. Mirrors SC.resolveInputs."""
+    presets = cfg.get("input_presets") if isinstance(cfg, dict) else None
+    presets = presets if isinstance(presets, dict) else {}
+    out = []
+    for i in inputs if isinstance(inputs, list) else []:
+        ref, extra = (i, {}) if isinstance(i, str) else (i.get("preset"), i) if isinstance(i, dict) and "preset" in i else (None, None)
+        if ref is None:
+            out.append(i)
+            continue
+        p = presets.get(ref)
+        if not isinstance(p, dict):
+            out.append({"_bad_preset": str(ref)})
+            continue
+        m = dict(p)
+        m.setdefault("name", ref)
+        m.update({k: v for k, v in extra.items() if k != "preset"})
+        out.append(m)
+    return out
+
+
+def split_list(v):
+    """Items typed/scanned/pasted into a "list" input: split on spaces, new lines, commas or ;  (duplicates dropped)."""
+    seen, items = set(), []
+    for x in LIST_SPLIT_RE.split(str(v or "")):
+        if x and x not in seen:
+            seen.add(x)
+            items.append(x)
+    return items
+
+
+def _check_runnable(errs, bl, b, cfg):
+    """Checks shared by plain buttons and category actions: command, timeout, inputs."""
+    cmd = b.get("command")
+    if not cmd or not isinstance(cmd, str):
+        errs.append(bl + ': missing "command".')
+        return
+    if "timeout" in b and not (isinstance(b["timeout"], (int, float)) and not isinstance(b["timeout"], bool) and b["timeout"] >= 0):
+        errs.append(bl + ": timeout must be a number of seconds (0 = no limit).")
+    raw_inputs = b.get("inputs", [])
+    if not isinstance(raw_inputs, list):
+        errs.append(bl + ': "inputs" must be a list.')
+        return
+    names = set()
+    for ii, i in enumerate(resolve_inputs(cfg, raw_inputs)):
+        il = bl + ", input %d" % (ii + 1)
+        if not isinstance(i, dict):
+            errs.append(il + ": must be an object or the name of an input preset.")
+            continue
+        if "_bad_preset" in i:
+            errs.append(il + ': there is no input preset called "%s" (see "input_presets").' % i["_bad_preset"])
+            continue
+        n = i.get("name")
+        if not n or not isinstance(n, str) or not NAME_RE.match(n):
+            errs.append(il + ': "name" must be letters/numbers/_ (e.g. "rack").')
+            continue
+        if n in names:
+            errs.append(il + ': duplicate name "%s".' % n)
+        names.add(n)
+        t = i.get("type", "text")
+        if t not in INPUT_TYPES:
+            errs.append(il + ': type must be "text", "select" or "list".')
+        if t == "select":
+            if not isinstance(i.get("options"), list) or not i.get("options"):
+                errs.append(il + ': a select needs a non-empty "options" list.')
+            else:
+                vals = [o["value"] for o in _norm_options(i["options"])]
+                if any(re.search(r"[\n\r\x00]", v) for v in vals):
+                    errs.append(il + ": option values can't contain line breaks.")
+                if "default" in i and str(i["default"]) not in vals:
+                    errs.append(il + ": default must be one of the option values.")
+        if t == "list" and "max_items" in i and not (isinstance(i["max_items"], int) and not isinstance(i["max_items"], bool) and i["max_items"] > 0):
+            errs.append(il + ": max_items must be a whole number above 0.")
+        if "pattern" in i:
+            try:
+                re.compile(i["pattern"])
+            except (re.error, TypeError):
+                errs.append(il + ": pattern is not a valid regular expression.")
+        if "{%s}" % n not in cmd:
+            errs.append(il + ": command never uses {%s}." % n)
+
+
 def validate_config(cfg):
     """Return a list of human readable problems (empty list = OK). Mirrors SC.validateConfig in the UI."""
     errs = []
@@ -101,6 +189,13 @@ def validate_config(cfg):
     elif "technicians" in a and not (isinstance(a["technicians"], list) and all(isinstance(t, str) and t.strip() for t in a["technicians"])):
         errs.append('app.technicians must be a list of names, e.g. ["Ali", "Sam"] (or [] to use the Windows login).')
     errs += validate_troubleshooting(cfg)
+    ps = cfg.get("input_presets", {})
+    if not isinstance(ps, dict):
+        errs.append('"input_presets" must be an object like {"server": {...}}.')
+    else:
+        for k, p in ps.items():
+            if not NAME_RE.match(str(k)) or not isinstance(p, dict):
+                errs.append('input_presets "%s": the key must be letters/numbers/_ and the value an input object.' % k)
     groups = cfg.get("groups")
     if not isinstance(groups, list) or not groups:
         errs.append('"groups" must be a list with at least one group.')
@@ -128,48 +223,29 @@ def validate_config(cfg):
                 errs.append(bl + ": duplicate label in this group.")
             else:
                 labels.add(b["label"])
-            cmd = b.get("command")
-            if not cmd or not isinstance(cmd, str):
-                errs.append(bl + ': missing "command".')
+            if "actions" not in b:
+                _check_runnable(errs, bl, b, cfg)
                 continue
-            if "timeout" in b and not (isinstance(b["timeout"], (int, float)) and not isinstance(b["timeout"], bool) and b["timeout"] >= 0):
-                errs.append(bl + ": timeout must be a number of seconds (0 = no limit).")
-            inputs = b.get("inputs", [])
-            if not isinstance(inputs, list):
-                errs.append(bl + ': "inputs" must be a list.')
+            # A category button: one entry in the sidebar, an "Action" dropdown picks the command.
+            acts = b.get("actions")
+            if not isinstance(acts, list) or not acts:
+                errs.append(bl + ': "actions" must be a non-empty list.')
                 continue
-            names = set()
-            for ii, i in enumerate(inputs):
-                il = bl + ", input %d" % (ii + 1)
-                if not isinstance(i, dict):
-                    errs.append(il + ": must be an object.")
+            if "command" in b:
+                errs.append(bl + ': has both "command" and "actions" - keep only one.')
+            alabels = set()
+            for ai, a in enumerate(acts):
+                al = bl + ", action %d" % (ai + 1) + (' "%s"' % a.get("label") if isinstance(a, dict) and a.get("label") else "")
+                if not isinstance(a, dict):
+                    errs.append(al + ": must be an object.")
                     continue
-                n = i.get("name")
-                if not n or not isinstance(n, str) or not NAME_RE.match(n):
-                    errs.append(il + ': "name" must be letters/numbers/_ (e.g. "rack").')
-                    continue
-                if n in names:
-                    errs.append(il + ': duplicate name "%s".' % n)
-                names.add(n)
-                t = i.get("type", "text")
-                if t not in ("text", "select"):
-                    errs.append(il + ': type must be "text" or "select".')
-                if t == "select":
-                    if not isinstance(i.get("options"), list) or not i.get("options"):
-                        errs.append(il + ': a select needs a non-empty "options" list.')
-                    else:
-                        vals = [o["value"] for o in _norm_options(i["options"])]
-                        if any(re.search(r"[\n\r\x00]", v) for v in vals):
-                            errs.append(il + ": option values can't contain line breaks.")
-                        if "default" in i and str(i["default"]) not in vals:
-                            errs.append(il + ": default must be one of the option values.")
-                if "pattern" in i:
-                    try:
-                        re.compile(i["pattern"])
-                    except (re.error, TypeError):
-                        errs.append(il + ": pattern is not a valid regular expression.")
-                if "{%s}" % n not in cmd:
-                    errs.append(il + ": command never uses {%s}." % n)
+                if not a.get("label") or not isinstance(a.get("label"), str):
+                    errs.append(al + ': missing "label".')
+                elif a["label"] in alabels:
+                    errs.append(al + ": duplicate action label in this button.")
+                else:
+                    alabels.add(a["label"])
+                _check_runnable(errs, al, a, cfg)
     return errs
 
 
@@ -181,17 +257,12 @@ def public_config(cfg, errors):
     for gi, g in enumerate(cfg.get("groups", []) if isinstance(cfg, dict) else []):
         btns = []
         for bi, b in enumerate(g.get("buttons", [])):
-            btns.append({
-                "id": "g%db%d" % (gi, bi), "label": b.get("label"), "description": b.get("description", ""),
-                "command": b.get("command"), "confirm": b.get("confirm", False),
-                "inputs": [{
-                    "name": i.get("name"), "label": i.get("label") or i.get("name"), "type": i.get("type", "text"),
-                    "options": _norm_options(i.get("options")),
-                    "default": str(i["default"]) if "default" in i else "",
-                    "placeholder": i.get("placeholder", ""), "hint": i.get("hint", ""), "pattern": i.get("pattern"),
-                    "max_length": i.get("max_length"), "required": i.get("required"),
-                } for i in b.get("inputs", [])],
-            })
+            pb = _public_runnable(cfg, b, "g%db%d" % (gi, bi))
+            if isinstance(b.get("actions"), list):
+                pb["actions"] = [dict(_public_runnable(cfg, a, "g%db%da%d" % (gi, bi, ai)), label="%s › %s" % (b.get("label"), a.get("label")),
+                                      short=a.get("label"), menu=str(a.get("menu", "")))
+                                 for ai, a in enumerate(b["actions"]) if isinstance(a, dict)]
+            btns.append(pb)
         groups.append({"name": g.get("name"), "buttons": btns})
     return {
         "server": {"name": s.get("name") or s.get("host") or "server",
@@ -199,6 +270,25 @@ def public_config(cfg, errors):
                    "auth": s.get("auth", "password")},
         "app": {"technicians": technicians(cfg), "pc_user": PC_USER},
         "groups": groups, "errors": errors,
+    }
+
+
+def _public_input(i):
+    return {
+        "name": i.get("name"), "label": i.get("label") or i.get("name"), "type": i.get("type", "text"),
+        "options": _norm_options(i.get("options")),
+        "default": str(i["default"]) if "default" in i else "",
+        "placeholder": i.get("placeholder", ""), "hint": i.get("hint", ""), "pattern": i.get("pattern"),
+        "max_length": i.get("max_length"), "required": i.get("required"),
+        "max_items": i.get("max_items"), "remember": bool(i.get("remember")),
+    }
+
+
+def _public_runnable(cfg, b, rid):
+    return {
+        "id": rid, "label": b.get("label"), "description": b.get("description", ""),
+        "command": b.get("command", ""), "confirm": b.get("confirm", False),
+        "inputs": [_public_input(i) for i in resolve_inputs(cfg, b.get("inputs", [])) if isinstance(i, dict) and "_bad_preset" not in i],
     }
 
 
@@ -224,13 +314,57 @@ def load_config(path):
 
 
 def find_button(cfg, bid):
-    m = re.match(r"^g(\d+)b(\d+)$", str(bid or ""))
+    """Return what id "g<group>b<button>" (plain button) or "g<group>b<button>a<action>" (an action of a
+    category button) runs: label, command, resolved inputs, confirm, timeout, pty. None if unknown."""
+    m = re.match(r"^g(\d+)b(\d+)(?:a(\d+))?$", str(bid or ""))
     if not m:
         return None
     try:
-        return cfg["groups"][int(m.group(1))]["buttons"][int(m.group(2))]
+        b = cfg["groups"][int(m.group(1))]["buttons"][int(m.group(2))]
     except (KeyError, IndexError, TypeError):
         return None
+    if not isinstance(b, dict):
+        return None
+    acts = b.get("actions")
+    if m.group(3) is None:
+        if acts is not None:
+            return None                      # a category button needs an action
+        src, label = b, b.get("label")
+    else:
+        if not isinstance(acts, list):
+            return None
+        try:
+            src = acts[int(m.group(3))]
+        except IndexError:
+            return None
+        if not isinstance(src, dict):
+            return None
+        label = "%s › %s" % (b.get("label"), src.get("label"))
+    eff = {"label": label, "command": src.get("command"), "confirm": src.get("confirm", False),
+           "inputs": [i for i in resolve_inputs(cfg, src.get("inputs", [])) if isinstance(i, dict) and "_bad_preset" not in i]}
+    for k in ("timeout", "pty"):
+        if k in src:
+            eff[k] = src[k]
+        elif k in b:
+            eff[k] = b[k]
+    return eff
+
+
+def _check_item(label, v, inp):
+    """One typed value (or one item of a list). Returns an error message or None."""
+    mx = inp.get("max_length") or 64
+    if len(v) > mx:
+        return "%s: too long (max %d characters)." % (label, mx)
+    if not SAFE_RE.match(v):
+        return ("%s: only letters, numbers and . _ : @ , + = / - are allowed "
+                "(no spaces, ; | & $ ` quotes or brackets)." % label)
+    if v.startswith("-"):
+        return "%s: can't start with a dash (-)." % label
+    if ".." in v:
+        return '%s: can\'t contain "..".' % label
+    if inp.get("pattern") and not re.fullmatch("(?:%s)" % inp["pattern"], v):
+        return "%s: %s" % (label, inp["hint"]) if inp.get("hint") else "%s: doesn't match the expected format." % label
+    return None
 
 
 def validate_values(btn, raw):
@@ -248,24 +382,35 @@ def validate_values(btn, raw):
             else:
                 out[name] = v          # options are written by the admin in config.json
             continue
+        if inp.get("type") == "list":
+            # Several values (e.g. servers): each one is checked like a text box, then they are
+            # passed as separate, individually quoted words.
+            items = split_list(v)
+            mxi = inp.get("max_items") or 64
+            if not items:
+                if inp.get("required") is False:
+                    out[name] = ""
+                else:
+                    errors.append("%s: enter at least one." % label)
+            elif len(items) > mxi:
+                errors.append("%s: too many (%d entered, max %d)." % (label, len(items), mxi))
+            else:
+                bad = [e for e in (_check_item('%s "%s"' % (label, x[:40]), x, inp) for x in items) if e]
+                if bad:
+                    errors.extend(bad[:5] + (["%s: … and %d more problems." % (label, len(bad) - 5)] if len(bad) > 5 else []))
+                else:
+                    out[name] = " ".join(shlex.quote(x) for x in items)
+            continue
         v = v.strip()
-        mx = inp.get("max_length") or 64
         if not v:
             if inp.get("required") is False:
                 out[name] = ""
             else:
                 errors.append("%s is required." % label)
-        elif len(v) > mx:
-            errors.append("%s: too long (max %d characters)." % (label, mx))
-        elif not SAFE_RE.match(v):
-            errors.append("%s: only letters, numbers and . _ : @ , + = / - are allowed "
-                          "(no spaces, ; | & $ ` quotes or brackets)." % label)
-        elif v.startswith("-"):
-            errors.append("%s: can't start with a dash (-)." % label)
-        elif ".." in v:
-            errors.append('%s: can\'t contain "..".' % label)
-        elif inp.get("pattern") and not re.fullmatch("(?:%s)" % inp["pattern"], v):
-            errors.append("%s: %s" % (label, inp["hint"]) if inp.get("hint") else "%s: doesn't match the expected format." % label)
+            continue
+        e = _check_item(label, v, inp)
+        if e:
+            errors.append(e)
         else:
             out[name] = shlex.quote(v)
     return out, errors
@@ -606,11 +751,9 @@ const HttpBackend = {
   troubleConfig: () => api("/api/trouble/config"),
   troubleCase: (test, target) => api("/api/trouble/case?" + new URLSearchParams({ test, target })),
   troubleCases: () => api("/api/trouble/cases"),
-  troubleStep: (test, target, step, technician) => api("/api/trouble/step", { test, target, step, technician }),
-  troublePart: (test, target, part, technician) => api("/api/trouble/part", { test, target, part, technician }).then(r => r.case),
   troubleClose: (test, target, technician) => api("/api/trouble/close", { test, target, technician }).then(r => r.case),
   troubleCsv() { const a = document.createElement("a"); a.href = "/api/trouble/events.csv?token=" + TOKEN; document.body.appendChild(a); a.click(); a.remove(); },
-  troubleTest(test, target, onData, technician) { return streamPost("/api/trouble/test", { test, target, technician }, onData); },
+  troubleTest(test, target, onData, technician, draft) { draft = draft || {}; return streamPost("/api/trouble/test", { test, target, technician, software: draft.software || [], hardware: draft.hardware || [], feedback: draft.feedback || "" }, onData); },
   run(button, values, onData, technician) { return streamPost("/api/run", { button, values, technician }, onData); }
 };
 async function streamPost(path, payload, onData) {
@@ -743,7 +886,12 @@ def api_run():
     raw_vals = body.get("values") if isinstance(body.get("values"), dict) else {}
     shown_inputs = {}
     for i in btn.get("inputs", []):
-        v = str(raw_vals.get(i["name"], ""))[:200]
+        v = str(raw_vals.get(i["name"], ""))
+        if i.get("type") == "list":
+            items = split_list(v)
+            shown_inputs[i.get("label") or i["name"]] = (", ".join(items))[:1000]
+            continue
+        v = v[:200]
         labels = {o["value"]: o["label"] for o in _norm_options(i.get("options"))}
         shown_inputs[i.get("label") or i["name"]] = labels.get(v, v)
     vals, errs = validate_values(btn, raw_vals)
@@ -912,10 +1060,6 @@ def ts_tests():
     return [x for x in tcfg().get("tests", []) if isinstance(x, dict)]
 
 
-def ts_attempts():
-    return [x for x in tcfg().get("attempts", []) if isinstance(x, dict)]
-
-
 def ts_test(tid):
     for t in ts_tests():
         if t.get("id") == tid:
@@ -930,9 +1074,88 @@ def ts_target(test, value):
     return None
 
 
-def ts_fill(text, test, target, part, for_command):
-    t = text.replace("{target}", target["value"] if for_command else target["label"])
-    return t.replace("{part}", part or tcfg().get("default_part", "server"))
+def ts_fill(text, target, for_command=True):
+    return text.replace("{target}", target["value"] if for_command else target["label"])
+
+
+def _slug(s):
+    return re.sub(r"[^a-z0-9]+", "-", str(s).lower()).strip("-") or "action"
+
+
+def ts_actions(t=None):
+    """{"software": [{"id","label"}], "hardware": [...]}. Items may be plain strings (id = slug of the text).
+    A config from v2.2 (fixed "attempts") is still accepted: each attempt becomes a hardware action."""
+    t = tcfg() if t is None else t
+    a = t.get("actions")
+    if not isinstance(a, dict) and isinstance(t.get("attempts"), list):
+        a = {"software": [], "hardware": [re.sub(r"^Attempt \d+:\s*", "", str(x.get("name", ""))) for x in t["attempts"] if isinstance(x, dict)]}
+    out = {}
+    for kind in ("software", "hardware"):
+        items = []
+        for x in (a or {}).get(kind, []) if isinstance(a, dict) else []:
+            if isinstance(x, str) and x.strip():
+                items.append({"id": _slug(x), "label": x.strip()})
+            elif isinstance(x, dict) and x.get("label"):
+                items.append({"id": str(x.get("id") or _slug(x["label"])), "label": str(x["label"])})
+        out[kind] = items
+    return out
+
+
+TS_FEEDBACK_DEFAULT = {"required": True, "min_length": 10, "max_length": 2000,
+                       "prompt": "What did you do and what did you notice? (e.g. which DIMM you reseated, anything that looked wrong)"}
+TS_SIG_DEFAULT = r"(?i)\b(error|errors|fail|failed|failure|fatal|critical|uncorrectable|timeout|timed out|mismatch|degraded|not found|hang)\b"
+TS_TIME_RE = re.compile(r"\b\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?\b|\b[A-Z][a-z]{2} +\d{1,2} \d\d:\d\d:\d\d\b|\b\d\d:\d\d:\d\d(?:\.\d+)?\b")
+TS_NUM_RE = re.compile(r"(?<![A-Za-z_0-9])\d+(?:\.\d+)?(?![A-Za-z_0-9])")
+TS_OUTCOMES = {"same": "Option 1 - Same fail log, no improvement",
+               "different": "Option 2 - Different log, partial improvement",
+               "resolved": "Option 3 - Failure mode resolved"}
+
+
+def ts_feedback_cfg():
+    f = dict(TS_FEEDBACK_DEFAULT)
+    if isinstance(tcfg().get("feedback"), dict):
+        f.update({k: v for k, v in tcfg()["feedback"].items() if k in f})
+    return f
+
+
+def ts_signature(log):
+    """The failure 'fingerprint' of a log: its error lines, with timestamps and plain numbers (counts,
+    PIDs, durations) blanked so the same fault gives the same fingerprint. Names like DIMM_A2, rack03
+    and hex codes are kept, so a different part or code counts as a different failure."""
+    sig = tcfg().get("signature") if isinstance(tcfg().get("signature"), dict) else {}
+    try:
+        keep = re.compile(sig.get("pattern") or TS_SIG_DEFAULT)
+    except re.error:
+        keep = re.compile(TS_SIG_DEFAULT)
+    ignore = None
+    if sig.get("ignore"):
+        try:
+            ignore = re.compile(sig["ignore"])
+        except re.error:
+            ignore = None
+    out = set()
+    for line in clean(log or "").splitlines():
+        if not keep.search(line):
+            continue
+        s = TS_TIME_RE.sub(" ", line)
+        if ignore:
+            s = ignore.sub(" ", s)
+        s = re.sub(r"\s+", " ", TS_NUM_RE.sub("#", s)).strip().lower()
+        if s:
+            out.add(s)
+    return sorted(out)
+
+
+def ts_classify(passed, before_log, after_log):
+    """Option 3 if the test passed; else Option 1 if the new log has the same failure fingerprint
+    as the one the technician worked on, Option 2 if it changed. Returns (outcome, changes)."""
+    if passed:
+        return "resolved", {"gone": ts_signature(before_log), "new": []}
+    a, b = ts_signature(before_log), ts_signature(after_log)
+    if not a and not b:   # no recognisable error lines: compare the (normalised) logs themselves
+        norm = lambda x: re.sub(r"\s+", " ", TS_NUM_RE.sub("#", TS_TIME_RE.sub(" ", clean(x or "")))).strip()
+        return ("same" if norm(before_log) == norm(after_log) else "different"), {"gone": [], "new": []}
+    return ("same" if a == b else "different"), {"gone": [x for x in a if x not in b], "new": [x for x in b if x not in a]}
 
 
 def validate_troubleshooting(cfg):
@@ -942,7 +1165,7 @@ def validate_troubleshooting(cfg):
         return errs
     if not isinstance(t, dict):
         return ['"troubleshooting" must be an object.']
-    tests, atts = t.get("tests", []), t.get("attempts", [])
+    tests = t.get("tests", [])
     if not isinstance(tests, list):
         errs.append('troubleshooting.tests must be a list.')
         tests = []
@@ -963,35 +1186,51 @@ def validate_troubleshooting(cfg):
         tg = x.get("target")
         if not isinstance(tg, dict) or not isinstance(tg.get("options"), list) or not tg.get("options"):
             errs.append(tl + ': "target" needs an "options" list (the units a technician can pick, e.g. racks).')
-    if tests and (not isinstance(atts, list) or not atts):
-        errs.append("troubleshooting.attempts must be a list with at least one attempt.")
-        atts = []
-    for i, a in enumerate(atts if isinstance(atts, list) else []):
-        al = "Troubleshooting attempt %d" % (i + 1)
-        if not isinstance(a, dict) or not a.get("name"):
-            errs.append(al + ': needs a "name".')
-            continue
-        if not isinstance(a.get("steps"), list) or not a["steps"]:
-            errs.append(al + ': needs a non-empty "steps" list.')
-            continue
-        for j, st in enumerate(a["steps"]):
-            if not isinstance(st, dict) or not isinstance(st.get("text"), str) or not st.get("text"):
-                errs.append(al + ', step %d: needs "text".' % (j + 1))
-    fm = t.get("failure_map", [])
-    if not isinstance(fm, list):
-        errs.append("troubleshooting.failure_map must be a list (it can be empty: []).")
+    a = t.get("actions")
+    if a is not None:
+        if not isinstance(a, dict):
+            errs.append('troubleshooting.actions must be {"software": [...], "hardware": [...]}.')
+        else:
+            for kind in ("software", "hardware"):
+                if kind in a and not isinstance(a[kind], list):
+                    errs.append("troubleshooting.actions.%s must be a list." % kind)
+            for k in a:
+                if k not in ("software", "hardware") and not str(k).startswith("_"):
+                    errs.append('troubleshooting.actions: unknown list "%s" (use "software" and "hardware").' % k)
+    elif tests and not isinstance(t.get("attempts"), list):
+        errs.append('troubleshooting.actions is missing: add {"software": [...], "hardware": [...]} (the actions technicians can tick).')
+    acts = ts_actions(t)
+    seen = set()
+    for kind in ("software", "hardware"):
+        for x in acts[kind]:
+            if x["id"] in seen:
+                errs.append('troubleshooting.actions: duplicate action "%s".' % x["label"])
+            seen.add(x["id"])
+    if tests and not seen:
+        errs.append("troubleshooting.actions needs at least one software or hardware action.")
+    if "max_rounds" in t and not (isinstance(t["max_rounds"], int) and not isinstance(t["max_rounds"], bool) and t["max_rounds"] >= 0):
+        errs.append("troubleshooting.max_rounds must be a whole number (0 = never escalate).")
+    fb = t.get("feedback", {})
+    if not isinstance(fb, dict):
+        errs.append("troubleshooting.feedback must be an object.")
     else:
-        for i, m in enumerate(fm):
-            if not isinstance(m, dict) or not m.get("pattern") or not m.get("part"):
-                errs.append('troubleshooting.failure_map entry %d needs "pattern" and "part".' % (i + 1))
-                continue
-            try:
-                re.compile(m["pattern"], re.I)
-            except re.error:
-                errs.append("troubleshooting.failure_map entry %d: pattern is not a valid regular expression." % (i + 1))
-    if not isinstance(t.get("parts", []), list):
-        errs.append("troubleshooting.parts must be a list (it can be empty: []).")
+        for k in ("min_length", "max_length"):
+            if k in fb and not (isinstance(fb[k], int) and not isinstance(fb[k], bool) and fb[k] >= 0):
+                errs.append("troubleshooting.feedback.%s must be a whole number." % k)
+    sg = t.get("signature", {})
+    if isinstance(sg, dict):
+        for k in ("pattern", "ignore"):
+            if sg.get(k):
+                try:
+                    re.compile(sg[k])
+                except (re.error, TypeError):
+                    errs.append("troubleshooting.signature.%s is not a valid regular expression." % k)
     return errs
+
+
+def ts_max_rounds():
+    m = tcfg().get("max_rounds", 3)
+    return m if isinstance(m, int) and not isinstance(m, bool) and m >= 0 else 3
 
 
 def ts_public():
@@ -1000,70 +1239,53 @@ def ts_public():
         "tests": [{"id": x.get("id"), "label": x.get("label"), "description": x.get("description", ""),
                    "target_label": (x.get("target") or {}).get("label", "Unit"),
                    "targets": _norm_options((x.get("target") or {}).get("options"))} for x in ts_tests()],
-        "attempts": [{"name": a.get("name"), "steps": len(a.get("steps", []))} for a in ts_attempts()],
-        "parts": [str(p) for p in t.get("parts", []) if str(p).strip()],
-        "default_part": t.get("default_part", "server"),
-        "has_map": bool(t.get("failure_map")),
-        "engineers": [str(e) for e in t.get("engineers", []) or []],
+        "actions": ts_actions(), "feedback": ts_feedback_cfg(), "max_rounds": ts_max_rounds(),
+        "outcomes": TS_OUTCOMES, "engineers": [str(e) for e in t.get("engineers", []) or []],
     }
 
 
 def ts_init():
+    # New tables (v2.3). The v2.2 "cases"/"case_events" tables are left untouched in history.db.
     with _db_lock, _db() as con:
-        con.execute("""CREATE TABLE IF NOT EXISTS cases (
+        con.execute("""CREATE TABLE IF NOT EXISTS ts_cases (
             id INTEGER PRIMARY KEY AUTOINCREMENT, test_id TEXT, test_label TEXT, target TEXT, target_label TEXT,
-            status TEXT, attempt INTEGER, part TEXT, part_source TEXT, opened TEXT, opened_by TEXT,
-            closed TEXT, closed_by TEXT, failure_log TEXT)""")
-        con.execute("""CREATE TABLE IF NOT EXISTS case_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, case_id INTEGER, time TEXT, technician TEXT, attempt INTEGER,
-            kind TEXT, step INTEGER, detail TEXT, output TEXT)""")
-
-
-def ts_event(con, case_id, tech, attempt, kind, detail="", step=None, output=""):
-    con.execute("INSERT INTO case_events (case_id, time, technician, attempt, kind, step, detail, output) VALUES (?,?,?,?,?,?,?,?)",
-                (case_id, _now(), tech, attempt, kind, step, detail, (output or "")[:200000]))
-    audit("CASE_" + kind.upper(), SSH.target if SSH else "?", note="case #%s attempt %s %s" % (case_id, attempt, detail), tech=tech)
+            status TEXT, round INTEGER, opened TEXT, opened_by TEXT, closed TEXT, closed_by TEXT,
+            first_log TEXT, current_log TEXT)""")
+        con.execute("""CREATE TABLE IF NOT EXISTS ts_rounds (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, case_id INTEGER, round INTEGER, technician TEXT, started TEXT, finished TEXT,
+            software TEXT, hardware TEXT, feedback TEXT, outcome TEXT, gone TEXT, new TEXT, before_log TEXT, after_log TEXT)""")
 
 
 def ts_active_case(con, test_id, target):
-    return con.execute("SELECT * FROM cases WHERE test_id=? AND target=? AND status IN ('open','escalated') ORDER BY id DESC LIMIT 1",
+    return con.execute("SELECT * FROM ts_cases WHERE test_id=? AND target=? AND status IN ('open','escalated') ORDER BY id DESC LIMIT 1",
                        (test_id, target)).fetchone()
 
 
+def _labels(ids, kind):
+    m = {a["id"]: a["label"] for a in ts_actions()[kind]}
+    return [m.get(i, i) for i in ids]
+
+
 def ts_view(con, test, target, case):
-    atts = ts_attempts()
-    v = {"test": test.get("id"), "target": target["value"], "target_label": target["label"], "max_attempts": len(atts)}
+    v = {"test": test.get("id"), "target": target["value"], "target_label": target["label"], "max_rounds": ts_max_rounds()}
     if case is None:
-        last = con.execute("SELECT * FROM cases WHERE test_id=? AND target=? ORDER BY id DESC LIMIT 1", (test["id"], target["value"])).fetchone()
-        v.update(status="none", can_test=True, lock_reason="", last=dict(last) if last else None, steps=[], events=[])
+        last = con.execute("SELECT id, status, round, opened, closed, closed_by FROM ts_cases WHERE test_id=? AND target=? ORDER BY id DESC LIMIT 1",
+                           (test["id"], target["value"])).fetchone()
+        v.update(status="none", can_test=True, lock_reason="", last=dict(last) if last else None, rounds=[], fail_log="")
         return v
     case = dict(case)
-    a = case["attempt"]
-    att = atts[a - 1] if 0 < a <= len(atts) else {"name": "", "steps": []}
-    done = {}
-    for e in con.execute("SELECT * FROM case_events WHERE case_id=? AND attempt=? ORDER BY id", (case["id"], a)):
-        if e["kind"] in ("step_done", "verify_pass"):
-            done[e["step"]] = {"by": e["technician"], "at": e["time"], "output": e["output"]}
-        elif e["kind"] == "verify_fail" and e["step"] not in done:
-            done.setdefault("fail_%s" % e["step"], {"output": e["output"], "at": e["time"]})
-    need_part = a == len(atts) and not case["part"] and bool(ts_public()["parts"])
-    steps = []
-    for i, st in enumerate(att.get("steps", [])):
-        d = done.get(i)
-        f = done.get("fail_%s" % i)
-        steps.append({"text": ts_fill(st["text"], test, target, case["part"], False), "verify": bool(st.get("verify")),
-                      "verify_label": st.get("verify_label", "Check"), "done": bool(d), "by": d and d["by"], "at": d and d["at"],
-                      "output": (d or f or {}).get("output", ""), "failed": bool(f and not d)})
-    all_done = all(s["done"] for s in steps) and not need_part
-    events = [dict(e) for e in con.execute("SELECT id, time, technician, attempt, kind, step, detail FROM case_events WHERE case_id=? ORDER BY id", (case["id"],))]
+    rounds = []
+    for r in con.execute("SELECT * FROM ts_rounds WHERE case_id=? ORDER BY round", (case["id"],)):
+        sw, hw = json.loads(r["software"] or "[]"), json.loads(r["hardware"] or "[]")
+        rounds.append({"round": r["round"], "technician": r["technician"], "time": r["finished"], "software": _labels(sw, "software"),
+                       "hardware": _labels(hw, "hardware"), "feedback": r["feedback"], "outcome": r["outcome"],
+                       "gone": json.loads(r["gone"] or "[]"), "new": json.loads(r["new"] or "[]")})
     lock = ""
     if case["status"] == "escalated":
-        lock = "Escalated to an engineer after %d attempts. Only an engineer can close this case." % len(atts)
-    elif not all_done:
-        lock = "Finish every step of %s first." % att.get("name", "this attempt")
-    v.update(case_id=case["id"], status=case["status"], attempt=a, attempt_name=att.get("name", ""), part=case["part"],
-             part_source=case["part_source"], need_part=need_part, steps=steps, can_test=case["status"] == "open" and all_done,
-             lock_reason=lock, failure_log=case["failure_log"] or "", opened=case["opened"], opened_by=case["opened_by"], events=events)
+        lock = "Escalated to an engineer after %d rounds without a fix. Only an engineer can close this case." % len(rounds)
+    v.update(case_id=case["id"], status=case["status"], round=case["round"], opened=case["opened"], opened_by=case["opened_by"],
+             fail_log=case["current_log"] or "", first_log=case["first_log"] or "", rounds=rounds,
+             can_test=case["status"] == "open", lock_reason=lock)
     return v
 
 
@@ -1085,6 +1307,27 @@ def _tech(body):
     return tech if techs else PC_USER
 
 
+def ts_check_round(body):
+    """Validate the technician's ticked actions + feedback. Returns (software_ids, hardware_ids, feedback, errors)."""
+    acts, fb, errs = ts_actions(), ts_feedback_cfg(), []
+    picked = {}
+    for kind in ("software", "hardware"):
+        raw = body.get(kind) if isinstance(body.get(kind), list) else []
+        valid = {a["id"] for a in acts[kind]}
+        bad = [str(x)[:40] for x in raw if str(x) not in valid]
+        if bad:
+            errs.append("Unknown %s action: %s." % (kind, ", ".join(bad)))
+        picked[kind] = [a["id"] for a in acts[kind] if a["id"] in {str(x) for x in raw}]
+    if not picked["software"] and not picked["hardware"]:
+        errs.append("Tick at least one action you did (software or hardware).")
+    text = CTRL_RE.sub("", str(body.get("feedback") or "")).strip()
+    if fb["required"] and len(text) < max(1, fb["min_length"]):
+        errs.append("Write your feedback first (at least %d characters)." % max(1, fb["min_length"]))
+    if len(text) > fb["max_length"]:
+        errs.append("Feedback is too long (max %d characters)." % fb["max_length"])
+    return picked["software"], picked["hardware"], text, errs
+
+
 @app.get("/api/trouble/config")
 def api_ts_config():
     return jsonify(ts_public())
@@ -1102,145 +1345,90 @@ def api_ts_case():
 @app.get("/api/trouble/cases")
 def api_ts_cases():
     with _db_lock, _db() as con:
-        rows = con.execute("SELECT * FROM cases ORDER BY CASE WHEN status IN ('open','escalated') THEN 0 ELSE 1 END, id DESC LIMIT 200").fetchall()
-    return jsonify(cases=[{k: r[k] for k in r.keys() if k != "failure_log"} for r in rows], max_attempts=len(ts_attempts()))
+        rows = con.execute("SELECT id, test_id, test_label, target, target_label, status, round, opened, opened_by, closed, closed_by "
+                           "FROM ts_cases ORDER BY CASE WHEN status IN ('open','escalated') THEN 0 ELSE 1 END, id DESC LIMIT 200").fetchall()
+    return jsonify(cases=[dict(r) for r in rows], max_rounds=ts_max_rounds())
 
 
 @app.post("/api/trouble/test")
 def api_ts_test():
+    """Run the test. With no open case: a fail opens one (the fail log). With an open case: the technician's
+    ticked actions + feedback are required, the test gives the new log, and the round is classified
+    as Option 1 (same log), 2 (different log) or 3 (resolved)."""
     body = request.get_json(silent=True) or {}
     test, target, err = _ts_args(body)
     tech = _tech(body)
     if err or tech is None:
         return jsonify(error=err or "Please pick your name first (top right: Technician)."), 400
     with _db_lock, _db() as con:
-        view = ts_view(con, test, target, ts_active_case(con, test["id"], target["value"]))
+        case = ts_active_case(con, test["id"], target["value"])
+        view = ts_view(con, test, target, case)
     if not view["can_test"]:
         audit("CASE_LOCKED", SSH.target, test["label"], note=target["value"] + ": " + view["lock_reason"], tech=tech)
         return jsonify(error="Test is locked. " + view["lock_reason"]), 409
-    cmd = ts_fill(test["test_command"], test, target, view.get("part"), True)
+    sw, hw, feedback, shown = [], [], "", {test.get("target", {}).get("label", "Unit"): target["label"]}
+    if case:
+        sw, hw, feedback, errs = ts_check_round(body)
+        if errs:
+            return jsonify(error=" ".join(errs), errors=errs), 400
+        shown.update({"Round": str(case["round"]), "Software actions": "; ".join(_labels(sw, "software")) or "-",
+                      "Hardware actions": "; ".join(_labels(hw, "hardware")) or "-", "Feedback": feedback})
+    started = _now()
+    cmd = ts_fill(test["test_command"], target)
     label = "Troubleshoot: " + test["label"]
 
     def after(result, output):
-        stopped = result.get("stopped") or result.get("error") or result.get("exit") is None
-        if stopped:
-            yield "\n[Test did not finish, so it doesn't count as an attempt.]\n"
+        if result.get("stopped") or result.get("error") or result.get("exit") is None:
+            yield "\n[Test did not finish, so nothing was recorded. Your ticks and feedback are kept - run it again.]\n"
             return {}
         passed = result.get("exit") == 0
-        log, part, source = "", None, ""
+        log = ""
         if not passed and test.get("log_command"):
-            yield "\n----- failure log -----\n"
+            yield "\n----- new log -----\n" if case else "\n----- fail log -----\n"
             try:
-                _, log = run_sync(ts_fill(test["log_command"], test, target, None, True), 60)
+                _, log = run_sync(ts_fill(test["log_command"], target), 60)
             except ConnectionError as e:
-                log = "(could not read the failure log: %s)" % e
+                log = "(could not read the log: %s)" % e
             yield log + ("" if log.endswith("\n") else "\n")
-        if not passed:
-            for m in tcfg().get("failure_map", []) or []:
-                try:
-                    if re.search(m["pattern"], log + "\n" + output, re.I):
-                        part, source = m["part"], "failure log matched: " + m["pattern"]
-                        break
-                except (re.error, KeyError, TypeError):
-                    continue
+        log = log or output
         with _db_lock, _db() as con:
-            case = ts_active_case(con, test["id"], target["value"])
-            n = len(ts_attempts())
-            if passed:
-                if case:
-                    con.execute("UPDATE cases SET status='fixed', closed=?, closed_by=? WHERE id=?", (_now(), tech, case["id"]))
-                    ts_event(con, case["id"], tech, case["attempt"], "test_pass", "Test passed: fixed on attempt %d" % case["attempt"], output=output)
-                    yield "\n[PASSED - case #%d fixed on attempt %d of %d]\n" % (case["id"], case["attempt"], n)
-                else:
+            c = ts_active_case(con, test["id"], target["value"])
+            if not c:
+                if passed:
                     yield "\n[PASSED]\n"
+                    return {"passed": True, "case": ts_view(con, test, target, None)}
+                cur = con.execute("INSERT INTO ts_cases (test_id, test_label, target, target_label, status, round, opened, opened_by, first_log, current_log) "
+                                  "VALUES (?,?,?,?,?,?,?,?,?,?)", (test["id"], test["label"], target["value"], target["label"], "open", 1,
+                                                                   _now(), tech, log[-20000:], log[-20000:]))
+                audit("CASE_OPENED", SSH.target, test["label"], note="case #%d %s" % (cur.lastrowid, target["value"]), tech=tech)
+                yield "\n[FAILED - case #%d opened. Tick the actions you take, write your feedback, then run the test again.]\n" % cur.lastrowid
+                return {"passed": False, "case": ts_view(con, test, target, ts_active_case(con, test["id"], target["value"]))}
+            outcome, ch = ts_classify(passed, c["current_log"], log)
+            con.execute("INSERT INTO ts_rounds (case_id, round, technician, started, finished, software, hardware, feedback, outcome, gone, new, before_log, after_log) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", (c["id"], c["round"], tech, started, _now(), json.dumps(sw), json.dumps(hw), feedback,
+                                                               outcome, json.dumps(ch["gone"]), json.dumps(ch["new"]), (c["current_log"] or "")[-20000:], log[-20000:]))
+            audit("CASE_ROUND", SSH.target, test["label"], note="case #%d round %d: %s" % (c["id"], c["round"], outcome), tech=tech)
+            yield "\n[Round %d: %s]\n" % (c["round"], TS_OUTCOMES[outcome])
+            if outcome == "different":
+                for x in ch["gone"][:8]:
+                    yield "  gone: %s\n" % x
+                for x in ch["new"][:8]:
+                    yield "  new:  %s\n" % x
+            if outcome == "resolved":
+                con.execute("UPDATE ts_cases SET status='resolved', closed=?, closed_by=? WHERE id=?", (_now(), tech, c["id"]))
+                yield "[Case #%d resolved in round %d.]\n" % (c["id"], c["round"])
+            elif ts_max_rounds() and c["round"] >= ts_max_rounds():
+                con.execute("UPDATE ts_cases SET status='escalated', current_log=? WHERE id=?", (log[-20000:], c["id"]))
+                audit("CASE_ESCALATED", SSH.target, test["label"], note="case #%d after %d rounds" % (c["id"], c["round"]), tech=tech)
+                yield "[Not fixed after %d rounds. Case #%d is escalated: STOP and call an engineer.]\n" % (c["round"], c["id"])
             else:
-                if not case:
-                    cur = con.execute("INSERT INTO cases (test_id, test_label, target, target_label, status, attempt, part, part_source, opened, opened_by, failure_log) "
-                                      "VALUES (?,?,?,?,?,?,?,?,?,?,?)", (test["id"], test["label"], target["value"], target["label"], "open", 1, part,
-                                                                         source, _now(), tech, log[-20000:]))
-                    cid = cur.lastrowid
-                    ts_event(con, cid, tech, 0, "test_fail", "Test failed - case opened", output=output + log)
-                    ts_event(con, cid, tech, 1, "attempt_start", ts_attempts()[0].get("name", "Attempt 1"))
-                    yield "\n[FAILED - case #%d opened. Follow the steps for attempt 1 of %d.]\n" % (cid, n)
-                else:
-                    cid, a = case["id"], case["attempt"]
-                    if part and not case["part"]:
-                        con.execute("UPDATE cases SET part=?, part_source=? WHERE id=?", (part, source, cid))
-                    con.execute("UPDATE cases SET failure_log=? WHERE id=?", (log[-20000:], cid))
-                    ts_event(con, cid, tech, a, "test_fail", "Test failed after attempt %d" % a, output=output + log)
-                    if a >= n:
-                        con.execute("UPDATE cases SET status='escalated' WHERE id=?", (cid,))
-                        ts_event(con, cid, tech, a, "escalated", "Still failing after %d attempts - call an engineer" % n)
-                        yield "\n[FAILED - all %d attempts used. Case #%d is escalated: STOP and call an engineer.]\n" % (n, cid)
-                    else:
-                        con.execute("UPDATE cases SET attempt=? WHERE id=?", (a + 1, cid))
-                        ts_event(con, cid, tech, a + 1, "attempt_start", ts_attempts()[a].get("name", "Attempt %d" % (a + 1)))
-                        yield "\n[FAILED - go to attempt %d of %d.]\n" % (a + 1, n)
-            view = ts_view(con, test, target, ts_active_case(con, test["id"], target["value"]))
-        return {"case": view, "passed": passed}
+                con.execute("UPDATE ts_cases SET round=?, current_log=? WHERE id=?", (c["round"] + 1, log[-20000:], c["id"]))
+                yield "[Round %d: this new log is now the fail log. Tick what you do next and add feedback.]\n" % (c["round"] + 1)
+            view = ts_view(con, test, target, ts_active_case(con, test["id"], target["value"]))   # resolved -> "none" + last case
+        return {"passed": passed, "outcome": outcome, "case": view}
 
-    return stream_response(label, cmd, tech, {test.get("target", {}).get("label", "Unit"): target["label"]},
-                           pty=True, timeout=test.get("timeout", CFG.get("app", {}).get("default_timeout", 300)), after=after)
-
-
-@app.post("/api/trouble/step")
-def api_ts_step():
-    body = request.get_json(silent=True) or {}
-    test, target, err = _ts_args(body)
-    tech = _tech(body)
-    if err or tech is None:
-        return jsonify(error=err or "Please pick your name first."), 400
-    with _db_lock, _db() as con:
-        case = ts_active_case(con, test["id"], target["value"])
-        if not case or case["status"] != "open":
-            return jsonify(error="There is no open case for this unit."), 409
-        view = ts_view(con, test, target, case)
-    try:
-        idx = int(body.get("step"))
-    except (TypeError, ValueError):
-        return jsonify(error="Bad step."), 400
-    nxt = next((i for i, s in enumerate(view["steps"]) if not s["done"]), None)
-    if view["need_part"]:
-        return jsonify(error="Pick the part to replace first."), 409
-    if idx != nxt:
-        return jsonify(error="Do the steps in order: step %d is next." % ((nxt or 0) + 1)), 409
-    st = ts_attempts()[case["attempt"] - 1]["steps"][idx]
-    if st.get("verify"):
-        cmd = ts_fill(st["verify"], test, target, case["part"], True)
-        try:
-            code, out = run_sync(cmd, int(st.get("verify_timeout", 60)))
-        except ConnectionError as e:
-            code, out = None, str(e)
-        ok = code == 0
-        history_add(started=_now(), finished=_now(), technician=tech, server=SSH.target, button="Verify: " + view["steps"][idx]["text"][:60],
-                    inputs={"Case": "#%d" % case["id"], "Attempt": str(case["attempt"])}, command=cmd, exit_code=code,
-                    status="ok" if ok else "failed", output=out)
-        with _db_lock, _db() as con:
-            ts_event(con, case["id"], tech, case["attempt"], "verify_pass" if ok else "verify_fail",
-                     view["steps"][idx]["text"][:200], step=idx, output="$ " + cmd + "\n" + out)
-            v = ts_view(con, test, target, ts_active_case(con, test["id"], target["value"]))
-        return jsonify(ok=ok, output=out, case=v)
-    with _db_lock, _db() as con:
-        ts_event(con, case["id"], tech, case["attempt"], "step_done", view["steps"][idx]["text"][:200], step=idx)
-        v = ts_view(con, test, target, ts_active_case(con, test["id"], target["value"]))
-    return jsonify(ok=True, case=v)
-
-
-@app.post("/api/trouble/part")
-def api_ts_part():
-    body = request.get_json(silent=True) or {}
-    test, target, err = _ts_args(body)
-    tech = _tech(body)
-    part = str(body.get("part", ""))
-    if err or tech is None or part not in ts_public()["parts"]:
-        return jsonify(error=err or "Pick a part from the list."), 400
-    with _db_lock, _db() as con:
-        case = ts_active_case(con, test["id"], target["value"])
-        if not case or case["status"] != "open":
-            return jsonify(error="There is no open case for this unit."), 409
-        con.execute("UPDATE cases SET part=?, part_source=? WHERE id=?", (part, "picked by " + tech, case["id"]))
-        ts_event(con, case["id"], tech, case["attempt"], "part_chosen", part)
-        return jsonify(ok=True, case=ts_view(con, test, target, ts_active_case(con, test["id"], target["value"])))
+    return stream_response(label, cmd, tech, shown, pty=True,
+                           timeout=test.get("timeout", CFG.get("app", {}).get("default_timeout", 300)), after=after)
 
 
 @app.post("/api/trouble/close")
@@ -1253,27 +1441,32 @@ def api_ts_close():
     with _db_lock, _db() as con:
         case = ts_active_case(con, test["id"], target["value"])
         if not case or case["status"] != "escalated":
-            return jsonify(error="Only an escalated case can be closed. Finish the attempts first."), 409
+            return jsonify(error="Only an escalated case can be closed."), 409
         engs = [str(e) for e in tcfg().get("engineers", []) or []]
         if engs and tech not in engs:
             return jsonify(error="Only an engineer can close this case (%s)." % ", ".join(engs)), 403
-        con.execute("UPDATE cases SET status='closed', closed=?, closed_by=? WHERE id=?", (_now(), tech, case["id"]))
-        ts_event(con, case["id"], tech, case["attempt"], "closed", "Closed by engineer " + tech)
+        con.execute("UPDATE ts_cases SET status='closed', closed=?, closed_by=? WHERE id=?", (_now(), tech, case["id"]))
+        audit("CASE_CLOSED", SSH.target, test["label"], note="case #%d by engineer" % case["id"], tech=tech)
         return jsonify(ok=True, case=ts_view(con, test, target, None))
 
 
 @app.get("/api/trouble/events.csv")
 def api_ts_csv():
+    """One row per round: what was tried, the technician's feedback and the outcome. For Excel."""
     buf = io.StringIO()
     wr = csv.writer(buf)
-    wr.writerow(["Case", "Test", "Unit", "Case status", "Part", "Time", "Technician", "Attempt", "Event", "Step", "Detail", "Output"])
+    wr.writerow(["Case", "Test", "Unit", "Case status", "Case opened", "Opened by", "Round", "Technician", "Finished",
+                 "Software actions", "Hardware actions", "Feedback", "Outcome", "Failure lines gone", "Failure lines new", "Fail log before", "New log"])
     with _db_lock, _db() as con:
-        for r in con.execute("SELECT e.*, c.test_label, c.target_label, c.status AS cstatus, c.part FROM case_events e "
-                             "JOIN cases c ON c.id = e.case_id ORDER BY e.case_id DESC, e.id"):
-            wr.writerow([r["case_id"], r["test_label"], r["target_label"], r["cstatus"], r["part"] or "", r["time"], r["technician"],
-                         r["attempt"], r["kind"], "" if r["step"] is None else r["step"] + 1, r["detail"], (r["output"] or "")[:32000]])
-    name = "troubleshooting_cases_%s.csv" % datetime.datetime.now().strftime("%Y%m%d_%H%M")
-    return Response("﻿" + buf.getvalue(), mimetype="text/csv; charset=utf-8",
+        for r in con.execute("SELECT r.*, c.test_label, c.target_label, c.status AS cstatus, c.opened, c.opened_by FROM ts_rounds r "
+                             "JOIN ts_cases c ON c.id = r.case_id ORDER BY r.case_id DESC, r.round"):
+            wr.writerow([r["case_id"], r["test_label"], r["target_label"], r["cstatus"], r["opened"], r["opened_by"], r["round"], r["technician"],
+                         r["finished"], "; ".join(_labels(json.loads(r["software"] or "[]"), "software")),
+                         "; ".join(_labels(json.loads(r["hardware"] or "[]"), "hardware")), r["feedback"], TS_OUTCOMES.get(r["outcome"], r["outcome"]),
+                         " | ".join(json.loads(r["gone"] or "[]")), " | ".join(json.loads(r["new"] or "[]")),
+                         (r["before_log"] or "")[-16000:], (r["after_log"] or "")[-16000:]])
+    name = "troubleshooting_rounds_%s.csv" % datetime.datetime.now().strftime("%Y%m%d_%H%M")
+    return Response("\ufeff" + buf.getvalue(), mimetype="text/csv; charset=utf-8",
                     headers={"Content-Disposition": "attachment; filename=" + name})
 
 

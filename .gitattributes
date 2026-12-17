@@ -1,0 +1,7 @@
+# Line endings: keep the repo LF; Windows scripts CRLF; Linux scripts always LF
+* text=auto
+*.sh text eol=lf
+src/jumphost/sctl text eol=lf
+src/jumphost/*.example text eol=lf
+*.bat text eol=crlf
+*.png binary

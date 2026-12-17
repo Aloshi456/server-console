@@ -93,7 +93,17 @@
 .sc-form{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px 16px;margin:12px 0}
 .sc-field label{display:block;font-size:12px;color:var(--muted);margin-bottom:4px;font-weight:500}
 .sc-field input,.sc-field select{width:100%}
-.sc-field.bad input,.sc-field.bad select{border-color:var(--err);box-shadow:0 0 0 3px var(--err-soft)}
+.sc-wide{grid-column:1/-1}
+.sc-field textarea{display:block;width:100%;box-sizing:border-box;font:13px/1.5 var(--mono);color:var(--text);background:var(--out);border:1px solid var(--line2);border-radius:6px;padding:6px 10px;resize:vertical;min-height:72px;
+  transition:border-color .15s ease-out,box-shadow .15s ease-out}
+.sc-field textarea:hover{border-color:#45454d}
+.sc-field textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.sc-field textarea::placeholder{color:var(--faint)}
+.sc-field select[data-r2="action"]{font-weight:500}
+.sc-listcount{font-variant-numeric:tabular-nums}
+.sc-count{float:right;font-size:11px;line-height:18px;min-width:18px;padding:0 6px;border-radius:999px;background:var(--panel2);color:var(--faint);text-align:center;font-weight:500}
+.sc-btn.active .sc-count{background:rgba(59,130,246,.25);color:#dbeafe}
+.sc-field.bad textarea,.sc-field.bad input,.sc-field.bad select{border-color:var(--err);box-shadow:0 0 0 3px var(--err-soft)}
 .sc-hint{font-size:12px;color:var(--faint);margin-top:4px}
 .sc-cmd{font-family:var(--mono);font-size:12.5px;background:var(--out);border:1px solid var(--line);border-radius:6px;padding:8px 12px;color:var(--accent-text);overflow-x:auto;white-space:pre}
 .sc-cmd b{color:var(--warn-text);font-weight:normal}
@@ -150,40 +160,54 @@
 /* Troubleshoot view */
 .sc-ts{flex:1;display:flex;flex-direction:column;min-height:0;padding:16px 20px;gap:12px}
 .sc-ts[hidden]{display:none}
-.sc-tsgrid{flex:1;display:flex;gap:16px;min-height:0}
-.sc-tsleft{flex:1.1;overflow:auto;min-width:0}
-.sc-tsright{flex:1;display:flex;flex-direction:column;gap:8px;min-width:0}
+.sc-tsgrid{flex:1;display:flex;gap:12px;min-height:0}
+.sc-tscol{display:flex;flex-direction:column;gap:8px;min-width:0;overflow:auto}
+.sc-tscol h3{margin:0;font-size:13px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+.sc-tsfail{flex:.9}.sc-tsmid{flex:1.15}.sc-tsright{flex:1}
+.sc-tslog{flex:1;min-height:120px;font-size:12px}
+.sc-tsright .sc-out{min-height:120px}
+.sc-flow{display:flex;align-items:stretch;gap:8px;flex-wrap:wrap}
+.sc-flowbox{display:flex;flex-direction:column;padding:6px 14px;border:1px solid var(--line2);border-radius:8px;background:var(--panel);min-width:120px;color:var(--faint)}
+.sc-flowbox b{font-size:13px;font-weight:600;color:var(--muted)}.sc-flowbox span{font-size:12px}
+.sc-flowbox.past{background:var(--panel2)}
+.sc-flowbox.now{border-color:var(--accent);background:var(--accent-soft);box-shadow:0 0 0 3px var(--accent-soft)}.sc-flowbox.now b{color:#dbeafe}
+.sc-flowbox.esc{border-color:var(--err);background:var(--err-soft)}.sc-flowbox.esc b{color:var(--err-text)}
+.sc-flowarrow{align-self:center;color:var(--faint);font-size:18px}
+.sc-acts{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px;align-items:start}
+.sc-acts[hidden]{display:none}
+.sc-actset{border:1px solid var(--line2);border-radius:8px;padding:8px 12px 10px;margin:0;display:flex;flex-direction:column;gap:2px}
+.sc-actset legend{font-size:12px;font-weight:600;color:var(--muted);padding:0 6px;text-transform:uppercase;letter-spacing:.06em}
+.sc-actitem{display:flex;gap:10px;align-items:center;padding:3px 6px;border-radius:6px;cursor:pointer;font-size:13px;line-height:1.35}
+.sc-actitem:hover{background:var(--panel2)}
+.sc-actitem input{width:16px;height:16px;margin:0;accent-color:var(--accent);flex:none;cursor:pointer}
+.sc-actitem:has(input:checked){background:var(--accent-soft);color:#dbeafe}
+.sc-fb[hidden]{display:none}
+.sc-outcome{display:flex;flex-direction:column;gap:6px}
+.sc-opt{display:flex;gap:10px;align-items:center;padding:8px 12px;border:1px solid var(--line);border-radius:8px;color:var(--faint);font-size:13px}
+.sc-optn{flex:none;width:22px;height:22px;border-radius:50%;border:1.5px solid var(--line2);display:flex;align-items:center;justify-content:center;font-weight:600;font-size:12px}
+.sc-opt.on{color:var(--text);font-weight:600}
+.sc-opt.o-same.on{border-color:rgba(239,68,68,.5);background:var(--err-soft)}.sc-opt.o-same.on .sc-optn{background:var(--err);border-color:var(--err);color:#fff}
+.sc-opt.o-different.on{border-color:rgba(245,158,11,.5);background:var(--warn-soft)}.sc-opt.o-different.on .sc-optn{background:var(--warn);border-color:var(--warn);color:#1c1300}
+.sc-opt.o-resolved.on{border-color:rgba(34,197,94,.5);background:var(--ok-soft)}.sc-opt.o-resolved.on .sc-optn{background:var(--ok);border-color:var(--ok);color:#052e16}
+.sc-round{border-left:3px solid var(--line2);padding:4px 0 6px 10px;margin-bottom:8px;font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;font-size:12.5px;line-height:1.5;color:var(--muted)}
+.sc-round.o-same{border-left-color:var(--err)}.sc-round.o-different{border-left-color:var(--warn)}.sc-round.o-resolved{border-left-color:var(--ok)}
+.sc-roundh{color:var(--text);font-weight:600}
+.sc-roundfb{color:var(--text);font-style:italic;white-space:pre-wrap}
 .sc-tsbadge{align-self:flex-end;font-size:12px;font-weight:600;height:34px;display:inline-flex;align-items:center;padding:0 12px;border-radius:999px;background:var(--panel2);border:1px solid var(--line2);color:var(--muted)}
 .sc-tsbadge.open{background:var(--warn-soft);border-color:rgba(245,158,11,.35);color:var(--warn-text)}
+.sc-tsbadge.resolved{background:var(--ok-soft);border-color:rgba(34,197,94,.35);color:var(--ok-text)}
 .sc-tsbadge.escalated{background:var(--err-soft);border-color:rgba(239,68,68,.4);color:var(--err-text)}
 .sc-open{display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:13px;color:var(--faint)}
 .sc-open .sc-gname{margin:0 4px 0 0 !important}
 .sc-chip{font-size:12px !important;padding:2px 10px !important;border-radius:999px !important}
 .sc-chip.open{border-color:rgba(245,158,11,.4) !important;color:var(--warn-text);background:var(--warn-soft) !important}
 .sc-chip.escalated{border-color:rgba(239,68,68,.4) !important;color:var(--err-text);background:var(--err-soft) !important}
-.sc-dots{display:flex;gap:4px;flex-wrap:wrap;margin-bottom:16px;align-items:center}
-.sc-dotstep{font-size:12px;font-weight:500;padding:3px 10px;border-radius:999px;border:1px solid var(--line2);color:var(--faint);position:relative}
-.sc-dotstep+.sc-dotstep{margin-left:14px}
-.sc-dotstep+.sc-dotstep::before{content:"";position:absolute;left:-15px;top:50%;width:12px;height:1px;background:var(--line2)}
-.sc-dotstep.past{background:var(--panel2);color:var(--muted)}
-.sc-dotstep.now{background:var(--accent-soft);border-color:var(--accent);color:#dbeafe;font-weight:600}
-.sc-dotstep.esc{background:var(--err-soft);border-color:var(--err);color:var(--err-text);font-weight:600}
-.sc-part{background:var(--panel2);border:1px solid var(--line2);border-radius:8px;padding:12px 16px;margin:8px 0 12px}
-.sc-steps{list-style:none;padding:0;margin:12px 0;display:flex;flex-direction:column;gap:8px}
-.sc-steps li{display:flex;gap:12px;align-items:flex-start;padding:12px 16px;border:1px solid var(--line);border-radius:8px;background:var(--bg);opacity:.55;transition:opacity .15s ease-out,border-color .15s ease-out}
-.sc-steps li.next{opacity:1;border-color:var(--accent);background:var(--panel);box-shadow:0 0 0 3px var(--accent-soft)}
-.sc-steps li.done{opacity:1;border-color:rgba(34,197,94,.3);background:var(--ok-soft)}
-.sc-check{flex:none;width:24px;height:24px;border-radius:50%;display:flex;align-items:center;justify-content:center;border:1.5px solid var(--line2);font-weight:600;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
-.sc-steps li.done .sc-check{background:var(--ok);border-color:var(--ok);color:#052e16}
-.sc-steps li.next .sc-check{border-color:var(--accent);color:var(--accent-text)}
-.sc-stepbody{flex:1;display:flex;flex-direction:column;gap:8px;align-items:flex-start;padding-top:1px}
 .sc-hint.bad{color:var(--err-text)}
 .sc-mini{margin:0;max-height:140px;overflow:auto;background:var(--out);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font:12px/1.5 var(--mono);color:#d4d4d8;white-space:pre-wrap;align-self:stretch}
 .sc-lock{font-size:13px;color:var(--faint)}
 .sc-timeline{margin-top:16px;padding-top:12px;border-top:1px solid var(--line);font:12px/1.7 var(--mono);color:var(--faint);font-variant-numeric:tabular-nums}
 .sc-timeline:empty{display:none}
 .sc-timeline .sc-gname{font-family:"Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;margin:0 0 4px}
-.sc-timeline .k-test_fail,.sc-timeline .k-escalated,.sc-timeline .k-verify_fail{color:var(--err-text)}.sc-timeline .k-test_pass,.sc-timeline .k-verify_pass{color:var(--ok-text)}
 .sc details summary{cursor:pointer;color:var(--muted);font-size:13px;margin:12px 0 4px}
 .sc details summary:hover{color:var(--text)}
 
@@ -215,14 +239,93 @@ const SC = (() => {
   function normOptions(opts) {
     return (opts || []).map(o => (typeof o === "string" ? { label: o, value: o } : { label: String(o.label ?? o.value), value: String(o.value) }));
   }
-  // Give every button a stable id "g<group>b<button>" and normalised inputs.
-  function buttons(cfg) {
-    const list = [];
-    (cfg.groups || []).forEach((g, gi) => (g.buttons || []).forEach((b, bi) => {
-      list.push({ ...b, id: "g" + gi + "b" + bi, group: g.name,
-        inputs: (b.inputs || []).map(i => ({ ...i, type: i.type || "text", options: normOptions(i.options) })) });
-    }));
-    return list;
+  // Inputs may be full objects, the name of an "input_presets" entry, or {"preset": "...", ...overrides}.
+  function resolveInputs(cfg, inputs) {
+    const ps = cfg && cfg.input_presets && typeof cfg.input_presets === "object" && !Array.isArray(cfg.input_presets) ? cfg.input_presets : {};
+    return (Array.isArray(inputs) ? inputs : []).map(i => {
+      let ref = null, extra = {};
+      if (typeof i === "string") ref = i; else if (i && typeof i === "object" && "preset" in i) { ref = i.preset; extra = i; }
+      if (ref === null) return i;
+      const p = Object.prototype.hasOwnProperty.call(ps, ref) ? ps[ref] : null;
+      if (!p || typeof p !== "object" || Array.isArray(p)) return { _bad_preset: String(ref) };
+      const m = Object.assign({ name: ref }, p); Object.keys(extra).forEach(k => { if (k !== "preset") m[k] = extra[k]; });
+      return m;
+    });
+  }
+  function splitList(v) { const seen = new Set(), out = []; String(v || "").split(/[\s,;]+/).forEach(x => { if (x && !seen.has(x)) { seen.add(x); out.push(x); } }); return out; }
+  function normInput(i) { return { ...i, type: i.type || "text", options: normOptions(i.options) }; }
+  function goodInputs(cfg, inputs) { return resolveInputs(cfg, inputs).filter(i => i && typeof i === "object" && !("_bad_preset" in i)); }
+  // What an id runs: "g<g>b<b>" = plain button, "g<g>b<b>a<a>" = an action of a category button.
+  function findRunnable(cfg, id) {
+    const m = /^g(\d+)b(\d+)(?:a(\d+))?$/.exec(id || ""); if (!m) return null;
+    const g = (cfg.groups || [])[+m[1]], b = g && Array.isArray(g.buttons) ? g.buttons[+m[2]] : null;
+    if (!b || typeof b !== "object") return null;
+    let src, label;
+    if (m[3] === undefined) { if (b.actions !== undefined) return null; src = b; label = b.label; }
+    else { if (!Array.isArray(b.actions)) return null; src = b.actions[+m[3]]; if (!src || typeof src !== "object") return null; label = b.label + " › " + src.label; }
+    const eff = { id, label, command: src.command, confirm: src.confirm || false, description: src.description || "", inputs: goodInputs(cfg, src.inputs).map(normInput) };
+    ["timeout", "pty"].forEach(k => { if (src[k] !== undefined) eff[k] = src[k]; else if (b[k] !== undefined) eff[k] = b[k]; });
+    return eff;
+  }
+  /* ---- troubleshooting flow (mirrors server_console.py: ts_actions / ts_signature / ts_classify) ---- */
+  const slug = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "action";
+  function tsActions(t) {
+    let a = t && t.actions;
+    if ((!a || typeof a !== "object" || Array.isArray(a)) && t && Array.isArray(t.attempts)) a = { software: [], hardware: t.attempts.filter(x => x && typeof x === "object").map(x => String(x.name || "").replace(/^Attempt \d+:\s*/, "")) };
+    const out = {};
+    ["software", "hardware"].forEach(k => { out[k] = []; ((a && typeof a === "object" && Array.isArray(a[k])) ? a[k] : []).forEach(x => {
+      if (typeof x === "string" && x.trim()) out[k].push({ id: slug(x), label: x.trim() });
+      else if (x && typeof x === "object" && x.label) out[k].push({ id: String(x.id || slug(x.label)), label: String(x.label) }); }); });
+    return out;
+  }
+  // Python-style "(?i)" prefix -> JS flag
+  function pyRe(src) { let f = ""; src = String(src); if (src.startsWith("(?i)")) { f = "i"; src = src.slice(4); } return new RegExp(src, f); }
+  const TS_SIG_DEFAULT = "(?i)\\b(error|errors|fail|failed|failure|fatal|critical|uncorrectable|timeout|timed out|mismatch|degraded|not found|hang)\\b";
+  const TS_TIME_RE = /\b\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?\b|\b[A-Z][a-z]{2} +\d{1,2} \d\d:\d\d:\d\d\b|\b\d\d:\d\d:\d\d(?:\.\d+)?\b/g;
+  const TS_NUM_RE = /(?<![A-Za-z_0-9])\d+(?:\.\d+)?(?![A-Za-z_0-9])/g;
+  function tsSignature(t, log) {
+    const sg = t && t.signature && typeof t.signature === "object" ? t.signature : {};
+    let keep, ign = null; try { keep = pyRe(sg.pattern || TS_SIG_DEFAULT); } catch (e) { keep = pyRe(TS_SIG_DEFAULT); }
+    if (sg.ignore) { try { const r = pyRe(sg.ignore); ign = new RegExp(r.source, r.flags + "g"); } catch (e) {} }
+    const out = new Set();
+    clean(log || "").split("\n").forEach(line => {
+      if (!keep.test(line)) return;
+      let x = line.replace(TS_TIME_RE, " "); if (ign) x = x.replace(ign, " ");
+      x = x.replace(TS_NUM_RE, "#").replace(/\s+/g, " ").trim().toLowerCase(); if (x) out.add(x);
+    });
+    return [...out].sort();
+  }
+  function tsClassify(t, passed, before, after) {
+    if (passed) return { outcome: "resolved", gone: tsSignature(t, before), new: [] };
+    const a = tsSignature(t, before), b = tsSignature(t, after);
+    if (!a.length && !b.length) { const n = x => clean(x || "").replace(TS_TIME_RE, " ").replace(TS_NUM_RE, "#").replace(/\s+/g, " ").trim(); return { outcome: n(before) === n(after) ? "same" : "different", gone: [], new: [] }; }
+    return { outcome: a.join("\n") === b.join("\n") ? "same" : "different", gone: a.filter(x => !b.includes(x)), new: b.filter(x => !a.includes(x)) };
+  }
+  function checkRunnable(errs, bl, b, cfg) {
+    if (!b.command || typeof b.command !== "string") { errs.push(bl + ': missing "command".'); return; }
+    if (b.timeout !== undefined && !(typeof b.timeout === "number" && b.timeout >= 0)) errs.push(bl + ": timeout must be a number of seconds (0 = no limit).");
+    if (b.inputs !== undefined && !Array.isArray(b.inputs)) { errs.push(bl + ': "inputs" must be a list.'); return; }
+    const names = new Set();
+    resolveInputs(cfg, b.inputs || []).forEach((i, ii) => {
+      const il = bl + ", input " + (ii + 1);
+      if (!i || typeof i !== "object") { errs.push(il + ": must be an object or the name of an input preset."); return; }
+      if ("_bad_preset" in i) { errs.push(il + ': there is no input preset called "' + i._bad_preset + '" (see "input_presets").'); return; }
+      if (!i.name || !NAME_RE.test(i.name)) { errs.push(il + ': "name" must be letters/numbers/_ (e.g. "rack").'); return; }
+      if (names.has(i.name)) errs.push(il + ': duplicate name "' + i.name + '".'); names.add(i.name);
+      const t = i.type || "text";
+      if (!["text", "select", "list"].includes(t)) errs.push(il + ': type must be "text", "select" or "list".');
+      if (t === "select") {
+        if (!Array.isArray(i.options) || !i.options.length) errs.push(il + ': a select needs a non-empty "options" list.');
+        else {
+          const vals = normOptions(i.options).map(o => o.value);
+          if (vals.some(v => /[\n\r\x00]/.test(v))) errs.push(il + ": option values can't contain line breaks.");
+          if (i.default !== undefined && !vals.includes(String(i.default))) errs.push(il + ": default must be one of the option values.");
+        }
+      }
+      if (t === "list" && i.max_items !== undefined && !(Number.isInteger(i.max_items) && i.max_items > 0)) errs.push(il + ": max_items must be a whole number above 0.");
+      if (i.pattern !== undefined) { try { new RegExp("^(?:" + i.pattern + ")$"); } catch (e) { errs.push(il + ": pattern is not a valid regular expression."); } }
+      if (!b.command.includes("{" + i.name + "}")) errs.push(il + ': command never uses {' + i.name + '}.');
+    });
   }
   function validateConfig(cfg) {
     const errs = [];
@@ -250,22 +353,30 @@ const SC = (() => {
           ["label", "test_command"].forEach(k => { if (!x[k] || typeof x[k] !== "string") errs.push(tl + ': missing "' + k + '".'); });
           if (!x.target || typeof x.target !== "object" || !Array.isArray(x.target.options) || !x.target.options.length) errs.push(tl + ': "target" needs an "options" list (the units a technician can pick, e.g. racks).');
         });
-        const atts = ts.attempts;
-        if (tests.length && (!Array.isArray(atts) || !atts.length)) errs.push("troubleshooting.attempts must be a list with at least one attempt.");
-        (Array.isArray(atts) ? atts : []).forEach((a, i) => {
-          const al = "Troubleshooting attempt " + (i + 1);
-          if (!a || typeof a !== "object" || !a.name) { errs.push(al + ': needs a "name".'); return; }
-          if (!Array.isArray(a.steps) || !a.steps.length) { errs.push(al + ': needs a non-empty "steps" list.'); return; }
-          a.steps.forEach((st, j) => { if (!st || typeof st.text !== "string" || !st.text) errs.push(al + ", step " + (j + 1) + ': needs "text".'); });
-        });
-        const fm = ts.failure_map === undefined ? [] : ts.failure_map;
-        if (!Array.isArray(fm)) errs.push("troubleshooting.failure_map must be a list (it can be empty: []).");
-        else fm.forEach((m, i) => { if (!m || !m.pattern || !m.part) errs.push("troubleshooting.failure_map entry " + (i + 1) + ' needs "pattern" and "part".'); else { try { new RegExp(m.pattern, "i"); } catch (e) { errs.push("troubleshooting.failure_map entry " + (i + 1) + ": pattern is not a valid regular expression."); } } });
-        if (ts.parts !== undefined && !Array.isArray(ts.parts)) errs.push("troubleshooting.parts must be a list (it can be empty: []).");
+        const acts = ts.actions;
+        if (acts !== undefined) {
+          if (!acts || typeof acts !== "object" || Array.isArray(acts)) errs.push('troubleshooting.actions must be {"software": [...], "hardware": [...]}.');
+          else { ["software", "hardware"].forEach(k => { if (k in acts && !Array.isArray(acts[k])) errs.push("troubleshooting.actions." + k + " must be a list."); });
+            Object.keys(acts).forEach(k => { if (!["software", "hardware"].includes(k) && !k.startsWith("_")) errs.push('troubleshooting.actions: unknown list "' + k + '" (use "software" and "hardware").'); }); }
+        } else if (tests.length && !Array.isArray(ts.attempts)) errs.push('troubleshooting.actions is missing: add {"software": [...], "hardware": [...]} (the actions technicians can tick).');
+        const ta = tsActions(ts), seen = new Set();
+        ["software", "hardware"].forEach(k => ta[k].forEach(x => { if (seen.has(x.id)) errs.push('troubleshooting.actions: duplicate action "' + x.label + '".'); seen.add(x.id); }));
+        if (tests.length && !seen.size) errs.push("troubleshooting.actions needs at least one software or hardware action.");
+        if (ts.max_rounds !== undefined && !(Number.isInteger(ts.max_rounds) && ts.max_rounds >= 0)) errs.push("troubleshooting.max_rounds must be a whole number (0 = never escalate).");
+        const fb = ts.feedback === undefined ? {} : ts.feedback;
+        if (!fb || typeof fb !== "object" || Array.isArray(fb)) errs.push("troubleshooting.feedback must be an object.");
+        else ["min_length", "max_length"].forEach(k => { if (k in fb && !(Number.isInteger(fb[k]) && fb[k] >= 0)) errs.push("troubleshooting.feedback." + k + " must be a whole number."); });
+        const sg = ts.signature;
+        if (sg && typeof sg === "object") ["pattern", "ignore"].forEach(k => { if (sg[k]) { try { pyRe(sg[k]); } catch (e) { errs.push("troubleshooting.signature." + k + " is not a valid regular expression."); } } });
       }
     }
     const ap = cfg.app || {};
     if (ap.technicians !== undefined && !(Array.isArray(ap.technicians) && ap.technicians.every(t => typeof t === "string" && t.trim()))) errs.push('app.technicians must be a list of names, e.g. ["Ali", "Sam"] (or [] to use the Windows login).');
+    const ps = cfg.input_presets;
+    if (ps !== undefined) {
+      if (!ps || typeof ps !== "object" || Array.isArray(ps)) errs.push('"input_presets" must be an object like {"server": {...}}.');
+      else Object.keys(ps).forEach(k => { if (!NAME_RE.test(k) || !ps[k] || typeof ps[k] !== "object" || Array.isArray(ps[k])) errs.push('input_presets "' + k + '": the key must be letters/numbers/_ and the value an input object.'); });
+    }
     if (!Array.isArray(cfg.groups) || !cfg.groups.length) { errs.push('"groups" must be a list with at least one group.'); return errs; }
     cfg.groups.forEach((g, gi) => {
       const gl = 'Group ' + (gi + 1) + (g && g.name ? ' "' + g.name + '"' : "");
@@ -278,31 +389,30 @@ const SC = (() => {
         if (!b || typeof b !== "object") { errs.push(bl + ": must be an object."); return; }
         if (!b.label || typeof b.label !== "string") errs.push(bl + ': missing "label".');
         else if (labels.has(b.label)) errs.push(bl + ": duplicate label in this group."); else labels.add(b.label);
-        if (!b.command || typeof b.command !== "string") { errs.push(bl + ': missing "command".'); return; }
-        if (b.timeout !== undefined && !(typeof b.timeout === "number" && b.timeout >= 0)) errs.push(bl + ": timeout must be a number of seconds (0 = no limit).");
-        if (b.inputs !== undefined && !Array.isArray(b.inputs)) { errs.push(bl + ': "inputs" must be a list.'); return; }
-        const names = new Set();
-        (b.inputs || []).forEach((i, ii) => {
-          const il = bl + ", input " + (ii + 1);
-          if (!i || typeof i !== "object") { errs.push(il + ": must be an object."); return; }
-          if (!i.name || !NAME_RE.test(i.name)) { errs.push(il + ': "name" must be letters/numbers/_ (e.g. "rack").'); return; }
-          if (names.has(i.name)) errs.push(il + ': duplicate name "' + i.name + '".'); names.add(i.name);
-          const t = i.type || "text";
-          if (!["text", "select"].includes(t)) errs.push(il + ': type must be "text" or "select".');
-          if (t === "select") {
-            if (!Array.isArray(i.options) || !i.options.length) errs.push(il + ': a select needs a non-empty "options" list.');
-            else {
-              const vals = normOptions(i.options).map(o => o.value);
-              if (vals.some(v => /[\n\r\x00]/.test(v))) errs.push(il + ": option values can't contain line breaks.");
-              if (i.default !== undefined && !vals.includes(String(i.default))) errs.push(il + ": default must be one of the option values.");
-            }
-          }
-          if (i.pattern !== undefined) { try { new RegExp("^(?:" + i.pattern + ")$"); } catch (e) { errs.push(il + ": pattern is not a valid regular expression."); } }
-          if (!b.command.includes("{" + i.name + "}")) errs.push(il + ': command never uses {' + i.name + '}.');
+        if (b.actions === undefined) { checkRunnable(errs, bl, b, cfg); return; }
+        // A category button: one entry in the sidebar, an "Action" dropdown picks the command.
+        if (!Array.isArray(b.actions) || !b.actions.length) { errs.push(bl + ': "actions" must be a non-empty list.'); return; }
+        if (b.command !== undefined) errs.push(bl + ': has both "command" and "actions" - keep only one.');
+        const al = new Set();
+        b.actions.forEach((a, ai) => {
+          const xl = bl + ", action " + (ai + 1) + (a && a.label ? ' "' + a.label + '"' : "");
+          if (!a || typeof a !== "object") { errs.push(xl + ": must be an object."); return; }
+          if (!a.label || typeof a.label !== "string") errs.push(xl + ': missing "label".');
+          else if (al.has(a.label)) errs.push(xl + ": duplicate action label in this button."); else al.add(a.label);
+          checkRunnable(errs, xl, a, cfg);
         });
       });
     });
     return errs;
+  }
+  function checkItem(label, v, inp) {
+    const max = inp.max_length || 64;
+    if (v.length > max) return label + ": too long (max " + max + " characters).";
+    if (!SAFE_RE.test(v)) return label + ": only letters, numbers and . _ : @ , + = / - are allowed (no spaces, ; | & $ ` quotes or brackets).";
+    if (v.startsWith("-")) return label + ": can't start with a dash (-).";
+    if (v.includes("..")) return label + ': can\'t contain "..".';
+    if (inp.pattern && !new RegExp("^(?:" + inp.pattern + ")$").test(v)) return inp.hint ? label + ": " + inp.hint : label + ": doesn't match the expected format.";
+    return null;
   }
   // Check user-entered values. Returns {ok, values (shell-ready), errors}.
   function validateValues(btn, raw) {
@@ -316,15 +426,22 @@ const SC = (() => {
         else out[inp.name] = v;
         return;
       }
+      if (inp.type === "list") {
+        // Several values (e.g. servers): each one is checked like a text box, then passed as separate quoted words.
+        const items = splitList(v), mx = inp.max_items || 64;
+        if (!items.length) { if (inp.required === false) out[inp.name] = ""; else errors.push({ name: inp.name, msg: label + ": enter at least one." }); }
+        else if (items.length > mx) errors.push({ name: inp.name, msg: label + ": too many (" + items.length + " entered, max " + mx + ")." });
+        else {
+          const bad = items.map(x => checkItem(label + ' "' + x.slice(0, 40) + '"', x, inp)).filter(Boolean);
+          if (bad.length) bad.slice(0, 5).concat(bad.length > 5 ? [label + ": … and " + (bad.length - 5) + " more problems."] : []).forEach(m => errors.push({ name: inp.name, msg: m }));
+          else out[inp.name] = items.map(quote).join(" ");
+        }
+        return;
+      }
       v = v.trim();
-      const max = inp.max_length || 64;
-      if (!v) { if (inp.required === false) out[inp.name] = ""; else errors.push({ name: inp.name, msg: label + " is required." }); }
-      else if (v.length > max) errors.push({ name: inp.name, msg: label + ": too long (max " + max + " characters)." });
-      else if (!SAFE_RE.test(v)) errors.push({ name: inp.name, msg: label + ": only letters, numbers and . _ : @ , + = / - are allowed (no spaces, ; | & $ ` quotes or brackets)." });
-      else if (v.startsWith("-")) errors.push({ name: inp.name, msg: label + ": can't start with a dash (-)." });
-      else if (v.includes("..")) errors.push({ name: inp.name, msg: label + ': can\'t contain "..".' });
-      else if (inp.pattern && !new RegExp("^(?:" + inp.pattern + ")$").test(v)) errors.push({ name: inp.name, msg: inp.hint ? label + ": " + inp.hint : label + ": doesn't match the expected format." });
-      else out[inp.name] = quote(v);
+      if (!v) { if (inp.required === false) out[inp.name] = ""; else errors.push({ name: inp.name, msg: label + " is required." }); return; }
+      const e = checkItem(label, v, inp);
+      if (e) errors.push({ name: inp.name, msg: e }); else out[inp.name] = quote(v);
     });
     return { ok: errors.length === 0, values: out, errors };
   }
@@ -332,22 +449,26 @@ const SC = (() => {
     return btn.command.replace(PH_RE, (m, n) => (Object.prototype.hasOwnProperty.call(vals, n) ? vals[n] : m));
   }
   // Public view of a config: no password/passphrase.
+  function publicInput(i) { return { name: i.name, label: i.label || i.name, type: i.type || "text", options: normOptions(i.options),
+    default: i.default !== undefined ? String(i.default) : "", placeholder: i.placeholder || "", hint: i.hint || "", pattern: i.pattern, max_length: i.max_length, required: i.required,
+    max_items: i.max_items, remember: !!i.remember }; }
+  function publicRunnable(cfg, b, id) { return { id, label: b.label, description: b.description || "", command: b.command || "", confirm: b.confirm || false, inputs: goodInputs(cfg, b.inputs).map(publicInput) }; }
   function publicConfig(cfg, errors) {
     const s = cfg.server || {};
     return {
       server: { name: s.name || s.host || "server", target: (s.username || "?") + "@" + (s.host || "?") + ((s.port && s.port !== 22) ? ":" + s.port : ""), auth: s.auth || "password" },
-      groups: (cfg.groups || []).map((g, gi) => ({ name: g.name, buttons: (g.buttons || []).map((b, bi) => ({
-        id: "g" + gi + "b" + bi, label: b.label, description: b.description || "", command: b.command, confirm: b.confirm || false,
-        inputs: (b.inputs || []).map(i => ({ name: i.name, label: i.label || i.name, type: i.type || "text", options: normOptions(i.options),
-          default: i.default !== undefined ? String(i.default) : "", placeholder: i.placeholder || "", hint: i.hint || "", pattern: i.pattern, max_length: i.max_length, required: i.required }))
-      })) })),
+      groups: (cfg.groups || []).map((g, gi) => ({ name: g.name, buttons: (g.buttons || []).map((b, bi) => {
+        const pb = publicRunnable(cfg, b, "g" + gi + "b" + bi);
+        if (Array.isArray(b.actions)) pb.actions = b.actions.map((a, ai) => (a && typeof a === "object" ? Object.assign(publicRunnable(cfg, a, "g" + gi + "b" + bi + "a" + ai), { label: b.label + " › " + a.label, short: a.label, menu: a.menu !== undefined ? String(a.menu) : "" }) : null)).filter(Boolean);
+        return pb;
+      }) })),
       app: { technicians: ((cfg.app && cfg.app.technicians) || []).map(String), pc_user: (cfg.app && cfg.app.pc_user) || "" },
       errors: errors || []
     };
   }
   const ANSI_RE = /\x1b\[[0-?]*[ -\/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)|\x1b[()][A-Za-z0-9]|\x1b[=>]/g;
   function clean(t) { return t.replace(ANSI_RE, "").replace(/\r\n/g, "\n").replace(/\r/g, "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, ""); }
-  return { SAFE_RE, quote, normOptions, buttons, validateConfig, validateValues, build, publicConfig, clean };
+  return { SAFE_RE, quote, normOptions, resolveInputs, splitList, findRunnable, validateConfig, validateValues, build, publicConfig, clean, tsActions, tsSignature, tsClassify };
 })();
 
 /* ---------- The console UI. `backend` provides getConfig/getStatus/connect/reconnect/run/stop ---------- */
@@ -383,22 +504,29 @@ function ConsoleUI(root, backend, opts) {
         <label><span data-r="tsTargetLabel">Unit</span><select data-r="tsTarget"></select></label>
         <span class="sc-tsbadge" data-r="tsBadge"></span>
         <span class="sc-grow"></span>
-        <button data-r="tsCsv" title="Every case, attempt, step and check, for Excel">Export case log (CSV)</button>
+        <button data-r="tsCsv" title="One row per round: actions ticked, feedback, outcome - for Excel">Export rounds (CSV)</button>
       </div>
       <div class="sc-open"><span class="sc-gname" style="margin:0 6px 0 0">Open cases</span><span data-r="tsOpen"></span></div>
+      <div class="sc-flow" data-r="tsFlow" aria-label="Troubleshooting flow"></div>
       <div class="sc-tsgrid">
-        <section class="sc-card sc-tsleft">
-          <div class="sc-dots" data-r="tsDots"></div>
-          <h2 data-r="tsTitle"></h2><p class="sc-desc" data-r="tsDesc"></p>
-          <div data-r="tsPart"></div>
-          <ol class="sc-steps" data-r="tsSteps"></ol>
+        <section class="sc-card sc-tscol sc-tsfail">
+          <h3>1 · Fail log</h3><div class="sc-hint" data-r="tsLogInfo"></div>
+          <pre class="sc-out sc-tslog" data-r="tsLog"></pre>
+        </section>
+        <section class="sc-card sc-tscol sc-tsmid">
+          <h3>2 · Actions</h3><p class="sc-desc" data-r="tsDesc"></p>
+          <div class="sc-acts" data-r="tsActs"></div>
+          <div class="sc-field sc-fb" data-r="tsFbWrap"><label for="ts-feedback">Feedback (tell us what you did and saw)</label>
+            <textarea id="ts-feedback" data-r="tsFeedback" rows="4" maxlength="4000"></textarea><div class="sc-hint" data-r="tsFbCount"></div></div>
           <div class="sc-actions"><button class="primary" data-r="tsRun">▶ Run test</button><span class="sc-lock" data-r="tsLock"></span><span class="sc-grow"></span><button class="danger" data-r="tsClose" hidden>Close case</button></div>
-          <details data-r="tsLogBox" hidden><summary>Failure log from the last failed test</summary><pre class="sc-mini" data-r="tsLog"></pre></details>
           <div class="sc-timeline" data-r="tsTimeline"></div>
         </section>
-        <section class="sc-tsright">
-          <div class="sc-outbar"><span class="sc-runinfo" data-r="tsInfo">Test output</span><span class="sc-grow"></span><button class="danger" data-r="tsStop" disabled>■ Stop</button></div>
+        <section class="sc-tscol sc-tsright">
+          <h3>3 · New log</h3>
+          <div class="sc-outbar"><span class="sc-runinfo" data-r="tsInfo">Run the test to get a log</span><span class="sc-grow"></span><button class="danger" data-r="tsStop" disabled>■ Stop</button></div>
           <pre class="sc-out" data-r="tsOut"></pre>
+          <h3>4 · Outcome</h3>
+          <div class="sc-outcome" data-r="tsOutcome"></div>
         </section>
       </div>
     </div>
@@ -424,7 +552,7 @@ function ConsoleUI(root, backend, opts) {
       <div class="row"><button data-r="mcancel">Cancel</button><button class="primary" data-r="mok">OK</button></div>
     </div></div>`;
   const R = {}; root.querySelectorAll("[data-r]").forEach(e => (R[e.dataset.r] = e));
-  const S = { cfg: null, btns: [], sel: null, job: null, status: {}, pwOpen: false, pwDismissed: false, tech: "", hSel: null, timer: null, startedAt: 0 };
+  const S = { cfg: null, btns: [], sel: null, cur: null, vals: {}, job: null, status: {}, pwOpen: false, pwDismissed: false, tech: "", hSel: null, timer: null, startedAt: 0 };
 
   /* output */
   function append(text, cls) {
@@ -488,72 +616,115 @@ function ConsoleUI(root, backend, opts) {
   };
 
   /* sidebar + card */
+  // S.sel = the sidebar button. S.cur = what Run runs: the button itself, or the picked action of a category button.
+  const actText = a => (a.menu ? a.menu + " · " : "") + (a.short || a.label);
   function renderSide() {
     R.side.innerHTML = "";
-    const f = document.createElement("input"); f.className = "sc-filter"; f.placeholder = "Search buttons…"; f.setAttribute("aria-label", "Search buttons");
+    const f = document.createElement("input"); f.className = "sc-filter"; f.placeholder = "Search buttons and actions…"; f.setAttribute("aria-label", "Search buttons and actions");
     R.side.appendChild(f);
-    f.hidden = S.btns.length < 16;   // only offer search when the list is long
+    const n = S.btns.reduce((k, b) => k + (b.actions ? b.actions.length : 1), 0);
+    f.hidden = n < 16;   // only offer search when the list is long
     const wrap = document.createElement("div"); R.side.appendChild(wrap);
     const draw = () => {
       wrap.innerHTML = ""; const term = f.value.trim().toLowerCase();
+      const hits = a => (a.label + " " + a.description + " " + (a.menu ? "#" + a.menu + " " + a.menu : "")).toLowerCase().includes(term);
       S.cfg.groups.forEach(g => {
-        const bs = g.buttons.filter(b => !term || (b.label + " " + b.description + " " + g.name).toLowerCase().includes(term));
+        const bs = g.buttons.filter(b => !term || (b.label + " " + b.description + " " + g.name).toLowerCase().includes(term) || (b.actions || []).some(hits));
         if (!bs.length) return;
         const h = document.createElement("div"); h.className = "sc-gname"; h.textContent = g.name; wrap.appendChild(h);
         bs.forEach(b => {
           const el = document.createElement("button"); el.className = "sc-btn" + (b.confirm ? " risky" : "") + (S.sel && S.sel.id === b.id ? " active" : "");
           el.textContent = b.label; el.title = b.description || b.command; el.dataset.id = b.id;
-          el.onclick = () => select(b, true); wrap.appendChild(el);
+          if (b.actions) { const c = document.createElement("span"); c.className = "sc-count"; c.textContent = b.actions.length; c.title = b.actions.length + " actions"; el.appendChild(c); }
+          // When the search matched an action, open the button with that action picked.
+          el.onclick = () => { const a = term && b.actions ? b.actions.find(hits) : null; select(b, true, a ? a.id : null); };
+          wrap.appendChild(el);
         });
       });
     };
     f.oninput = draw; draw();
   }
-  function select(b, clicked) {
+  function select(b, clicked, actionId) {
+    if (S.sel && S.sel.id !== b.id) S.vals = currentValues();
     S.sel = b;
+    if (b.actions) {
+      let keep = null; try { keep = localStorage.getItem("sc.act." + b.id); } catch (e) {}
+      S.cur = b.actions.find(a => a.id === actionId) || b.actions.find(a => a.id === keep) || b.actions[0];
+    } else S.cur = b;
     R.side.querySelectorAll(".sc-btn").forEach(e => e.classList.toggle("active", e.dataset.id === b.id));
     renderCard();
-    if (clicked && opts.autoRunNoInputs && !b.inputs.length && !S.job) run();
+    if (clicked && opts.autoRunNoInputs && !b.actions && !b.inputs.length && !S.job) run();
+  }
+  function pickAction(id) {
+    const a = S.sel && S.sel.actions && S.sel.actions.find(x => x.id === id); if (!a) return;
+    S.vals = Object.assign(S.vals || {}, currentValues()); S.cur = a;
+    try { localStorage.setItem("sc.act." + S.sel.id, a.id); } catch (e) {}
+    renderCard();
   }
   function currentValues() {
     const v = {}; R.card.querySelectorAll("[data-in]").forEach(e => (v[e.dataset.in] = e.value)); return v;
   }
+  // "remember" inputs (server, rack, server lists) come back pre-filled for the same technician.
+  const memKey = name => "sc.last." + (S.tech || "-") + "." + name;
+  function recall(i) { if (!i.remember) return null; try { return localStorage.getItem(memKey(i.name)); } catch (e) { return null; } }
+  function remember(b, raw) { b.inputs.forEach(i => { if (i.remember && raw[i.name] !== undefined) { try { localStorage.setItem(memKey(i.name), raw[i.name]); } catch (e) {} } }); }
   function renderPreview() {
-    const b = S.sel; if (!b) return;
+    const b = S.cur; if (!b) return;
     const raw = currentValues(), chk = SC.validateValues(b, raw);
     const okVals = {}; Object.keys(chk.values).forEach(k => { if (!chk.errors.some(e => e.name === k)) okVals[k] = chk.values[k]; });
     const html = b.command.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]))
       .replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (m, n) => (b.inputs.some(i => i.name === n) ? (n in okVals ? okVals[n].replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c])) : "<b>{" + n + "}</b>") : m));
     R.card.querySelector(".sc-cmd").innerHTML = "$ " + html;
+    b.inputs.forEach(i => { if (i.type !== "list") return; const c = R.card.querySelector('[data-count="' + i.name + '"]'); if (c) { const k = SC.splitList(raw[i.name]).length; c.textContent = k + " entered" + (i.max_items ? " · max " + i.max_items : ""); } });
   }
   function renderCard() {
-    const b = S.sel; const c = R.card; c.innerHTML = "";
-    const h = document.createElement("h2"); h.textContent = b.label; c.appendChild(h);
-    if (b.description) { const p = document.createElement("p"); p.className = "sc-desc"; p.textContent = b.description; c.appendChild(p); }
-    if (b.inputs.length) {
-      const form = document.createElement("div"); form.className = "sc-form";
-      b.inputs.forEach(i => {
-        const fd = document.createElement("div"); fd.className = "sc-field"; fd.dataset.field = i.name;
-        const lb = document.createElement("label"); lb.textContent = i.label; lb.htmlFor = "in-" + b.id + "-" + i.name; fd.appendChild(lb);
-        let el;
-        if (i.type === "select") { el = document.createElement("select"); i.options.forEach(o => { const op = document.createElement("option"); op.value = o.value; op.textContent = o.label; el.appendChild(op); }); if (i.default) el.value = i.default; }
-        else { el = document.createElement("input"); el.value = i.default || ""; el.placeholder = i.placeholder || ""; el.spellcheck = false; el.autocomplete = "off"; }
-        el.id = lb.htmlFor; el.dataset.in = i.name;
-        el.addEventListener("input", () => { fd.classList.remove("bad"); renderPreview(); });
-        el.addEventListener("change", renderPreview);
-        el.addEventListener("keydown", e => { if (e.key === "Enter") run(); });
-        fd.appendChild(el);
-        if (i.hint) { const hn = document.createElement("div"); hn.className = "sc-hint"; hn.textContent = i.hint; fd.appendChild(hn); }
-        form.appendChild(fd);
-      });
-      c.appendChild(form);
+    const top = S.sel, b = S.cur; const c = R.card; c.innerHTML = "";
+    const h = document.createElement("h2"); h.textContent = top.label; c.appendChild(h);
+    const desc = top.actions ? (b.description || top.description) : top.description;
+    const form = document.createElement("div"); form.className = "sc-form";
+    if (top.actions) {
+      const fd = document.createElement("div"); fd.className = "sc-field sc-wide";
+      const lb = document.createElement("label"); lb.textContent = "Action"; lb.htmlFor = "act-" + top.id; fd.appendChild(lb);
+      const sel = document.createElement("select"); sel.id = lb.htmlFor; sel.dataset.r2 = "action";
+      top.actions.forEach(a => { const op = document.createElement("option"); op.value = a.id; op.textContent = actText(a) + (a.confirm ? "  ⚠" : ""); sel.appendChild(op); });
+      sel.value = b.id; sel.onchange = () => pickAction(sel.value); fd.appendChild(sel); form.appendChild(fd);
     }
+    if (desc) { const p = document.createElement("p"); p.className = "sc-desc"; p.textContent = desc; c.appendChild(p); }
+    b.inputs.forEach(i => {
+      const fd = document.createElement("div"); fd.className = "sc-field" + (i.type === "list" ? " sc-wide" : ""); fd.dataset.field = i.name;
+      const lb = document.createElement("label"); lb.textContent = i.label; lb.htmlFor = "in-" + b.id + "-" + i.name; fd.appendChild(lb);
+      const prev = S.vals && S.vals[i.name] !== undefined ? S.vals[i.name] : recall(i);
+      let el;
+      if (i.type === "select") { el = document.createElement("select"); i.options.forEach(o => { const op = document.createElement("option"); op.value = o.value; op.textContent = o.label; el.appendChild(op); }); if (i.default) el.value = i.default; if (prev !== null && i.options.some(o => o.value === prev)) el.value = prev; }
+      else {
+        el = document.createElement(i.type === "list" ? "textarea" : "input"); el.value = prev !== null ? prev : (i.default || ""); el.placeholder = i.placeholder || ""; el.spellcheck = false; el.autocomplete = "off";
+        if (i.type === "list") el.rows = 4;
+      }
+      el.id = lb.htmlFor; el.dataset.in = i.name;
+      el.addEventListener("input", () => { fd.classList.remove("bad"); renderPreview(); });
+      el.addEventListener("change", renderPreview);
+      if (i.type !== "list") el.addEventListener("keydown", e => { if (e.key === "Enter") run(); });
+      fd.appendChild(el);
+      if (i.type === "list") { const k = document.createElement("div"); k.className = "sc-hint sc-listcount"; k.dataset.count = i.name; fd.appendChild(k); }
+      if (i.hint) { const hn = document.createElement("div"); hn.className = "sc-hint"; hn.textContent = i.hint; fd.appendChild(hn); }
+      form.appendChild(fd);
+    });
+    if (form.childNodes.length) c.appendChild(form);
     const cmd = document.createElement("div"); cmd.className = "sc-cmd"; cmd.title = "The exact command that will be sent"; c.appendChild(cmd);
     const act = document.createElement("div"); act.className = "sc-actions";
     const go = document.createElement("button"); go.className = b.confirm ? "danger" : "primary"; go.textContent = "▶ Run"; go.dataset.r2 = "run"; go.disabled = !!S.job; go.onclick = () => run();
     act.appendChild(go); c.appendChild(act);
     const er = document.createElement("div"); er.className = "sc-errors"; c.appendChild(er);
     renderPreview();
+  }
+  // {name} in a confirm message shows what the technician picked/typed, so they confirm the right target.
+  function fillConfirm(text, b, raw) {
+    return text.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (m, n) => {
+      const i = b.inputs.find(x => x.name === n); if (!i) return m;
+      if (i.type === "list") { const l = SC.splitList(raw[n]); return l.length + (l.length === 1 ? " item (" : " items (") + l.slice(0, 6).join(", ") + (l.length > 6 ? ", …" : "") + ")"; }
+      if (i.type === "select") { const o = i.options.find(x => x.value === raw[n]); return o ? o.label : raw[n]; }
+      return String(raw[n] || "").trim();
+    });
   }
 
   /* running */
@@ -564,7 +735,7 @@ function ConsoleUI(root, backend, opts) {
     if (on) { S.startedAt = Date.now(); const tick = () => { R.runinfo.className = "sc-runinfo run"; R.runinfo.textContent = "Running " + S.job.label + " … " + Math.round((Date.now() - S.startedAt) / 1000) + "s"; }; tick(); S.timer = setInterval(tick, 1000); }
   }
   async function run() {
-    const b = S.sel; if (!b || S.job) return;
+    const b = S.cur; if (!b || S.job) return;
     const errBox = R.card.querySelector(".sc-errors"); errBox.textContent = "";
     R.card.querySelectorAll(".sc-field").forEach(f => f.classList.remove("bad"));
     const raw = currentValues(), chk = SC.validateValues(b, raw);
@@ -572,9 +743,10 @@ function ConsoleUI(root, backend, opts) {
     if (techList().length && !techList().includes(S.tech)) { await askTechnician(); if (!techList().includes(S.tech)) { errBox.textContent = "• Please pick your name first (top right: Technician)."; return; } }
     const cmd = SC.build(b, chk.values);
     if (b.confirm) {
-      const r = await modal({ title: "Run “" + b.label + "”?", text: typeof b.confirm === "string" ? b.confirm : "This action changes something on the server. Are you sure?", cmd: "$ " + cmd, okText: "Yes, run it", danger: true });
+      const r = await modal({ title: "Run “" + b.label + "”?", text: fillConfirm(typeof b.confirm === "string" ? b.confirm : "This action changes something on the server. Are you sure?", b, raw), cmd: "$ " + cmd, okText: "Yes, run it", danger: true });
       if (!r.ok) return;
     }
+    remember(b, raw);
     S.job = { label: b.label, id: null };
     setRunning(true);
     if (needsNewline()) append("\n");
@@ -633,9 +805,10 @@ function ConsoleUI(root, backend, opts) {
   R.tabConsole.onclick = () => showTab("console");
   R.tabTrouble.onclick = () => showTab("trouble");
   R.tabHistory.onclick = () => showTab("history");
-  /* ---------- guided troubleshooting ---------- */
-  const T = { cfg: null, view: null, running: null };
-  const KIND = { test_fail: "✗ Test failed", test_pass: "✓ Test passed", attempt_start: "→ Started", step_done: "☑ Step done", verify_pass: "✓ Verified", verify_fail: "✗ Check failed", part_chosen: "Part chosen", escalated: "⚠ Escalated", closed: "Closed" };
+  /* ---------- guided troubleshooting: Fail log -> Actions (software / hardware) + feedback -> New log -> Outcome ---------- */
+  const T = { cfg: null, view: null, running: null, lastOutcome: null };
+  const OUT_SHORT = { same: "Same fail log — no improvement", different: "Different log — partial improvement", resolved: "Failure mode resolved" };
+  const OUT_NUM = { same: 1, different: 2, resolved: 3 };
   function tsSel() { return { test: R.tsTest.value, target: R.tsTarget.value }; }
   async function tsLoad() {
     try { T.cfg = await backend.troubleConfig(); } catch (e) { T.cfg = { tests: [] }; }
@@ -653,7 +826,7 @@ function ConsoleUI(root, backend, opts) {
     if (t.targets.some(o => o.value === cur)) R.tsTarget.value = cur;
   }
   R.tsTest.onchange = () => { tsTargets(); tsRefresh(); };
-  R.tsTarget.onchange = () => { R.tsOut.textContent = ""; R.tsInfo.textContent = "Test output"; R.tsInfo.className = "sc-runinfo"; tsRefresh(); };
+  R.tsTarget.onchange = () => { R.tsOut.textContent = ""; R.tsInfo.textContent = "Run the test to get a log"; R.tsInfo.className = "sc-runinfo"; T.lastOutcome = null; tsRefresh(); };
   async function tsRefresh() {
     if (!T.cfg || !T.cfg.tests.length) return;
     try { tsRender(await backend.troubleCase(R.tsTest.value, R.tsTarget.value)); } catch (e) { R.tsLock.textContent = e.message; }
@@ -666,86 +839,127 @@ function ConsoleUI(root, backend, opts) {
     if (!open.length) { R.tsOpen.textContent = "No open cases."; return; }
     open.forEach(c => {
       const b = document.createElement("button"); b.className = "sc-chip " + c.status;
-      b.textContent = "#" + c.id + " " + c.target_label + " · " + (c.status === "escalated" ? "engineer" : "attempt " + c.attempt + "/" + r.max_attempts);
-      b.title = c.test_label; b.onclick = () => { R.tsTest.value = c.test_id; tsTargets(); R.tsTarget.value = c.target; tsRefresh(); };
+      b.textContent = "#" + c.id + " " + c.target_label + " · " + (c.status === "escalated" ? "engineer" : "round " + c.round + (r.max_rounds ? "/" + r.max_rounds : ""));
+      b.title = c.test_label; b.onclick = () => { R.tsTest.value = c.test_id; tsTargets(); R.tsTarget.value = c.target; T.lastOutcome = null; tsRefresh(); };
       R.tsOpen.appendChild(b);
     });
   }
-  function tsRender(v) {
-    T.view = v; const n = v.max_attempts;
-    R.tsDots.innerHTML = "";
-    T.cfg.attempts.forEach((a, i) => { const d = document.createElement("span"); d.className = "sc-dotstep" + (v.status !== "none" && i + 1 < v.attempt ? " past" : "") + (v.status === "open" && i + 1 === v.attempt ? " now" : "") + (v.status === "escalated" ? " past" : ""); d.textContent = (i + 1) + ". " + a.name.replace(/^Attempt \d+:\s*/, ""); R.tsDots.appendChild(d); });
-    const esc = document.createElement("span"); esc.className = "sc-dotstep" + (v.status === "escalated" ? " esc" : ""); esc.textContent = "Engineer"; R.tsDots.appendChild(esc);
-    R.tsBadge.className = "sc-tsbadge " + v.status;
-    R.tsBadge.textContent = v.status === "none" ? (v.last ? "No open case (last: #" + v.last.id + " " + v.last.status + ")" : "No open case") : v.status === "open" ? "Case #" + v.case_id + " · attempt " + v.attempt + " of " + n : "Case #" + v.case_id + " · ESCALATED";
-    R.tsSteps.innerHTML = ""; R.tsPart.innerHTML = ""; R.tsClose.hidden = v.status !== "escalated";
-    R.tsClose.textContent = "Engineer: close case";
-    if (v.status === "none") { R.tsTitle.textContent = "Run the test on " + v.target_label; R.tsDesc.textContent = "Press Run test. If it fails, you'll be guided through up to " + n + " fix attempts, one at a time."; }
-    else if (v.status === "escalated") { R.tsTitle.textContent = "Stop: call an engineer"; R.tsDesc.textContent = v.target_label + " still fails after all " + n + " attempts. Don't run the test again. An engineer reviews case #" + v.case_id + " (all steps and outputs below) and closes it."; }
-    else { R.tsTitle.textContent = v.attempt_name + " on " + v.target_label; R.tsDesc.textContent = "Do each step in order and mark it done. The test unlocks when every step is finished."; }
-    if (v.status === "open" && v.attempt === n) {
-      const p = document.createElement("div"); p.className = "sc-part";
-      if (v.need_part) {
-        p.innerHTML = "<b>Which part are you replacing?</b> ";
-        const s = document.createElement("select"); T.cfg.parts.forEach(x => { const o = document.createElement("option"); o.value = o.textContent = x; s.appendChild(o); });
-        const b = document.createElement("button"); b.className = "primary"; b.textContent = "Use this part";
-        b.onclick = async () => { try { tsRender(await backend.troublePart(R.tsTest.value, R.tsTarget.value, s.value, S.tech)); } catch (e) { toast(e.message); } };
-        p.append(s, " ", b);
-      } else p.textContent = "Part to replace: " + (v.part || T.cfg.default_part) + (v.part_source ? "  (" + v.part_source + ")" : v.part ? "" : "  (no failure-log rule matched, so the default is used)");
-      R.tsPart.appendChild(p);
+  // The technician's ticks + text are kept per case (in this browser) until the round is recorded.
+  const draftKey = v => "sc.tsdraft." + v.test + "." + v.target + "." + v.case_id;
+  function tsDraft() {
+    const d = { software: [], hardware: [], feedback: R.tsFeedback.value };
+    R.tsActs.querySelectorAll("input[type=checkbox]:checked").forEach(c => d[c.dataset.kind].push(c.value));
+    return d;
+  }
+  function tsSaveDraft() { const v = T.view; if (v && v.status === "open") { try { localStorage.setItem(draftKey(v), JSON.stringify(tsDraft())); } catch (e) {} } tsGate(); }
+  function tsGate() {   // enable "Run test" only when the diagram's step 2 is complete
+    const v = T.view; if (!v) return;
+    let why = "";
+    if (v.status === "escalated") why = v.lock_reason;
+    else if (v.status === "open") {
+      const d = tsDraft(), fb = T.cfg.feedback || {}, min = Math.max(1, fb.min_length || 1), len = d.feedback.trim().length;
+      if (!d.software.length && !d.hardware.length) why = "Tick at least one action you did.";
+      else if (fb.required && len < min) why = "Write your feedback (" + len + " / " + min + " characters).";
+      else if (len > (fb.max_length || 2000)) why = "Feedback is too long.";
+      R.tsFbCount.textContent = len + " / " + (fb.max_length || 2000);
     }
-    const next = v.steps.findIndex(s => !s.done);
-    v.steps.forEach((s, i) => {
-      const li = document.createElement("li"); li.className = s.done ? "done" : i === next && v.status === "open" ? "next" : "";
-      const mark = document.createElement("span"); mark.className = "sc-check"; mark.textContent = s.done ? "✓" : String(i + 1);
-      const body = document.createElement("div"); body.className = "sc-stepbody";
-      const tx = document.createElement("div"); tx.textContent = s.text; body.appendChild(tx);
-      if (s.done) { const m = document.createElement("div"); m.className = "sc-hint"; m.textContent = (s.verify ? "Verified" : "Done") + " by " + s.by + " at " + (s.at || "").slice(11); body.appendChild(m); }
-      else if (v.status === "open") {
-        const b = document.createElement("button"); b.className = i === next ? "primary" : ""; b.disabled = i !== next || v.need_part || !!T.running;
-        b.textContent = s.verify ? (s.failed ? "Check again" : s.verify_label || "Check") : "Mark done"; b.dataset.step = i;
-        b.onclick = () => tsStep(i, s, b); body.appendChild(b);
-        if (s.failed) { const m = document.createElement("div"); m.className = "sc-hint bad"; m.textContent = "Not yet: the check failed. Wait a little and press Check again."; body.appendChild(m); }
-      }
-      if (s.verify && s.output) { const pre = document.createElement("pre"); pre.className = "sc-mini"; pre.textContent = s.output.trim().split("\n").slice(-6).join("\n"); body.appendChild(pre); }
-      li.append(mark, body); R.tsSteps.appendChild(li);
+    R.tsRun.disabled = !!why || !!T.running;
+    R.tsLock.textContent = why ? "🔒 " + why : v.status === "open" ? "Ready: run the test to get the new log." : "";
+  }
+  function tsFlow(stage) {   // 1 fail log · 2 actions + feedback · 3 new log · 4 outcome
+    const v = T.view, boxes = [["Fail log", v.status === "none" ? "Run the test" : "Round " + (v.round || 1)], ["Actions", "Software · Hardware · Feedback"], ["New log", "Run the test again"], ["Outcome", "Option 1 · 2 · 3"]];
+    R.tsFlow.innerHTML = "";
+    boxes.forEach(([t, s], i) => {
+      if (i) { const a = document.createElement("span"); a.className = "sc-flowarrow"; a.textContent = "→"; R.tsFlow.appendChild(a); }
+      const b = document.createElement("div"); b.className = "sc-flowbox" + (i + 1 === stage ? " now" : i + 1 < stage ? " past" : "");
+      const h = document.createElement("b"); h.textContent = (i + 1) + ". " + t; const p = document.createElement("span"); p.textContent = s; b.append(h, p); R.tsFlow.appendChild(b);
     });
-    R.tsRun.disabled = !v.can_test || !!T.running;
-    R.tsRun.textContent = v.status === "open" ? "▶ Run the test again" : "▶ Run test";
-    R.tsLock.textContent = v.can_test ? (v.status === "open" ? "All steps done. Run the test again." : "") : "🔒 " + v.lock_reason;
-    R.tsLogBox.hidden = !v.failure_log; R.tsLog.textContent = v.failure_log || "";
+    if (v.status === "escalated") { const a = document.createElement("span"); a.className = "sc-flowarrow"; a.textContent = "→"; const e = document.createElement("div"); e.className = "sc-flowbox esc"; e.innerHTML = "<b>Engineer</b><span>case escalated</span>"; R.tsFlow.append(a, e); }
+  }
+  function tsOutcome(outcome, info) {
+    R.tsOutcome.innerHTML = "";
+    ["same", "different", "resolved"].forEach(k => {
+      const d = document.createElement("div"); d.className = "sc-opt o-" + k + (outcome === k ? " on" : ""); d.dataset.outcome = k;
+      const n = document.createElement("span"); n.className = "sc-optn"; n.textContent = OUT_NUM[k];
+      const t = document.createElement("span"); t.textContent = "Option " + OUT_NUM[k] + " — " + OUT_SHORT[k]; d.append(n, t); R.tsOutcome.appendChild(d);
+    });
+    if (info) { const p = document.createElement("div"); p.className = "sc-hint"; p.textContent = info; R.tsOutcome.appendChild(p); }
+  }
+  function tsRender(v) {
+    T.view = v;
+    R.tsBadge.className = "sc-tsbadge " + v.status;
+    R.tsBadge.textContent = v.status === "none" ? (v.last ? "No open case (last: #" + v.last.id + " " + v.last.status + ")" : "No open case")
+      : v.status === "open" ? "Case #" + v.case_id + " · round " + v.round + (v.max_rounds ? " of " + v.max_rounds : "") : "Case #" + v.case_id + " · ESCALATED";
+    R.tsClose.hidden = v.status !== "escalated"; R.tsClose.textContent = "Engineer: close case";
+    // 1. fail log
+    R.tsLog.textContent = v.fail_log || (v.status === "none" ? "No fail log yet. Run the test on " + v.target_label + "." : "");
+    R.tsLogInfo.textContent = v.status === "none" ? "" : v.round > 1 ? "The log from the end of round " + (v.round - 1) + " (what you are fixing now)." : "From the test that opened case #" + v.case_id + ".";
+    // 2. actions + feedback
+    let draft = null; if (v.status === "open") { try { draft = JSON.parse(localStorage.getItem(draftKey(v)) || "null"); } catch (e) {} }
+    R.tsActs.innerHTML = "";
+    const editable = v.status === "open" && !T.running;
+    [["software", "Software"], ["hardware", "Hardware"]].forEach(([kind, title]) => {
+      const list = (T.cfg.actions || {})[kind] || []; if (!list.length) return;
+      const fs = document.createElement("fieldset"); fs.className = "sc-actset"; const lg = document.createElement("legend"); lg.textContent = title; fs.appendChild(lg);
+      list.forEach(a => {
+        const lb = document.createElement("label"); lb.className = "sc-actitem";
+        const cb = document.createElement("input"); cb.type = "checkbox"; cb.value = a.id; cb.dataset.kind = kind; cb.disabled = !editable;
+        cb.checked = !!(draft && (draft[kind] || []).includes(a.id)); cb.onchange = tsSaveDraft;
+        const sp = document.createElement("span"); sp.textContent = a.label; lb.append(cb, sp); fs.appendChild(lb);
+      });
+      R.tsActs.appendChild(fs);
+    });
+    R.tsFeedback.disabled = !editable; R.tsFeedback.placeholder = (T.cfg.feedback || {}).prompt || "";
+    R.tsFeedback.value = draft ? draft.feedback || "" : ""; R.tsFbWrap.hidden = v.status === "none";
+    R.tsActs.hidden = v.status === "none";
+    R.tsDesc.textContent = v.status === "none" ? "Run the test. If it fails, the fail log appears on the left and a case opens."
+      : v.status === "escalated" ? "Stop: " + v.target_label + " is not fixed after " + v.rounds.length + " rounds. Don't run the test again. An engineer reviews case #" + v.case_id + " (every round below) and closes it."
+      : "Tick every action you did on " + v.target_label + ", write what you did and saw, then run the test again to get the new log.";
+    R.tsRun.textContent = v.status === "open" ? "▶ Run the test again (new log)" : "▶ Run test";
+    // timeline of rounds
     R.tsTimeline.innerHTML = "";
-    (v.events || []).slice().reverse().forEach(e => { const d = document.createElement("div"); d.textContent = e.time.slice(5, 16) + "  " + (e.technician || "") + "  ·  " + (e.attempt ? "A" + e.attempt + "  " : "") + (KIND[e.kind] || e.kind) + (e.detail ? ": " + e.detail : ""); d.className = "k-" + e.kind; R.tsTimeline.appendChild(d); });
-    if (v.events && v.events.length) { const h = document.createElement("div"); h.className = "sc-gname"; h.textContent = "Case log"; R.tsTimeline.prepend(h); }
+    if (v.rounds && v.rounds.length) {
+      const h = document.createElement("div"); h.className = "sc-gname"; h.textContent = "Rounds"; R.tsTimeline.appendChild(h);
+      v.rounds.slice().reverse().forEach(r => {
+        const d = document.createElement("div"); d.className = "sc-round o-" + r.outcome;
+        const t = document.createElement("div"); t.className = "sc-roundh"; t.textContent = "Round " + r.round + " · " + r.technician + " · " + (r.time || "").slice(5, 16) + " → Option " + OUT_NUM[r.outcome] + ": " + OUT_SHORT[r.outcome];
+        const a = document.createElement("div"); a.textContent = "Software: " + (r.software.join("; ") || "—") + "   |   Hardware: " + (r.hardware.join("; ") || "—");
+        const f = document.createElement("div"); f.className = "sc-roundfb"; f.textContent = "“" + r.feedback + "”";
+        d.append(t, a, f); R.tsTimeline.appendChild(d);
+      });
+    }
+    // 3/4. outcome panel shows the last round's option
+    const last = v.rounds && v.rounds.length ? v.rounds[v.rounds.length - 1] : null;
+    const shown = T.lastOutcome || (last ? last.outcome : null);
+    tsOutcome(shown, shown === "different" && last ? "Changed: " + (last.gone.length ? "gone " + last.gone.length + " error line(s)" : "") + (last.gone.length && last.new.length ? ", " : "") + (last.new.length ? "new " + last.new.length + " error line(s)" : "") : "");
+    tsFlow(v.status === "none" ? (T.lastOutcome === "resolved" ? 4 : 1) : v.status === "escalated" ? 5 : T.running ? 3 : 2);
+    tsGate();
   }
   async function needTech() { if (techList().length && !techList().includes(S.tech)) { await askTechnician(); if (!techList().includes(S.tech)) { toast("Pick your name first (top right)"); return false; } } return true; }
-  async function tsStep(i, s, btn) {
-    if (!(await needTech())) return;
-    btn.disabled = true; btn.textContent = s.verify ? "Checking…" : "Saving…";
-    try { const r = await backend.troubleStep(R.tsTest.value, R.tsTarget.value, i, S.tech); tsRender(r.case); if (s.verify) toast(r.ok ? "Check passed" : "Check failed - try again shortly"); }
-    catch (e) { toast(e.message); tsRefresh(); }
-    tsCases();
-  }
+  R.tsFeedback.addEventListener("input", tsSaveDraft);
   R.tsRun.onclick = async () => {
     if (T.running || !(await needTech())) return;
     const { test, target } = tsSel(); const label = (T.cfg.tests.find(t => t.id === test) || {}).label;
-    T.running = { id: null }; R.tsRun.disabled = true; R.tsStop.disabled = false;
+    const v = T.view, d = v && v.status === "open" ? tsDraft() : { software: [], hardware: [], feedback: "" };
+    T.running = { id: null }; T.lastOutcome = null; R.tsRun.disabled = true; R.tsStop.disabled = false; tsRender(v);
     R.tsOut.textContent = ""; R.tsInfo.className = "sc-runinfo run"; R.tsInfo.textContent = "Running " + label + " on " + target + " …";
     let res;
-    try { const job = await backend.troubleTest(test, target, t => { R.tsOut.appendChild(document.createTextNode(t)); R.tsOut.scrollTop = R.tsOut.scrollHeight; }, S.tech); T.running.id = job.jobId; res = await job.done; }
+    try { const job = await backend.troubleTest(test, target, t => { R.tsOut.appendChild(document.createTextNode(t)); R.tsOut.scrollTop = R.tsOut.scrollHeight; }, S.tech, d); T.running.id = job.jobId; res = await job.done; }
     catch (e) { res = { error: e.message }; }
     T.running = null; R.tsStop.disabled = true;
+    if (res.outcome) { T.lastOutcome = res.outcome; try { localStorage.removeItem(draftKey(v)); } catch (e) {} }
     if (res.error && !res.case) { R.tsInfo.className = "sc-runinfo bad"; R.tsInfo.textContent = res.error; R.tsOut.appendChild(document.createTextNode("\n[" + res.error + "]\n")); }
+    else if (res.outcome) { R.tsInfo.className = "sc-runinfo " + (res.outcome === "resolved" ? "ok" : res.outcome === "different" ? "run" : "bad"); R.tsInfo.textContent = "Option " + OUT_NUM[res.outcome] + ": " + OUT_SHORT[res.outcome] + (res.case && res.case.status === "escalated" ? " · escalated to engineer" : ""); }
     else if (res.passed) { R.tsInfo.className = "sc-runinfo ok"; R.tsInfo.textContent = "PASSED"; }
-    else if (res.case) { R.tsInfo.className = "sc-runinfo bad"; R.tsInfo.textContent = res.case.status === "escalated" ? "FAILED - escalated to engineer" : "FAILED - follow attempt " + res.case.attempt; }
-    else { R.tsInfo.className = "sc-runinfo"; R.tsInfo.textContent = "Test stopped (doesn't count)"; }
+    else if (res.case) { R.tsInfo.className = "sc-runinfo bad"; R.tsInfo.textContent = "FAILED - case #" + res.case.case_id + " opened"; }
+    else { R.tsInfo.className = "sc-runinfo"; R.tsInfo.textContent = "Test stopped (nothing recorded)"; }
     if (res.case) tsRender(res.case); else tsRefresh();
     tsCases(); refreshStatus();
   };
   R.tsStop.onclick = () => { if (T.running && T.running.id) { R.tsStop.disabled = true; backend.stop(T.running.id); } };
   R.tsClose.onclick = async () => {
     const v = T.view; if (!v || !(await needTech())) return;
-    const r = await modal({ title: "Close case #" + v.case_id + "?", text: "Only an engineer should do this, after reviewing the case and fixing the unit. It unlocks the test for " + v.target_label + ". Your name is recorded." + ((T.cfg.engineers || []).length ? "\nAllowed: " + T.cfg.engineers.join(", ") : ""), okText: "Close case", danger: true });
+    const r = await modal({ title: "Close case #" + v.case_id + "?", text: "Only an engineer should do this, after reviewing every round and fixing the unit. It unlocks the test for " + v.target_label + ". Your name is recorded." + ((T.cfg.engineers || []).length ? "\nAllowed: " + T.cfg.engineers.join(", ") : ""), okText: "Close case", danger: true });
     if (!r.ok) return;
     try { tsRender(await backend.troubleClose(v.test, v.target, S.tech)); } catch (e) { toast(e.message); }
     tsCases();
@@ -804,9 +1018,9 @@ function ConsoleUI(root, backend, opts) {
     R.banner.textContent = S.cfg.errors.length ? "config.json has problems, so some buttons may be missing:\n• " + S.cfg.errors.join("\n• ") : "";
     renderSide();
     const keep = S.sel && S.btns.find(b => b.id === S.sel.id && b.label === S.sel.label);
-    if (keep) select(keep, false); else { S.sel = null; R.card.innerHTML = '<div class="sc-empty">Pick a button on the left to get started.</div>'; }
+    if (keep) select(keep, false, S.cur && S.cur.id); else { S.sel = S.cur = null; R.card.innerHTML = '<div class="sc-empty">Pick a button on the left to get started.</div>'; }
   }
-  const api = { reload: () => load().then(tsLoad), refreshStatus, el: R, state: S, select: id => { const b = S.btns.find(x => x.id === id); b && select(b, false); }, run, closeModal, showTab, tsRefresh, tsState: T, loadHistory, showRun, setTech, destroy() { clearInterval(api._poll); } };
+  const api = { reload: () => load().then(tsLoad), refreshStatus, el: R, state: S, select: id => { const b = S.btns.find(x => x.id === id || String(id).startsWith(x.id + "a")); b && select(b, false, id); }, run, closeModal, showTab, tsRefresh, tsState: T, loadHistory, showRun, setTech, destroy() { clearInterval(api._poll); } };
   try { S.tech = localStorage.getItem(opts.storeKey) || ""; } catch (e) { S.tech = ""; }
   api.ready = load().then(tsLoad).then(async () => { if (techList().length && !techList().includes(S.tech)) await askTechnician(); }).then(refreshStatus).catch(e => { R.banner.hidden = false; R.banner.textContent = "Could not load: " + (e.message || e); });
   if (opts.pollMs) api._poll = setInterval(refreshStatus, opts.pollMs);

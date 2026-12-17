@@ -11,9 +11,11 @@ function globToRe(g, slashSafe) { let r = ""; for (const c of g) { if (c === "*"
 function humanKB(kb) { if (kb === 0) return "0"; const u = ["K", "M", "G", "T"]; let v = kb, i = 0; while (v >= 1024 && i < 3) { v /= 1024; i++; } return v < 10 ? (Math.ceil(v * 10) / 10).toFixed(1) + u[i] : Math.ceil(v) + u[i]; }
 function humanB(b) { if (b < 1024) return String(b); return humanKB(Math.ceil(b / 1024)); }
 
+const FAULT_SCRIPTS = { pass: [], once: ["A"], partial: ["A", "B"], same2: ["A", "A"], always: ["A*"] };
+const FAULT_LABELS = [["pass", "Pass"], ["once", "Fail once (same log), then pass"], ["partial", "Fail, then a different failure, then pass"], ["same2", "Same failure twice, then pass"], ["always", "Always the same failure (escalates)"]];
 class SimServer {
   constructor() {
-    this.settings = { latency: 120, password: "test123", rejectLogins: false, networkDown: false, speed: 1, faults: { rack03: 1, rack05: 2, rack06: 99 }, offline: [] };
+    this.settings = { latency: 120, password: "test123", rejectLogins: false, networkDown: false, speed: 1, faults: { rack03: "once", rack05: "partial", rack06: "always" }, siteConfigured: false };
     this.hostname = "testserver01"; this.user = "tech";
     this.reset();
   }
@@ -43,17 +45,26 @@ class SimServer {
     this.writeFile(fs, "/var/log/syslog", sys.join("\n") + "\n", now - 47000);
     this.writeFile(fs, "/etc/hostname", this.hostname + "\n", now - 86400000 * 200);
     this.writeFile(fs, "/etc/os-release", 'NAME="Ubuntu"\nVERSION="22.04.4 LTS (Jammy Jellyfish)"\n', now - 86400000 * 200);
-    this.fs = fs; this.rnd = rnd; this.bootTime = now - (12 * 86400 + 3 * 3600 + 41 * 60) * 1000;
+    this.fs = fs; this.hw = new Map(); this.faultPos = {}; this.rnd = rnd; this.bootTime = now - (12 * 86400 + 3 * 3600 + 41 * 60) * 1000;
   }
-  // Troubleshooting demo: a unit with faults[unit] = N fails its next N tests (99 = always).
+  // Troubleshooting demo. faults[unit] = a script name (FAULT_SCRIPTS): each test run takes the next step.
+  // "A" = memory ECC failure, "B" = a different failure (PCIe link), "pass" = passes. A step ending in * repeats forever.
   applyFault(unit) {
     const path = "/exports/" + unit + "/results/summary.txt"; if (!this.fs.has(path)) return;
-    const n = this.settings.faults[unit] || 0;
-    if (n > 0) {
-      this.writeFile(null, path, "rack " + unit + "\nresult: FAIL\n");
-      this.appendFile("/exports/" + unit + "/logs/test.log", fmtStamp(new Date()) + " ERROR " + unit + " memtest FAIL: DIMM_A2 uncorrectable ECC error count=" + (3 + Math.floor(this.rnd() * 40)) + "\n");
-      if (n < 99) this.settings.faults[unit] = n - 1;
-    } else this.writeFile(null, path, "rack " + unit + "\nresult: PASS\n");
+    this.faultPos = this.faultPos || {};
+    const scr = FAULT_SCRIPTS[this.settings.faults[unit] || "pass"] || [], pos = this.faultPos[unit] || 0;
+    let step = pos < scr.length ? scr[pos] : (scr.length && scr[scr.length - 1].endsWith("*") ? scr[scr.length - 1] : null);
+    this.faultPos[unit] = pos + 1;
+    if (step) step = step.replace("*", "");
+    const t = fmtStamp(new Date()), lines = [t + " INFO  " + unit + " test start", t + " INFO  " + unit + " fw-check PASS"];
+    if (step === "A") lines.push(t + " ERROR " + unit + " memtest FAIL: DIMM_A2 uncorrectable ECC error count=" + (3 + Math.floor(this.rnd() * 40)));
+    else lines.push(t + " INFO  " + unit + " memtest PASS");
+    if (step === "B") lines.push(t + " ERROR " + unit + " nic-test FAIL: PCIe link degraded on slot 3 (x8, expected x16)");
+    else lines.push(t + " INFO  " + unit + " nic-test PASS");
+    lines.push(t + " INFO  " + unit + " test end: " + (step ? "FAIL" : "PASS"));
+    this.writeFile(null, "/exports/" + unit + "/logs/last_run.log", lines.join("\n") + "\n");
+    this.appendFile("/exports/" + unit + "/logs/test.log", lines.join("\n") + "\n");
+    this.writeFile(null, path, "rack " + unit + "\nresult: " + (step ? "FAIL" : "PASS") + "\n");
   }
   writeFile(fs, path, content, mtime) { (fs || this.fs).set(path, { dir: false, content, size: content.length, mtime: mtime || Date.now() }); }
   appendFile(path, text) { const f = this.fs.get(path); if (f && !f.dir) { f.content += text; f.size = f.content.length; f.mtime = Date.now(); } }
@@ -417,11 +428,319 @@ SimServer.prototype.printf = function (fmt, p, shown) {
   });
 };
 
+/* ======================= Simulated jump-host helper: ~/sctl/sctl =======================
+   A fake site with 2 racks so every Server Console action can be tried. Output follows the real
+   sctl script's format. Faults on purpose: ZT25A105 BMC offline · ZT25A107 old BMC firmware ·
+   ZT25A112 leak on the manifold · ZT25A203 stuck at POST 0xB2 (XGMI hang) · ZT25A109 one NVMe missing. */
+const SITE = (() => {
+  const rows = [];
+  ["RK25A01", "RK25A02"].forEach((rack, ri) => {
+    const r = ri + 1;
+    for (let s = 1; s <= 18; s++) rows.push({ rack, slot: s, type: "compute", sn: "ZT25A" + r + pad2(s), bmc: "10.10." + r + "." + (10 + s), os: "10.20." + r + "." + (10 + s), mac: "aa:bb:cc:0" + r + ":00:" + pad2(s) });
+    [19, 20].forEach((s, k) => rows.push({ rack, slot: s, type: "switch", sn: "ZTSW" + r + pad2(k + 1), bmc: "10.10." + r + "." + (10 + s), os: "10.20." + r + "." + (10 + s), mac: "aa:bb:cc:0" + r + ":01:" + pad2(k + 1) }));
+    rows.push({ rack, slot: 21, type: "pmc", sn: "ZTPMC" + r, bmc: "10.10." + r + ".250", os: "", mac: "aa:bb:cc:0" + r + ":02:01" });
+  });
+  return rows;
+})();
+const SCTL_HELP = [["ips", "SERVER", "BMC, OS and USB-drive IPs [1]"], ["fru", "SERVER ipmi|redfish|both", "FRU data [8]"], ["fru85", "SERVER", "FRU 85 Board Extra [56]"], ["cpu-rev", "SERVER", "CPU revision / stepping [22]"], ["cfgowner", "SERVER", "CFGOWNER BIOS attribute [34]"], ["rf-discover", "SERVER", "Redfish resources [31]"], ["scan", "assembly|offline SERVER", "Assembly / offline scan [6][7]"], ["sensors", "SERVER ipmi|redfish|both", "Sensors [5]"], ["leak", "SERVER", "Leak detection [23]"], ["leak-watch", "SECONDS SERVERS...", "Leak monitoring [30]"], ["eam-state", "SERVER", "EAM state [24]"], ["eam-thermal", "SERVER", "EAM thermal [25]"], ["amc", "SERVER", "AMC status [26]"], ["power", "SERVER status|on|off|soft|dc-cycle|ac-cycle", "Power [13]"], ["power-multi", "OP SERVERS...", "Power many servers [47][48]"], ["bmc-reset", "SERVER", "BMC cold reset [19]"], ["amc-reset", "SERVER", "AMC reset [20]"], ["boot-show", "SERVER", "Boot options [12]"], ["boot-set", "SERVER TARGET Once|Continuous", "Change boot device [12]"], ["boot-bios", "SERVER next|now", "Boot to BIOS setup [55]"], ["nopost", "SERVER", "No-POST diagnostics [9]"], ["postcodes", "SERVER COUNT", "POST codes / XGMI hang [28]"], ["ztsa701", "check|apply SERVERS...", "OCI BIOS setting ZTSA-701 [57][58][59]"], ["fw-list", "SERVER", "Firmware versions [4]"], ["fw-update", "SERVER COMPONENT/IMAGE", "Firmware update BMC/BIOS/CPLD/AMC [15][16]"], ["rack-fw-update", "RACK pmc|psu/IMAGE", "PMC / PSU update [17][18]"], ["fw-inband", "SERVER", "In-band update commands [32]"], ["cpld-dump", "SERVER", "CPLD dump [14]"], ["cpld-compare", "SERVER [SERVER2]", "Compare CPLD dumps [33]"], ["asiccc", "SERVERS...", "asiccc FW/driver check [60]"], ["console", "SERVER LINES once|follow", "Server STDOUT (host console) [2]"], ["bmc-journal", "SERVER boot|errors|latest LINES", "BMC journal [10]"], ["amc-journal", "SERVER LINES", "AMC journal [11]"], ["cper-get", "SERVER", "Download AMC CPER files [35]"], ["cper-decode", "SERVER", "Decode CPER files [36]"], ["eam-logs", "SERVER", "Collect EAM logs [37]"], ["ainic", "SERVER", "AINIC (Vulcano) cards [27]"], ["ainic-diag", "SERVER", "AINIC full diagnostics [38]"], ["i2c", "SERVER list|BUS", "I2C devices [21]"], ["autorun", "SERVER", "Start autorun [3]"], ["autorun-log", "SERVER LINES", "Follow autorun log [3]"], ["test-route", "SERVER", "Test route [29]"], ["rackscan", "RACK", "Rack scan [40]"], ["rack-trays", "RACK", "Node / switch trays [45]"], ["rack-power", "RACK", "Rack PMC / PSU [41]"], ["rack-switches", "RACK", "Rack switch trays [42]"], ["arc-json", "RACK", "Create ARC json [43]"], ["rack-nvme", "RACK", "NVMe of all servers in rack [44]"], ["rack-ac-cycle", "RACK", "AC cycle whole rack [46]"], ["switch-ac-cycle", "OS_IPS...", "AC cycle switch trays [49]"], ["status", "SERVERS...", "Latest status of servers [39]"], ["ips-multi", "SERVERS...", "Server IPs [52]"], ["fw-multi", "SERVERS...", "Server firmware, mismatches marked [53]"], ["drivers-multi", "SERVERS...", "Server drivers, mismatches marked [54]"], ["selftest", "", "Check this helper's setup"], ["help", "", "This list [61]"]];
+const SITE_ENV = { ZTSA701_ATTRS: '{"SmtMode":"Disabled","XgmiSpeed":"32G"} (example)', XGMI_HANG_CODES: "0xB2 0xB3 (example)", AMC_JOURNAL_CMD: "ssh root@amc journalctl --no-pager -n {N}", CPLD_DUMP_CMD: "cpldtool dump (example)", EAM_LOG_CMD: "eamtool logs (example)", AINIC_DIAG_CMD: "nicctl show card (example)", AUTORUN_CMD: "/opt/autorun/run.sh (example)", TEST_ROUTE_CMD: "mes-route {SN} (example)", ASICCC_CMD: "/opt/asiccc/asiccc --bmc {BMC} (example)", INBAND_UPDATE_CMDS: "sudo amd-fwupd --all (example)", SCAN_DIR: "/data/scans (example)" };
+
+function simHw(sim, sn) {
+  sim.hw = sim.hw || new Map();
+  if (!sim.hw.has(sn)) {
+    const odd = sn === "ZT25A107";
+    sim.hw.set(sn, { power: "on", boot: sn === "ZT25A203" ? "PCIResourceConfigStarted" : "OSRunning", override: ["None", "Disabled"],
+      fw: { bmc_active: odd ? "2.14.0" : "2.15.0", bios_active: "1.3.0", hpm_cpld: "0x0D", lbb_cpld: "0x05", amc: "1.0.0" },
+      bios: { CfgOwner: "OCI", SmtMode: "Enabled", XgmiSpeed: "32G" }, pending: {}, cper: false });
+  }
+  return sim.hw.get(sn);
+}
+function sctlErr(ctx, msg, code) { ctx.err("ERROR: " + msg + "\n"); ctx.code = code; }
+function sctlResolve(id, asOs) {
+  const l = String(id || "").toLowerCase();
+  const r = SITE.find(x => x.sn.toLowerCase() === l || x.bmc === id || x.os === id);
+  if (r) return Object.assign({}, r);
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(id)) return { rack: "", slot: "", type: "", sn: id, bmc: asOs ? "" : id, os: asOs ? id : "", unknownIp: true };
+  return null;
+}
+function sctlTargets(items) {
+  const out = [];
+  items.forEach(x => { if (x.startsWith("rack:")) SITE.filter(r => r.rack === x.slice(5) && r.type === "compute").forEach(r => out.push(r.sn)); else out.push(x); });
+  return [...new Set(out)];
+}
+function sctlTable(rows, head) {
+  const all = [head].concat(rows.map(r => r.map(String))); const w = head.map((_, i) => Math.max(...all.map(r => (r[i] || "").length)));
+  return all.map((r, n) => r.map((c, i) => (c || "").padEnd(w[i])).join("  ").trimEnd() + (n === 0 ? "\n" + w.map(x => "-".repeat(x)).join("  ") : "")).join("\n") + "\n";
+}
+
+CMDS["~/sctl/sctl"] = async function* (args, stdin, ctx) {
+  const sim = this, cfgd = !!sim.settings.siteConfigured, act = args[0] || "help", a = args.slice(1);
+  const hr = t => "\n== " + t + " ==\n";
+  const show = c => "$ " + c + "\n";
+  const ipmi = (T, c) => show("ipmitool -I lanplus -H " + T.bmc + " -U root -E " + c);
+  const rf = (T, m, p, b) => "[redfish] " + m + " https://" + T.bmc + p + (b ? "  " + b : "") + "\n";
+  const who = T => T.sn + "  (rack " + (T.rack || "-") + ", slot " + (T.slot || "-") + ", BMC " + (T.bmc || "-") + ", OS " + (T.os || "-") + ")";
+  const bmcDown = T => T.sn === "ZT25A105" || (sim.settings.offline || []).includes(T.rack);
+  const notconf = (v, what) => { ctx.code = 4; return "NOT CONFIGURED: " + what + "\nSet " + v + " in /home/tech/sctl/sctl.env (ask the engineer who owns the old menu script for the exact command), then run \"sctl selftest\".\n"; };
+  const one = (id, asOs) => { const T = sctlResolve(id, asOs); if (!T) { sctlErr(ctx, "Server '" + id + "' was not found in the rack scans (/home/tech/sctl/rackscans) or inventory. Run Rack operations > Get rack scan, or check the serial.", 2); return null; } if (T.unknownIp) ctx.err("WARNING: " + id + " is not in the rack scans/inventory - using it as the " + (asOs ? "OS" : "BMC") + " IP.\n"); return T; };
+  const needBmc = T => { if (bmcDown(T)) { ctx.err("ERROR: no Redfish answer from " + T.bmc + " (timed out)\n"); ctx.code = 3; return false; } return true; };
+  const wait = ms => ctx.sleep(ms);
+  const rackRows = r => SITE.filter(x => x.rack === r);
+  const each = async function* (items, fn) {
+    const list = sctlTargets(items); let n = 0, bad = 0;
+    if (!list.length) { sctlErr(ctx, "No servers given.", 2); return; }
+    for (const t of list) { n++; yield "\n### [" + n + "/" + list.length + "] " + t + "\n"; const T = sctlResolve(t); if (!T) { yield "ERROR: Server '" + t + "' was not found in the rack scans.\n"; bad++; continue; } const r = yield* fn(T); if (r === false) bad++; await wait(120); }
+    yield "\n" + (n - bad) + " of " + n + " OK, " + bad + " failed\n"; ctx.code = bad ? 1 : 0;
+  };
+  const S = id => { const T = one(id); return T; };
+  let T;
+  switch (act) {
+    case "help": yield "Usage: sctl ACTION ARGS   (Server Console calls these for you)\n\n" + SCTL_HELP.map(([n, ar, d]) => "  " + n.padEnd(16) + ar.padEnd(44) + d).join("\n") + "\n"; return;
+    case "version": yield "sctl 1.0.0\n"; return;
+    case "selftest":
+      yield hr("sctl 1.0.0 on " + sim.hostname + " as tech") + "  settings file: /home/tech/sctl/sctl.env (found)\n" + hr("Tools") + ["ipmitool", "python3", "curl", "ssh", "sshpass", "column", "ping", "sha256sum", "nvme"].map(t => "  " + t.padEnd(12) + "/usr/bin/" + t).join("\n") + "\n  cper-convert MISSING\n";
+      yield hr("Data") + "  BMC user/password : root / set\n  OS login          : root via key /home/tech/.ssh/id_ed25519\n  rack scans        : /home/tech/sctl/rackscans (2 files)\n  firmware images   : /home/tech/sctl/firmware\n      bmc/obmc-2.15.0.tar\n      bios/bios-1.3.0.bin\n      hpm_cpld/hpm-cpld-0x0D.jed\n      lbb_cpld/lbb-cpld-0x05.jed\n";
+      yield hr("Site settings still empty (those actions will say NOT CONFIGURED)") + (cfgd ? "  none\n" : Object.keys(SITE_ENV).map(k => "  " + k).join("\n") + "\n"); return;
+    case "ips":
+      if (!(T = S(a[0]))) return;
+      yield hr("Server " + who(T)) + "  BMC " + T.bmc.padEnd(16) + " " + (bmcDown(T) ? "DOWN" : "up") + "\n  OS  " + (T.os || "-").padEnd(16) + " " + (T.os ? (sim.hw && simHw(sim, T.sn).power === "off" ? "DOWN" : "up") : "") + "\n";
+      if (bmcDown(T)) { yield hr("BMC network") + ipmi(T, "lan print 1") + "Error: Unable to establish IPMI v2 / RMCP+ session\n"; ctx.code = 3; return; }
+      await wait(400); yield hr("BMC network") + ipmi(T, "lan print 1") + "IP Address Source       : DHCP Address\nIP Address              : " + T.bmc + "\nSubnet Mask             : 255.255.0.0\nMAC Address             : " + T.mac + "\nDefault Gateway IP      : 10.10.0.1\n";
+      await wait(400); yield hr("OS network and USB drive") + show("ssh root@" + T.os + " 'hostname; ip -br -4 addr show ...; lsblk -d -o NAME,TRAN,SIZE,MODEL,SERIAL ...'") + "node-" + T.sn.toLowerCase() + "\nens1f0np0        UP             " + T.os + "/16\n\nUSB drives:\nNAME TRAN   SIZE MODEL            SERIAL\nsda  usb   28.9G Ultra USB 3.0    4C530001\n\nUSB network (BMC host interface):\n  usb0             UP             169.254.0.2/16\n"; return;
+    case "fru":
+      if (!(T = S(a[0])) || !needBmc(T)) return; yield hr("FRU of " + who(T));
+      if (a[1] !== "redfish") { await wait(300); yield hr("IPMI") + ipmi(T, "fru print") + "FRU Device Description : Builtin FRU Device (ID 0)\n Chassis Type          : Rack Mount Chassis\n Board Mfg             : ZT Systems\n Board Product         : Compute Tray\n Board Serial          : B" + T.sn.slice(2) + "\n Product Serial        : " + T.sn + "\n Product Part Number   : 900-25A-0001\n"; }
+      if (a[1] !== "ipmi") { await wait(300); yield hr("Redfish") + rf(T, "GET", "/redfish/v1/Systems/system") + "  Manufacturer   ZT Systems\n  Model          Compute Tray\n  SerialNumber   " + T.sn + "\n  PartNumber     900-25A-0001\n  BiosVersion    " + simHw(sim, T.sn).fw.bios_active + "\n  PowerState     " + (simHw(sim, T.sn).power === "on" ? "On" : "Off") + "\n  Health         OK\n\n" + sctlTable([["chassis", "RackMount", "Compute Tray", T.sn, "900-25A-0001", "OK"], ["ubb", "Module", "GPU Baseboard", "U" + T.sn.slice(2), "900-25A-0100", "OK"]], ["Chassis", "Type", "Model", "Serial", "Part number", "Health"]); }
+      return;
+    case "fru85":
+      if (!(T = S(a[0])) || !needBmc(T)) return; await wait(300);
+      yield hr("FRU 85 of " + who(T)) + ipmi(T, "fru print 85") + "FRU Device Description : FRU_85 (ID 85)\n Board Mfg Date        : Mon Sep  1 08:00:00 2026\n Board Mfg             : ZT Systems\n Board Product         : LBB\n Board Serial          : L" + T.sn.slice(2) + "\n Board Extra           : REV-B\n Board Extra           : PCBA-25A-7701\n" + hr("Board Extra fields") + " Board Extra           : REV-B\n Board Extra           : PCBA-25A-7701\n"; return;
+    case "cpu-rev":
+      if (!(T = S(a[0])) || !needBmc(T)) return; await wait(300);
+      yield hr("CPU revision of " + who(T)) + rf(T, "GET", "/redfish/v1/Systems/system/Processors") + sctlTable([["cpu0", "CPU", "AMD EPYC 9575F", "0x1A", "0x11", "0x0", "0xb101021", "OK"], ["cpu1", "CPU", "AMD EPYC 9575F", "0x1A", "0x11", "0x0", "0xb101021", "OK"]], ["Id", "Type", "Model", "Family", "Model#", "Stepping", "Microcode", "Health"]);
+      yield hr("From the OS") + show("ssh root@" + T.os + " 'lscpu | grep -E ...'") + "Model name:            AMD EPYC 9575F 64-Core Processor\nCPU family:            26\nModel:                 17\nStepping:              0\nSocket(s):             2\nmicrocode\t: 0xb101021\n"; return;
+    case "cfgowner":
+      if (!(T = S(a[0])) || !needBmc(T)) return; await wait(300);
+      yield hr("CFGOWNER on " + who(T)) + rf(T, "GET", "/redfish/v1/Systems/system/Bios") + "  CfgOwner                                 OCI\n"; return;
+    case "rf-discover":
+      if (!(T = S(a[0])) || !needBmc(T)) return; await wait(500);
+      yield hr("Redfish service of " + who(T)) + rf(T, "GET", "/redfish/v1") + "  Redfish 1.17.0  vendor=OpenBMC  product=Compute Tray  UUID=" + T.mac.replace(/:/g, "") + "-0000\n  AccountService         /redfish/v1/AccountService\n  Chassis                /redfish/v1/Chassis  [3]\n      /redfish/v1/Chassis/chassis\n      /redfish/v1/Chassis/ubb\n      /redfish/v1/Chassis/eam0\n  Managers               /redfish/v1/Managers  [2]\n      /redfish/v1/Managers/bmc\n      /redfish/v1/Managers/amc0\n  SessionService         /redfish/v1/SessionService\n  Systems                /redfish/v1/Systems  [1]\n      /redfish/v1/Systems/system\n  TaskService            /redfish/v1/TaskService\n  UpdateService          /redfish/v1/UpdateService\n"; return;
+    case "scan":
+      if (!(T = S(a[1]))) return;
+      yield hr(a[0][0].toUpperCase() + a[0].slice(1) + " scan for " + who(T));
+      if (!cfgd) { yield notconf("SCAN_CMD_" + a[0] + " or SCAN_DIR", "where the " + a[0] + " scan records come from"); return; }
+      yield show("cat /data/scans/" + a[0] + "/" + T.sn + "_20261201.txt") + "serial=" + T.sn + "\nstation=" + (a[0] === "assembly" ? "ASM-03" : "OFL-01") + "\nresult=PASS\nparts=CPU0,CPU1,DIMM x24,AINIC x2,NVMe x8\n(example output - TestLab)\n"; return;
+    case "sensors": {
+      if (!(T = S(a[0])) || !needBmc(T)) return; yield hr("Sensors of " + who(T));
+      const hot = T.sn === "ZT25A112";
+      if (a[1] !== "redfish") { await wait(400); yield hr("IPMI (sdr elist)") + ipmi(T, "sdr elist") + "CPU0_Temp        | 31h | ok  |  3.1 | 54 degrees C\nCPU1_Temp        | 32h | ok  |  3.2 | 57 degrees C\nEAM0_Temp        | 33h | ok  |  7.1 | " + (hot ? 88 : 61) + " degrees C\nInlet_Temp       | 34h | ok  |  7.2 | 24 degrees C\nLeak_Manifold    | 40h | " + (hot ? "cr " : "ok ") + " |  7.3 | " + (hot ? "0x01" : "0x00") + "\nPSU0_Power       | 50h | ok  | 10.1 | 812 Watts\n"; }
+      if (a[1] !== "ipmi") { await wait(500); const rows = [["chassis", "CPU0 Temp", "54 Cel", "OK", ""], ["chassis", "CPU1 Temp", "57 Cel", "OK", ""], ["eam0", "EAM0 Temp", (hot ? 88 : 61) + " Cel", hot ? "Warning" : "OK", hot ? "<-- CHECK" : ""], ["chassis", "Inlet Temp", "24 Cel", "OK", ""], ["chassis", "PSU0 Power", "812 W", "OK", ""]]; yield hr("Redfish") + rf(T, "GET", "/redfish/v1/Chassis") + sctlTable(rows, ["Chassis", "Sensor", "Reading", "Health", ""]) + "\n  " + rows.length + " sensors, " + (hot ? 1 : 0) + " not OK\n"; ctx.code = hot ? 1 : 0; }
+      return; }
+    case "leak": {
+      if (!(T = S(a[0])) || !needBmc(T)) return; await wait(500); const leak = T.sn === "ZT25A112";
+      yield hr("Leak detection on " + who(T)) + rf(T, "GET", "/redfish/v1/Chassis") + sctlTable([["chassis", "ColdPlate0", "OK", "OK"], ["chassis", "ColdPlate1", "OK", "OK"], ["chassis", "Manifold", leak ? "Critical" : "OK", leak ? "Critical" : "OK"]], ["Chassis", "Detector", "State", "Health"]) + "\n  " + (leak ? "LEAK DETECTED: chassis:Manifold=Critical" : "No leak: all 3 detectors OK") + "\n";
+      yield hr("IPMI leak sensors") + show("ipmitool ... sdr elist | grep -i leak") + "Leak_Manifold    | 40h | " + (leak ? "cr " : "ok ") + " |  7.3 | " + (leak ? "0x01" : "0x00") + "\n"; ctx.code = leak ? 1 : 0; return; }
+    case "leak-watch": {
+      const iv = +a[0], list = sctlTargets(a.slice(1)); if (!list.length) return sctlErr(ctx, "No servers given.", 2);
+      yield "Watching " + list.length + " server(s) every " + iv + "s. Changes are printed; a heartbeat every 10 rounds. Press Stop to end.\n";
+      const last = {}; let round = 0;
+      for (;;) { round++; for (const t of list) { const X = sctlResolve(t); const r = !X ? "ERROR: Server '" + t + "' was not found in the rack scans." : bmcDown(X) ? "ERROR: no Redfish answer from " + X.bmc + " (timed out)" : X.sn === "ZT25A112" && round >= 2 ? "LEAK chassis:Manifold=Critical" : "OK (3 detectors)"; if (last[t] !== r) { yield new Date().toTimeString().slice(0, 8) + "  " + t.padEnd(22) + " " + r + "\n"; last[t] = r; } }
+        if (round % 10 === 0) yield new Date().toTimeString().slice(0, 8) + "  (still watching, round " + round + ")\n"; await wait(Math.min(iv, 3) * 1000); } }
+    case "eam-state":
+      if (!(T = S(a[0])) || !needBmc(T)) return; await wait(400);
+      yield hr("EAM state on " + who(T)) + sctlTable([["/redfish/v1/Chassis/eam0", "EAM 0", "On", "Enabled", "OK", "3.2.1"], ["/redfish/v1/Chassis/eam1", "EAM 1", "On", "Enabled", "OK", "3.2.1"]], ["Resource", "Name", "Power", "State", "Health", "Firmware"]) + hr("IPMI EAM sensors") + "EAM0_Status      | 41h | ok  |  7.1 | Device Present\nEAM1_Status      | 42h | ok  |  7.2 | Device Present\n"; return;
+    case "eam-thermal": {
+      if (!(T = S(a[0])) || !needBmc(T)) return; await wait(400); const hot = T.sn === "ZT25A112";
+      yield hr("EAM temperatures on " + who(T)) + sctlTable([["eam0", "EAM0 Temp", (hot ? 88 : 61) + " Cel", hot ? "Warning" : "OK", hot ? "<-- CHECK" : ""], ["eam1", "EAM1 Temp", "59 Cel", "OK", ""]], ["Chassis", "Sensor", "Reading", "Health", ""]) + "\n  2 sensors, " + (hot ? 1 : 0) + " not OK\n" + hr("IPMI") + "EAM0 Temp        | 33h | ok  |  7.1 | " + (hot ? 88 : 61) + " degrees C\nEAM1 Temp        | 34h | ok  |  7.2 | 59 degrees C\n"; ctx.code = hot ? 1 : 0; return; }
+    case "amc":
+      if (!(T = S(a[0])) || !needBmc(T)) return; await wait(300);
+      yield hr("AMC on " + who(T)) + rf(T, "GET", "/redfish/v1/Managers/amc0") + "  Id               amc0\n  Name             AMC\n  ManagerType      ManagementController\n  FirmwareVersion  " + simHw(sim, T.sn).fw.amc + "\n  PowerState       On\n  Status           Enabled / OK\n"; return;
+    case "power": {
+      if (!(T = S(a[0]))) return; const op = a[1], H = simHw(sim, T.sn); yield hr("Power " + op + ": " + who(T));
+      if (bmcDown(T)) { yield ipmi(T, "chassis power " + op) + "Error: Unable to establish IPMI v2 / RMCP+ session\n"; ctx.code = 3; return; }
+      await wait(400);
+      if (op === "status") { yield ipmi(T, "chassis power status") + "Chassis Power is " + H.power + "\n  Health OK, BootProgress " + (H.power === "on" ? H.boot : "None") + "\n"; return; }
+      if (op === "ac-cycle") { yield rf(T, "POST", "/redfish/v1/Chassis/chassis/Actions/Chassis.Reset", '{"ResetType": "PowerCycle"}') + "  Chassis.Reset PowerCycle accepted\n"; H.power = "on"; if (!(sim._nowait)) { await wait(1500); yield "Waiting for " + T.bmc + " to answer ping (max 600s)...... - up after 95s\n"; } return; }
+      const word = { on: "Up/On", off: "Down/Off", soft: "Soft", "dc-cycle": "Cycle" }[op]; if (!word) return sctlErr(ctx, "unknown power operation '" + op + "'", 2);
+      yield ipmi(T, "chassis power " + (op === "dc-cycle" ? "cycle" : op)) + "Chassis Power Control: " + word + "\n"; H.power = op === "off" || op === "soft" ? "off" : "on"; return; }
+    case "power-multi": {
+      const op = a[0]; sim._nowait = true; let bad = 0, n = 0; const list = sctlTargets(a.slice(1));
+      try { for (const t of list) { n++; yield "\n### [" + n + "/" + list.length + "] " + t + "\n"; const sub = this.ctx(ctx.job, x => ctx.err(x)); sub.err = x => ctx.err(x); yield* CMDS["~/sctl/sctl"].call(this, ["power", t, op], null, sub); if (sub.code) bad++; await wait(300); } } finally { sim._nowait = false; }
+      yield "\n" + (n - bad) + " of " + n + " OK, " + bad + " failed\n";
+      if (op === "ac-cycle" || op === "dc-cycle") { yield "\nWaiting 90s, then checking every server once:\n"; await wait(1500); const sub = this.ctx(ctx.job, x => ctx.err(x)); yield* CMDS["~/sctl/sctl"].call(this, ["status"].concat(a.slice(1)), null, sub); }
+      ctx.code = bad ? 1 : 0; return; }
+    case "bmc-reset":
+      if (!(T = S(a[0])) || !needBmc(T)) return; yield hr("BMC cold reset: " + who(T)) + ipmi(T, "mc reset cold") + "Sent cold reset command to MC\n"; await wait(1500); yield "Waiting for " + T.bmc + " to answer ping (max 600s)........ - up after 140s\n"; return;
+    case "amc-reset":
+      if (!(T = S(a[0])) || !needBmc(T)) return; await wait(400); yield hr("AMC reset: " + who(T)) + rf(T, "POST", "/redfish/v1/Managers/amc0/Actions/Manager.Reset", '{"ResetType": "GracefulRestart"}') + "  Reset requested for /redfish/v1/Managers/amc0\n"; return;
+    case "boot-show": case "boot-set": case "boot-bios": {
+      if (!(T = S(a[0])) || !needBmc(T)) return; const H = simHw(sim, T.sn);
+      if (act === "boot-set") { H.override = [a[1], a[2]]; yield hr("Set boot " + a[1] + " (" + a[2] + ") on " + who(T)) + rf(T, "PATCH", "/redfish/v1/Systems/system", JSON.stringify({ Boot: { BootSourceOverrideTarget: a[1], BootSourceOverrideEnabled: a[2] } })); }
+      else if (act === "boot-bios") { H.override = ["BiosSetup", "Once"]; yield hr("Boot to BIOS setup: " + who(T)) + rf(T, "PATCH", "/redfish/v1/Systems/system", '{"Boot": {"BootSourceOverrideTarget": "BiosSetup", "BootSourceOverrideEnabled": "Once"}}'); }
+      else yield hr("Boot options of " + who(T)) + ipmi(T, "chassis bootparam get 5") + "Boot parameter version: 1\nBoot parameter 5 is valid/unlocked\nBoot parameter data: " + (H.override[0] === "None" ? "0000000000" : "a004000000") + "\n\n";
+      await wait(300);
+      if (act !== "boot-bios" || true) yield rf(T, "GET", "/redfish/v1/Systems/system") + "  BootSourceOverrideTarget       " + H.override[0] + "\n  BootSourceOverrideEnabled      " + H.override[1] + "\n  BootSourceOverrideMode         UEFI\n  BootOrder                      Boot0003, Boot0001, Boot0000\n  Allowed targets                None, Pxe, Hdd, Usb, BiosSetup\n";
+      if (act === "boot-bios") { if (a[1] === "now") { yield ipmi(T, "chassis power " + (H.power === "on" ? "cycle" : "on")) + "Chassis Power Control: " + (H.power === "on" ? "Cycle" : "Up/On") + "\n"; H.power = "on"; } else yield "  Takes effect at the next reboot.\n"; }
+      return; }
+    case "nopost": case "postcodes": {
+      if (!(T = S(a[0])) || !needBmc(T)) return; const H = simHw(sim, T.sn), hang = T.sn === "ZT25A203";
+      const codes = hang ? ["0x01", "0x19", "0x2B", "0x4F", "0xB0", "0xB2", "0xB2", "0xB2"] : ["0x01", "0x19", "0x2B", "0x4F", "0xB0", "0xB4", "0xE0", "0xAA"];
+      const n = act === "postcodes" ? Math.min(+a[1] || 30, codes.length) : codes.length;
+      const pc = () => { const hangs = cfgd ? ["0xb2", "0xb3"] : []; let s = rf(T, "GET", "/redfish/v1/Systems/system/LogServices/PostCodes/Entries") + "  Boot cycle 4: " + codes.length + " codes, showing the last " + n + "\n";
+        codes.slice(-n).forEach((c, i) => (s += "  2026-12-15T10:0" + i + ":0" + i + "Z       " + c.padEnd(8) + " " + (hangs.includes(c.toLowerCase()) ? "<-- XGMI hang code" : "") + "\n")); const lc = codes[codes.length - 1];
+        s += "\n" + (!cfgd ? "  Last POST code: " + lc + ".  XGMI_HANG_CODES is empty in sctl.env, so no verdict.\n" : hangs.includes(lc.toLowerCase()) ? "  VERDICT: stuck at " + lc + " = XGMI hang signature.\n" : "  VERDICT: last POST code " + lc + " is not an XGMI hang code.\n");
+        return { s, hung: cfgd && hangs.includes(lc.toLowerCase()) }; };
+      if (act === "postcodes") { await wait(500); const r = pc(); yield hr("POST codes of " + who(T)) + r.s; ctx.code = r.hung ? 1 : 0; return; }
+      yield hr("No-POST diagnostics: " + who(T)) + "  BMC ping: up\n"; await wait(300);
+      yield hr("Chassis status") + ipmi(T, "chassis status") + "System Power         : " + H.power + "\nPower Overload       : false\nMain Power Fault     : false\nLast Power Event     : command\n";
+      yield hr("Redfish health / power / boot progress") + "  Health " + (hang ? "Warning" : "OK") + "\n  Power " + (H.power === "on" ? "On" : "Off") + "\n  BootProgress " + H.boot + "\n"; await wait(400);
+      yield hr("Last POST codes") + pc().s; await wait(300);
+      yield hr("Last 25 SEL entries") + ipmi(T, "sel elist last 25") + "   1 | 12/15/2026 | 09:58:40 | System Event #0x01 | Timestamp Clock Sync | Asserted\n" + (hang ? "   2 | 12/15/2026 | 10:04:12 | Processor CPU0_Status | IERR | Asserted\n" : "");
+      yield hr("BMC errors since BMC boot") + show("ssh root@" + T.bmc + " 'journalctl --no-pager -b -p err -n 40'") + (hang ? "Dec 15 10:04:12 bmc host-monitor[812]: Host boot stalled at POST 0xB2 for 300s\n" : "-- No entries --\n");
+      yield "\nRead it like this: power off -> try Power on; BootProgress stuck / same POST code -> see POST codes; SEL CPU/memory errors -> reseat/replace that part.\n"; return; }
+    case "ztsa701": {
+      if (!cfgd) { yield notconf("ZTSA701_ATTRS", "the BIOS attribute(s) and value(s) that ZTSA-701 requires, as JSON"); return; }
+      const mode = a[0], want = { SmtMode: "Disabled", XgmiSpeed: "32G" };
+      yield* each(a.slice(1), async function* (X) { if (bmcDown(X)) { yield "ERROR: no Redfish answer from " + X.bmc + " (timed out)\n"; return false; } const H = simHw(sim, X.sn);
+        if (mode === "apply") { yield rf(X, "PATCH", "/redfish/v1/Systems/system/Bios/Settings", JSON.stringify({ Attributes: want })); Object.assign(H.pending, want); }
+        let bad = 0; for (const k of Object.keys(want)) { const c = H.bios[k], p = H.pending[k], st = c === want[k] ? "OK" : p === want[k] ? "PENDING (applies at next reboot)" : "WRONG"; if (st === "WRONG") bad++; yield "  " + k.padEnd(36) + " want=" + want[k].padEnd(12) + " now=" + c.padEnd(12) + " " + st + "\n"; }
+        return bad === 0; });
+      if (mode === "apply") yield "BIOS settings apply at the next reboot of each server (Power & resets > DC cycle).\n"; return; }
+    case "fw-list": {
+      if (!(T = S(a[0])) || !needBmc(T)) return; await wait(500); const H = simHw(sim, T.sn);
+      yield hr("Firmware of " + who(T)) + rf(T, "GET", "/redfish/v1/UpdateService/FirmwareInventory") + sctlTable(Object.entries(H.fw).map(([k, v]) => [k, k, v, "True", "OK"]), ["Id", "Name", "Version", "Updateable", "Health"]) + "\n" + ipmi(T, "mc info") + "Firmware Revision         : " + H.fw.bmc_active.split(".").slice(0, 2).join(".") + "\n"; return; }
+    case "fw-update": case "rack-fw-update": {
+      const rel = a[1], comp = rel.split("/")[0];
+      if (act === "fw-update") { if (!(T = S(a[0])) || !needBmc(T)) return; } else { const p = rackRows(a[0]).find(x => x.type === "pmc"); if (!p) return sctlErr(ctx, "Rack " + a[0] + " has no 'pmc' entry in its rack scan.", 2); T = Object.assign({}, p); }
+      const have = ["bmc/obmc-2.15.0.tar", "bios/bios-1.3.0.bin", "hpm_cpld/hpm-cpld-0x0D.jed", "lbb_cpld/lbb-cpld-0x05.jed", "amc/amc-1.0.0.tar", "pmc/pmc-1.1.bin", "psu/psu-2.0.hex"];
+      if (!have.includes(rel)) return sctlErr(ctx, "Firmware image '" + rel + "' not found in /home/tech/sctl/firmware. Copy it there or fix the image list in config.json.", 2);
+      yield hr(act === "fw-update" ? "Update " + comp + " on " + who(T) : "Update " + comp + " through the power shelf controller " + T.bmc + " (rack " + T.rack + ")") + "  Image  /home/tech/sctl/firmware/" + rel + "\n  Size   " + (33554432 + rel.length * 4099) + " bytes\n  SHA256 9f2c41d0a8e7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1\n";
+      if (comp === "bios" && simHw(sim, T.sn).power === "on") ctx.err("WARNING: host is ON - many BMCs only flash BIOS with the host off (Power & resets > Power off).\n");
+      yield hr("Updating") + rf(T, "GET", "/redfish/v1/UpdateService") + "[redfish] POST https://" + T.bmc + "/redfish/v1/UpdateService/update  multipart UpdateParameters={} UpdateFile=" + rel.split("/")[1] + "\n";
+      for (const p of [0, 12, 35, 61, 88, 100]) { await wait(700); yield "  " + new Date().toTimeString().slice(0, 8) + "  " + (p < 100 ? "Running " : "Completed ") + p + "%\n"; }
+      yield "   - Image " + rel.split("/")[1] + " activated\n\n  Update FINISHED\n";
+      if (act === "fw-update") { const v = { bmc: ["bmc_active", "2.15.0"], bios: ["bios_active", "1.3.0"], hpm_cpld: ["hpm_cpld", "0x0D"], lbb_cpld: ["lbb_cpld", "0x05"], amc: ["amc", "1.0.0"] }[comp]; if (v) simHw(sim, T.sn).fw[v[0]] = v[1]; if (comp === "bmc") { await wait(800); yield "Waiting for " + T.bmc + " to answer ping (max 900s)...... - up after 160s\n"; } }
+      return; }
+    case "fw-inband":
+      if (!(T = S(a[0]))) return; yield hr("In-band update commands for " + who(T));
+      if (!cfgd) { yield notconf("INBAND_UPDATE_CMDS", "the in-band (from the OS) update commands, ; separated"); return; }
+      yield "Run these ON THE SERVER OS (" + T.os + "). Nothing is run by this button:\n\n  sudo amd-fwupd --all (example)\n" + hr("Current OS versions") + "6.8.0-45-generic\n6.4.1\n6.10.5\n"; return;
+    case "cpld-dump": case "cpld-compare": {
+      if (!(T = S(a[0]))) return; yield hr((act === "cpld-dump" ? "CPLD dump of " : "CPLD compare: ") + who(T));
+      if (!cfgd) { yield notconf("CPLD_DUMP_CMD", "the command that dumps the CPLD registers on the BMC"); return; }
+      if (!needBmc(T)) return; await wait(500); const dump = sn => "0x00: 0d 05 a1 00 ff 3c 00 00\n0x08: 11 " + (sn === "ZT25A107" ? "40" : "00") + " 00 00 7e 00 00 01\n";
+      if (act === "cpld-dump") { yield show("ssh root@" + T.bmc + " 'cpldtool dump (example)'") + dump(T.sn) + "\nSaved: /home/tech/sctl-collect/" + T.sn + "/cpld/20261215-101500.txt\n"; return; }
+      const other = a[1] ? sctlResolve(a[1]) : null; if (a[1] && !other) return sctlErr(ctx, "Server '" + a[1] + "' was not found in the rack scans.", 2);
+      const lab = other ? other.sn : "golden", A1 = dump(T.sn), B1 = dump(other ? other.sn : "golden");
+      yield show("diff -u .../" + T.sn + "/cpld/20261215-101500.txt " + (other ? ".../" + other.sn + "/cpld/20261215-101501.txt" : "/home/tech/sctl/cpld-golden.txt"));
+      if (A1 === B1) yield "IDENTICAL to " + lab + "\n"; else { yield "@@ -2 +2 @@\n-" + A1.split("\n")[1] + "\n+" + B1.split("\n")[1] + "\n\nDIFFERENT from " + lab + " (lines with - / + above)\n"; ctx.code = 1; }
+      return; }
+    case "asiccc":
+      if (!cfgd) { yield notconf("ASICCC_CMD", "how the asiccc tool is started (it may use {SN} {BMC} {OS})"); return; }
+      yield* each(a, async function* (X) { yield show("/opt/asiccc/asiccc --bmc " + X.bmc + " (example)") + "asiccc: FW  bmc " + simHw(sim, X.sn).fw.bmc_active + "  bios 1.3.0  cpld 0x0D/0x05   drivers amdgpu 6.10.5 ionic 25.1.0   " + (X.sn === "ZT25A107" ? "MISMATCH bmc" : "PASS") + "\n"; return X.sn !== "ZT25A107"; }); return;
+    case "console": {
+      if (!(T = S(a[0])) || !needBmc(T)) return; yield hr("Host console (serial) of " + who(T)) + show("ssh root@" + T.bmc + " 'tail -n " + a[1] + (a[2] === "follow" ? " -F " : " ") + "/var/log/obmc-console.log'");
+      const hang = T.sn === "ZT25A203"; const lines = ["AMD AGESA v9 Turin PI 1.0.0.4", "Initializing XGMI links ...", hang ? "XGMI: link 3 training timeout, retrying" : "XGMI: all links trained at 32G", hang ? "XGMI: link 3 training timeout, retrying" : "Booting Linux 6.8.0-45-generic", hang ? "" : "Ubuntu 24.04.1 LTS node-" + T.sn.toLowerCase() + " ttyS0", hang ? "" : "node-" + T.sn.toLowerCase() + " login:"].filter(Boolean);
+      yield lines.slice(-Math.min(+a[1] || 50, lines.length)).join("\n") + "\n"; if (a[2] !== "follow") return;
+      for (let i = 0; ; i++) { await wait(1500); yield hang ? "XGMI: link 3 training timeout, retrying\n" : "[" + (1000 + i * 7) + ".2" + i % 10 + "] autorun: step " + (i + 1) + " ok\n"; } }
+    case "bmc-journal":
+      if (!(T = S(a[0])) || !needBmc(T)) return; await wait(400);
+      yield hr("BMC journal (" + a[1] + ") of " + who(T)) + show("ssh root@" + T.bmc + " '" + (a[1] === "errors" ? "journalctl --no-pager -b -p warning -n " + a[2] : a[1] === "boot" ? "journalctl --list-boots --no-pager | tail -n 5; journalctl --no-pager -b | head -n " + a[2] : "journalctl --no-pager -n " + a[2]) + "'")
+        + (a[1] === "boot" ? " -1 3f2a... Mon 2026-12-14 08:01:10 UTC—Mon 2026-12-14 21:40:02 UTC\n  0 9c1e... Mon 2026-12-14 21:41:30 UTC—Tue 2026-12-15 10:15:00 UTC\nDec 14 21:41:30 bmc kernel: Booting Linux on physical CPU 0x0\n" : "")
+        + "Dec 15 09:58:41 bmc phosphor-ipmi-host[611]: Host power state changed to On\nDec 15 10:02:17 bmc kernel: aspeed-i2c 1e78a400.i2c-bus: i2c bus 9 recovered\n" + (T.sn === "ZT25A203" ? "Dec 15 10:04:12 bmc host-monitor[812]: Host boot stalled at POST 0xB2 for 300s\n" : ""); return;
+    case "amc-journal":
+      if (!(T = S(a[0]))) return; yield hr("AMC journal of " + who(T));
+      if (!cfgd) { yield notconf("AMC_JOURNAL_CMD", "how to read the AMC journal from the BMC (e.g. ssh root@<amc> journalctl --no-pager -n {N})"); return; }
+      if (!needBmc(T)) return; await wait(400); yield show("ssh root@" + T.bmc + " 'ssh root@amc journalctl --no-pager -n " + a[1] + "'") + "Dec 15 09:58:45 amc amc-mgr[201]: GPU baseboard powered\nDec 15 09:58:47 amc amc-mgr[201]: 8/8 accelerators present\n" + (T.sn === "ZT25A203" ? "Dec 15 10:04:10 amc ras[233]: CPER logged: XGMI link 3 fatal\n" : ""); return;
+    case "cper-get": case "cper-decode": {
+      if (!(T = S(a[0])) || !needBmc(T)) return; const H = simHw(sim, T.sn), n = T.sn === "ZT25A203" ? 2 : 0, dir = "/home/tech/sctl-collect/" + T.sn + "/cper";
+      const get = () => { H.cper = true; let s = rf(T, "GET", "/redfish/v1/Systems/system/LogServices"); for (let i = 1; i <= n; i++) s += "[redfish] GET https://" + T.bmc + "/redfish/v1/Systems/system/LogServices/Crashdump/Entries/" + i + "/attachment -> " + dir + "/Crashdump_" + i + ".cper\n"; return s + (n ? "\n  " + n + " CPER file(s) saved in " + dir + "\n" : "\n  No CPER error records on this BMC (nothing to download).\n"); };
+      if (act === "cper-get") { await wait(600); yield hr("Download CPER files from " + who(T)) + get(); return; }
+      yield hr("Decode CPER files of " + who(T)); if (!H.cper) yield "No CPER files yet - downloading first.\n" + get();
+      if (!n) { yield "Nothing to decode.\n"; return; }
+      for (let i = 1; i <= n; i++) { await wait(400); yield hr("Crashdump_" + i + ".cper") + show("cper-convert to-json " + dir + "/Crashdump_" + i + ".cper") + "  severity: Fatal   sections: 1   time: 2026-12-15T10:04:1" + i + "\n   - AMD Processor Specific  (Fatal)\n  full decode: " + dir + "/Crashdump_" + i + ".json\n"; }
+      yield "\n" + n + " file(s) decoded into " + dir + "/*.json\n"; return; }
+    case "eam-logs":
+      if (!(T = S(a[0]))) return; yield hr("Collect EAM logs from " + who(T));
+      if (!cfgd) { yield notconf("EAM_LOG_CMD", "the command (run on the BMC) that prints the EAM logs"); return; }
+      if (!needBmc(T)) return; await wait(700); yield show("ssh root@" + T.bmc + " 'eamtool logs (example)'") + "EAM0 2026-12-15 09:58:44 power-good\nEAM1 2026-12-15 09:58:44 power-good\n\nSaved on " + sim.hostname + ": /home/tech/sctl-collect/" + T.sn + "/eam/20261215-101500.log\n"; return;
+    case "ainic": case "ainic-diag": {
+      if (!(T = S(a[0]))) return; await wait(500);
+      const card = hr("AINIC cards in " + who(T)) + show("ssh root@" + T.os + " 'lspci -nn -d 1dd8: ; ...'") + "PCI devices:\n41:00.0 Ethernet controller [0200]: Pensando Systems DSC Ethernet Controller [1dd8:1002]\nc1:00.0 Ethernet controller [0200]: Pensando Systems DSC Ethernet Controller [1dd8:1002]\n\nLink speed/width:\n0000:41:00.0 \t\tLnkSta:\tSpeed 32GT/s, Width x16\n0000:c1:00.0 \t\tLnkSta:\tSpeed 32GT/s, Width x16\n\nNetwork ports (ionic driver):\n  enp65s0np0   up     version: 25.1.0 firmware-version: 1.110.0-a-8\n  enp193s0np0  up     version: 25.1.0 firmware-version: 1.110.0-a-8\n\n  2 AINIC PCI function(s) found\n";
+      if (act === "ainic") { yield card; return; }
+      yield hr("AINIC full diagnostics: " + who(T)) + card + hr("Kernel messages (ionic)") + "[   12.1] ionic 0000:41:00.0: FW: 1.110.0-a-8\n[   12.4] ionic 0000:c1:00.0: FW: 1.110.0-a-8\n";
+      if (!cfgd) { yield notconf("AINIC_DIAG_CMD", "the vendor AINIC diagnostic command (run on the OS)"); return; }
+      await wait(800); yield hr("Vendor diagnostics") + show("ssh root@" + T.os + " 'nicctl show card (example)'") + "card 0: Vulcano  health=OK  temp=58C  pcie=Gen5x16\ncard 1: Vulcano  health=OK  temp=60C  pcie=Gen5x16\n"; return; }
+    case "i2c":
+      if (!(T = S(a[0])) || !needBmc(T)) return; await wait(300);
+      if (a[1] === "list") { yield hr("I2C on the BMC of " + who(T)) + show("ssh root@" + T.bmc + " 'i2cdetect -l'") + Array.from({ length: 8 }, (_, i) => "i2c-" + i + "\ti2c       \t1e78a" + (0x080 + i * 0x80).toString(16) + ".i2c-bus\tI2C adapter").join("\n") + "\n"; return; }
+      yield hr("I2C on the BMC of " + who(T)) + show("ssh root@" + T.bmc + " 'i2cdetect -y " + a[1] + "'") + "     0  1  2  3  4  5  6  7  8  9  a  b  c  d  e  f\n00:                         -- -- -- -- -- -- -- --\n10: -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --\n20: -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --\n40: -- -- -- -- -- -- -- -- 48 49 -- -- -- -- -- --\n50: 50 -- -- -- -- -- -- -- -- -- -- -- -- -- -- --\n70: -- -- -- -- -- -- -- --\n"; return;
+    case "autorun": case "autorun-log": case "test-route": {
+      if (!(T = S(a[0]))) return;
+      const v = { autorun: ["AUTORUN_CMD", "the autorun command on the server OS"], "autorun-log": null, "test-route": ["TEST_ROUTE_CMD", "the command that shows the server's test route"] }[act];
+      yield hr({ autorun: "Autorun on ", "autorun-log": "Autorun log on ", "test-route": "Test route of " }[act] + who(T));
+      if (v && !cfgd) { yield notconf(v[0], v[1]); return; }
+      if (act === "autorun") { await wait(500); yield show("ssh root@" + T.os + " 'nohup /opt/autorun/run.sh (example) > /var/log/autorun.log 2>&1 < /dev/null & echo ...'") + "started, PID 48211, log /var/log/autorun.log\nFollow it with: Test run > Follow autorun log\n"; return; }
+      if (act === "test-route") { await wait(400); yield show("mes-route " + T.sn + " (example)") + "route: L10-RACK  current: RACK-TEST (3/5)  next: OFFLINE-SCAN\n"; return; }
+      yield show("ssh root@" + T.os + " 'tail -n " + a[1] + " -F /var/log/autorun.log'") + "[10:15:01] autorun start\n[10:15:03] stage 1/6 inventory: PASS\n";
+      for (let i = 2; ; i++) { await wait(1800); yield "[10:" + pad2(15 + i) + ":0" + (i % 10) + "] stage " + Math.min(i, 6) + "/6 " + ["", "", "memtest", "xgmi-bw", "ainic-loopback", "nvme-fio", "stress"][Math.min(i, 6)] + ": " + (i > 6 ? "running" : "PASS") + "\n"; } }
+    case "rackscan": {
+      const rows = rackRows(a[0]); if (!rows.length) return sctlErr(ctx, "No rack scan for '" + a[0] + "' (looked in /home/tech/sctl/rackscans).", 2);
+      yield hr("Rack scan " + a[0]) + sctlTable(rows.map(r => [r.slot, r.type, r.sn, r.bmc, r.os, r.mac]), ["slot", "type", "serial", "bmc_ip", "os_ip", "bmc_mac"]).replace(/\n-[- ]+\n/, "\n");
+      const c = {}; rows.forEach(r => (c[r.type] = (c[r.type] || 0) + 1)); yield "\n" + Object.entries(c).map(([t, n]) => "  " + t + ": " + n).join("\n") + "\n"; return; }
+    case "rack-trays": case "rack-nvme": case "status": case "ips-multi": case "fw-multi": case "drivers-multi": {
+      let list;
+      if (act === "rack-trays" || act === "rack-nvme") { const rows = rackRows(a[0]); if (!rows.length) return sctlErr(ctx, "No rack scan for " + a[0], 2); list = rows.filter(r => act === "rack-trays" ? r.type !== "pmc" : r.type === "compute").map(r => r.sn); }
+      else list = sctlTargets(a);
+      if (!list.length) return sctlErr(ctx, "No servers given.", 2);
+      yield hr({ "rack-trays": "Node and switch trays in rack " + a[0], "rack-nvme": "NVMe drives, rack " + a[0], status: "Latest status", "ips-multi": "Server IPs", "fw-multi": "Server firmware (from Redfish FirmwareInventory)", "drivers-multi": "Server drivers" }[act]);
+      if (act !== "fw-multi" && act !== "drivers-multi") yield list.length + " servers, 8 at a time\n\n";
+      await wait(300 + list.length * 60);
+      const rows = list.map(t => { const X = sctlResolve(t); if (!X) return [t, "NOT IN RACK SCAN"]; const H = simHw(sim, X.sn), dn = bmcDown(X);
+        switch (act) {
+          case "rack-trays": return [X.slot, X.type, X.sn, X.bmc, dn ? "DOWN" : "up", X.os, H.power === "on" ? "up" : "DOWN", X.type === "compute" && !dn ? H.power : "-"];
+          case "rack-nvme": { const n = X.sn === "ZT25A109" ? 7 : 8; return [X.sn, X.slot, n, n + "x SAMSUNG", n === 8 ? "" : "<-- expected 8 (example)"]; }
+          case "status": return dn ? [X.sn, X.rack + "/" + X.slot, X.bmc, "DOWN", "-", "-", "-", "-"] : [X.sn, X.rack + "/" + X.slot, X.bmc, "up", H.power, X.sn === "ZT25A112" ? "Critical" : X.sn === "ZT25A203" ? "Warning" : "OK", H.power === "on" ? H.boot : "None", X.sn === "ZT25A112" ? "Leak_Manifold | Critical | Asserted" : "Timestamp Clock Sync | Asserted"];
+          case "ips-multi": return [X.sn, X.rack + "/" + X.slot, X.type, X.bmc, dn ? "DOWN" : "up", X.os || "-", X.os ? (H.power === "on" ? "up" : "DOWN") : "-"];
+          case "fw-multi": return dn ? [X.sn, "-", "-", "-", "-", "-"] : [X.sn, H.fw.amc, H.fw.bios_active, H.fw.bmc_active, H.fw.hpm_cpld, H.fw.lbb_cpld];
+          case "drivers-multi": return H.power === "on" ? [X.sn, "6.8.0-45-generic", X.sn === "ZT25A110" ? "6.10.3" : "6.10.5", "6.4.1", "25.1.0", ""] : [X.sn, "OS unreachable", "-", "-", "-", ""];
+        } });
+      const head = { "rack-trays": ["Slot", "Type", "Serial", "BMC", "BMC ping", "OS", "OS ping", "Power"], "rack-nvme": ["Serial", "Slot", "NVMe count", "Models", ""], status: ["Serial", "Rack/Slot", "BMC", "Ping", "Power", "Health", "Boot progress", "Last SEL entry"], "ips-multi": ["Serial", "Rack/Slot", "Type", "BMC IP", "BMC", "OS IP", "OS"], "fw-multi": ["Serial", "amc", "bios_active", "bmc_active", "hpm_cpld", "lbb_cpld"], "drivers-multi": ["Serial", "Kernel", "amdgpu", "ROCm", "ionic", "Extra"] }[act];
+      if (act === "fw-multi" || act === "drivers-multi") {
+        const odd = new Set(); for (let i = 1; i < head.length; i++) { const vals = rows.map(r => r[i]).filter(v => v && v !== "-"); const cnt = {}; vals.forEach(v => (cnt[v] = (cnt[v] || 0) + 1)); const top = Object.keys(cnt).sort((x, y) => cnt[y] - cnt[x])[0]; if (Object.keys(cnt).length > 1) rows.forEach((r, n) => { if (r[i] && r[i] !== "-" && r[i] !== top) odd.add(n + ":" + i); }); }
+        const shown = rows.map((r, n) => r.map((c, i) => String(c ?? "") + (odd.has(n + ":" + i) ? "*" : "")));
+        const w = head.map((h, i) => Math.max(h.length, ...shown.map(r => (r[i] || "").length)) + 1);
+        yield head.map((h, i) => h.padEnd(w[i])).join("  ") + "\n" + shown.map(r => r.map((c, i) => c.padEnd(w[i])).join("  ").trimEnd()).join("\n") + "\n" + (odd.size ? "\n* = different from most servers\n" : "\nAll servers match.\n"); ctx.code = odd.size ? 1 : 0; return;
+      }
+      yield sctlTable(rows, head).replace(/\n-[- ]+\n/, "\n"); return; }
+    case "rack-power": {
+      const p = rackRows(a[0]).find(x => x.type === "pmc"); if (!p) return sctlErr(ctx, "Rack " + a[0] + " has no 'pmc' entry in its rack scan.", 2); await wait(600);
+      const bad = a[0] === "RK25A02";
+      yield hr("Power shelf controller " + p.bmc + " (rack " + p.rack + "): PSUs") + "  PMC ping: up\n\n" + "[redfish] GET https://" + p.bmc + "/redfish/v1/Chassis\n" + sctlTable([0, 1, 2, 3, 4, 5].map(i => ["powershelf", "PSU" + i, "PS-5500", "P" + a[0].slice(-2) + i, bad && i === 4 ? "1.01" : "1.02", "Enabled", bad && i === 4 ? "Critical" : "OK"]), ["Chassis", "PSU", "Model", "Serial", "Firmware", "State", "Health"]); ctx.code = bad ? 1 : 0; return; }
+    case "rack-switches": {
+      const sw = rackRows(a[0]).filter(x => x.type === "switch"); if (!sw.length) return sctlErr(ctx, "Rack " + a[0] + " has no switch trays in its rack scan.", 2);
+      yield hr("Switch trays in rack " + a[0]);
+      for (const X of sw) { await wait(500); yield hr("Switch tray slot " + X.slot + "  " + X.sn + "  BMC " + X.bmc + " (up)  OS " + X.os + " (up)") + "  Manufacturer   ZT Systems\n  Model          Switch Tray\n  SerialNumber   " + X.sn + "\n  BiosVersion    SW-1.4.2\n  PowerState     On\n  Health         OK\n"; } return; }
+    case "arc-json": {
+      const rows = rackRows(a[0]); if (!rows.length) return sctlErr(ctx, "No rack scan for '" + a[0] + "'.", 2);
+      yield hr("ARC json for rack " + a[0]) + JSON.stringify({ rack_sn: a[0], created: new Date().toISOString().slice(0, 19), created_by: "tech", count: rows.length, nodes: rows.map(r => ({ slot: String(r.slot), type: r.type, serial: r.sn, bmc_ip: r.bmc, os_ip: r.os, bmc_mac: r.mac })) }, null, 2) + "\n\nSaved: /home/tech/sctl-collect/arc/" + a[0] + "_20261215-101500.json   (generic format - set ARC_JSON_CMD if ARC needs a specific layout)\n"; return; }
+    case "rack-ac-cycle":
+      if (!rackRows(a[0]).length) return sctlErr(ctx, "No rack scan for '" + a[0] + "'.", 2);
+      yield hr("AC cycle every server in rack " + a[0] + " (one at a time, 5s apart)"); yield* CMDS["~/sctl/sctl"].call(this, ["power-multi", "ac-cycle", "rack:" + a[0]], null, ctx); return;
+    case "switch-ac-cycle": {
+      for (const x of a) if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(x)) return sctlErr(ctx, "'" + x + "' is not an IP address (this action takes switch tray OS IPs).", 2);
+      let n = 0, bad = 0;
+      for (const ip of a) { n++; yield "\n### [" + n + "/" + a.length + "] " + ip + "\n"; const X = SITE.find(r => r.os === ip); if (!X) { yield "ERROR: " + ip + " is not in any rack scan, so its BMC is unknown. Add it to the rack scan or set SWITCH_AC_CYCLE_CMD.\n"; bad++; continue; } if (X.type !== "switch") yield "WARNING: " + X.sn + " is listed as '" + X.type + "', not a switch tray.\n"; await wait(500); yield "[redfish] POST https://" + X.bmc + "/redfish/v1/Chassis/chassis/Actions/Chassis.Reset  {\"ResetType\": \"PowerCycle\"}\n  Chassis.Reset PowerCycle accepted\n"; }
+      yield "\n" + (n - bad) + " of " + n + " OK, " + bad + " failed\n"; ctx.code = bad ? 1 : 0; return; }
+    default: ctx.err("Unknown action '" + act + "'. Run: sctl help\n"); ctx.code = 2;
+  }
+};
+
 /* ======================= Simulated backend (same interface as the real app) ======================= */
 class SimBackend {
   constructor(sim, getConfig) {
     this.sim = sim; this.cfgFn = getConfig; this.state = "disconnected"; this.message = "Not connected yet."; this.secret = null;
-    this.jobs = new Map(); this.audit = []; this.runs = []; this.cases = []; this.caseEvents = []; this.seq = 0; this.pcUser = "testlab-pc\\you"; this.everConnected = false;
+    this.jobs = new Map(); this.audit = []; this.runs = []; this.cases = []; this.rounds = []; this.seq = 0; this.pcUser = "testlab-pc\\you"; this.everConnected = false;
     this.onChange = () => {};
     this.init();
     this._wd = setInterval(() => this.watchdog(), 700);
@@ -465,7 +784,7 @@ class SimBackend {
   }
   abort(job, why) { if (job.aborted) return; job.aborted = true; job.abortReason = why; if (why === "user" || why === "timeout") job.emit("^C\n"); }
   async stop(jobId) { const j = this.jobs.get(jobId); if (j) this.abort(j, "user"); return { ok: !!j }; }
-  findButton(id) { const m = /^g(\d+)b(\d+)$/.exec(id || ""); if (!m) return null; const pc = SC.publicConfig(this.cfg); const g = pc.groups[+m[1]]; return g && g.buttons[+m[2]] ? g.buttons[+m[2]] : null; }
+  findButton(id) { return SC.findRunnable(this.cfg, id); }
   addHistory(r) { r.id = ++this.seq; r.pc_user = this.pcUser; r.server = this.target; this.runs.push(r); this.onChange("history"); return r; }
   async run(id, values, onData, technician) {
     const btn = this.findButton(id), errs = SC.validateConfig(this.cfg);
@@ -475,7 +794,7 @@ class SimBackend {
     if (techs.length && !techs.includes(tech)) throw new Error("Please pick your name first (top right: Technician).");
     if (!techs.length) tech = this.pcUser;
     values = values && typeof values === "object" ? values : {};
-    const shown = {}; btn.inputs.forEach(i => { const v = String(values[i.name] ?? "").slice(0, 200); const o = i.options.find(o => o.value === v); shown[i.label] = o ? o.label : v; });
+    const shown = {}; btn.inputs.forEach(i => { const lb = i.label || i.name; if (i.type === "list") { shown[lb] = SC.splitList(values[i.name]).join(", ").slice(0, 1000); return; } const v = String(values[i.name] ?? "").slice(0, 200); const o = i.options.find(o => o.value === v); shown[lb] = o ? o.label : v; });
     const chk = SC.validateValues(btn, values);
     if (!chk.ok) {
       const msgs = chk.errors.map(e => e.msg);
@@ -492,8 +811,7 @@ class SimBackend {
         const e = new Error(this.message); e.state = this.state; throw e;
       }
     }
-    const raw = (this.cfg.groups[+/^g(\d+)/.exec(id)[1]].buttons[+/b(\d+)$/.exec(id)[1]]);
-    const timeout = raw.timeout !== undefined ? raw.timeout : ((this.cfg.app || {}).default_timeout ?? 300);
+    const timeout = btn.timeout !== undefined ? btn.timeout : ((this.cfg.app || {}).default_timeout ?? 300);
     return this.execStream(btn.label, cmd, shown, tech, timeout, onData, null, started);
   }
   execStream(label, cmd, shown, tech, timeout, onData, after, started) {
@@ -539,107 +857,89 @@ class SimBackend {
   /* ---------- guided troubleshooting (mirrors server_console.py) ---------- */
   get tcfg() { const t = this.cfg.troubleshooting; return t && typeof t === "object" ? t : {}; }
   tsTests() { return (this.tcfg.tests || []).filter(x => x && typeof x === "object"); }
-  tsAttempts() { return (this.tcfg.attempts || []).filter(x => x && typeof x === "object"); }
   tsTest(id) { return this.tsTests().find(t => t.id === id) || null; }
   tsTarget(test, v) { return SC.normOptions((test.target || {}).options).find(o => o.value === v) || null; }
-  tsFill(text, target, part, forCmd) { return text.split("{target}").join(forCmd ? target.value : target.label).split("{part}").join(part || this.tcfg.default_part || "server"); }
+  tsFill(text, target) { return text.split("{target}").join(target.value); }
+  tsMax() { const m = this.tcfg.max_rounds; return Number.isInteger(m) && m >= 0 ? m : 3; }
+  tsFeedback() { return Object.assign({ required: true, min_length: 10, max_length: 2000, prompt: "What did you do and what did you notice? (e.g. which DIMM you reseated, anything that looked wrong)" }, this.tcfg.feedback && typeof this.tcfg.feedback === "object" ? this.tcfg.feedback : {}); }
+  tsLabels(ids, kind) { const m = {}; SC.tsActions(this.tcfg)[kind].forEach(a => (m[a.id] = a.label)); return ids.map(i => m[i] || i); }
   async troubleConfig() {
-    const t = this.tcfg;
     return { tests: this.tsTests().map(x => ({ id: x.id, label: x.label, description: x.description || "", target_label: (x.target || {}).label || "Unit", targets: SC.normOptions((x.target || {}).options) })),
-      attempts: this.tsAttempts().map(a => ({ name: a.name, steps: (a.steps || []).length })), parts: (t.parts || []).map(String).filter(x => x.trim()),
-      default_part: t.default_part || "server", has_map: !!(t.failure_map || []).length, engineers: (t.engineers || []).map(String) };
+      actions: SC.tsActions(this.tcfg), feedback: this.tsFeedback(), max_rounds: this.tsMax(),
+      outcomes: { same: "Option 1 - Same fail log, no improvement", different: "Option 2 - Different log, partial improvement", resolved: "Option 3 - Failure mode resolved" },
+      engineers: (this.tcfg.engineers || []).map(String) };
   }
   tsActive(testId, target) { return this.cases.filter(c => c.test_id === testId && c.target === target && (c.status === "open" || c.status === "escalated")).pop() || null; }
-  tsEvent(c, tech, attempt, kind, detail, step, output) {
-    this.caseEvents.push({ id: this.caseEvents.length + 1, case_id: c.id, time: this.now(), technician: tech, attempt, kind, step: step === undefined ? null : step, detail: detail || "", output: (output || "").slice(0, 200000) });
-    this.log("CASE_" + kind.toUpperCase(), { tech, note: "case #" + c.id + " attempt " + attempt + " " + (detail || "") });
-  }
   tsView(test, target, c) {
-    const atts = this.tsAttempts(), v = { test: test.id, target: target.value, target_label: target.label, max_attempts: atts.length };
-    if (!c) { const last = this.cases.filter(x => x.test_id === test.id && x.target === target.value).pop(); return Object.assign(v, { status: "none", can_test: true, lock_reason: "", last: last ? Object.assign({}, last) : null, steps: [], events: [] }); }
-    const a = c.attempt, att = atts[a - 1] || { name: "", steps: [] }, done = {}, fail = {};
-    this.caseEvents.filter(e => e.case_id === c.id && e.attempt === a).forEach(e => { if (e.kind === "step_done" || e.kind === "verify_pass") done[e.step] = e; else if (e.kind === "verify_fail" && !done[e.step]) fail[e.step] = e; });
-    const parts = ((this.tcfg.parts) || []).filter(x => String(x).trim());
-    const needPart = a === atts.length && !c.part && parts.length > 0;
-    const steps = (att.steps || []).map((st, i) => { const d = done[i], f = fail[i]; return { text: this.tsFill(st.text, target, c.part, false), verify: !!st.verify, verify_label: st.verify_label || "Check", done: !!d, by: d && d.technician, at: d && d.time, output: ((d || f || {}).output) || "", failed: !!(f && !d) }; });
-    const allDone = steps.every(s => s.done) && !needPart;
-    const lock = c.status === "escalated" ? "Escalated to an engineer after " + atts.length + " attempts. Only an engineer can close this case." : !allDone ? "Finish every step of " + att.name + " first." : "";
-    return Object.assign(v, { case_id: c.id, status: c.status, attempt: a, attempt_name: att.name, part: c.part, part_source: c.part_source, need_part: needPart, steps, can_test: c.status === "open" && allDone, lock_reason: lock,
-      failure_log: c.failure_log || "", opened: c.opened, opened_by: c.opened_by, events: this.caseEvents.filter(e => e.case_id === c.id).map(({ output, ...e }) => e) });
+    const v = { test: test.id, target: target.value, target_label: target.label, max_rounds: this.tsMax() };
+    if (!c) { const last = this.cases.filter(x => x.test_id === test.id && x.target === target.value).pop(); return Object.assign(v, { status: "none", can_test: true, lock_reason: "", last: last ? { id: last.id, status: last.status, round: last.round } : null, rounds: [], fail_log: "" }); }
+    const rounds = this.rounds.filter(r => r.case_id === c.id).map(r => ({ round: r.round, technician: r.technician, time: r.finished, software: this.tsLabels(r.software, "software"), hardware: this.tsLabels(r.hardware, "hardware"), feedback: r.feedback, outcome: r.outcome, gone: r.gone, new: r.new }));
+    return Object.assign(v, { case_id: c.id, status: c.status, round: c.round, opened: c.opened, opened_by: c.opened_by, fail_log: c.current_log, first_log: c.first_log, rounds,
+      can_test: c.status === "open", lock_reason: c.status === "escalated" ? "Escalated to an engineer after " + rounds.length + " rounds without a fix. Only an engineer can close this case." : "" });
   }
   tsArgs(test, target) { const t = this.tsTest(test); if (!t) throw new Error("Unknown test."); const g = this.tsTarget(t, String(target)); if (!g) throw new Error("Please pick one of the listed units."); return [t, g]; }
   tsTech(tech) { const techs = (this.cfg.app || {}).technicians || []; tech = String(tech || "").trim(); if (techs.length && !techs.includes(tech)) throw new Error("Please pick your name first (top right: Technician)."); return techs.length ? tech : this.pcUser; }
+  tsCheckRound(d) {
+    const acts = SC.tsActions(this.tcfg), fb = this.tsFeedback(), errs = [], picked = {};
+    ["software", "hardware"].forEach(k => { const raw = Array.isArray(d[k]) ? d[k].map(String) : [], valid = new Set(acts[k].map(a => a.id)); const bad = raw.filter(x => !valid.has(x)); if (bad.length) errs.push("Unknown " + k + " action: " + bad.join(", ") + "."); picked[k] = acts[k].map(a => a.id).filter(i => raw.includes(i)); });
+    if (!picked.software.length && !picked.hardware.length) errs.push("Tick at least one action you did (software or hardware).");
+    const text = String(d.feedback || "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, "").trim(), min = Math.max(1, fb.min_length);
+    if (fb.required && text.length < min) errs.push("Write your feedback first (at least " + min + " characters).");
+    if (text.length > fb.max_length) errs.push("Feedback is too long (max " + fb.max_length + " characters).");
+    return { software: picked.software, hardware: picked.hardware, feedback: text, errs };
+  }
   async troubleCase(test, target) { const [t, g] = this.tsArgs(test, target); return this.tsView(t, g, this.tsActive(t.id, g.value)); }
-  async troubleCases() { const c = this.cases.slice().reverse(); c.sort((a, b) => ((a.status === "open" || a.status === "escalated") ? 0 : 1) - ((b.status === "open" || b.status === "escalated") ? 0 : 1)); return { cases: c.map(({ failure_log, ...x }) => x), max_attempts: this.tsAttempts().length }; }
-  async troubleTest(test, target, onData, technician) {
+  async troubleCases() { const c = this.cases.slice().reverse(); c.sort((a, b) => ((a.status === "open" || a.status === "escalated") ? 0 : 1) - ((b.status === "open" || b.status === "escalated") ? 0 : 1)); return { cases: c.map(({ first_log, current_log, ...x }) => x), max_rounds: this.tsMax() }; }
+  async troubleTest(test, target, onData, technician, draft) {
     const [t, g] = this.tsArgs(test, target), tech = this.tsTech(technician);
-    const view = this.tsView(t, g, this.tsActive(t.id, g.value));
+    const c0 = this.tsActive(t.id, g.value), view = this.tsView(t, g, c0);
     if (!view.can_test) { this.log("CASE_LOCKED", { tech, label: t.label, note: g.value + ": " + view.lock_reason }); throw new Error("Test is locked. " + view.lock_reason); }
+    let rnd = { software: [], hardware: [], feedback: "" }; const shown = {}; shown[(t.target || {}).label || "Unit"] = g.label;
+    if (c0) { rnd = this.tsCheckRound(draft || {}); if (rnd.errs.length) throw new Error(rnd.errs.join(" ")); Object.assign(shown, { Round: String(c0.round), "Software actions": this.tsLabels(rnd.software, "software").join("; ") || "-", "Hardware actions": this.tsLabels(rnd.hardware, "hardware").join("; ") || "-", Feedback: rnd.feedback }); }
     await this.ensureConnected();
     this.sim.applyFault(g.value);
-    const cmd = this.tsFill(t.test_command, g, view.part, true), shown = {}; shown[(t.target || {}).label || "Unit"] = g.label;
+    const started = this.now(), cmd = this.tsFill(t.test_command, g);
     const after = async (res, output, emit) => {
-      if (res.stopped || res.error || res.exit === null) { emit("\n[Test did not finish, so it doesn't count as an attempt.]\n"); return {}; }
-      const passed = res.exit === 0; let log = "", part = null, source = "";
-      if (!passed && t.log_command) { emit("\n----- failure log -----\n"); try { log = (await this.runSync(this.tsFill(t.log_command, g, null, true), 60)).out; } catch (e) { log = "(could not read the failure log: " + e.message + ")"; } emit(log.endsWith("\n") ? log : log + "\n"); }
-      if (!passed) for (const m of (this.tcfg.failure_map || [])) { try { if (new RegExp(m.pattern, "i").test(log + "\n" + output)) { part = m.part; source = "failure log matched: " + m.pattern; break; } } catch (e) { } }
-      let c = this.tsActive(t.id, g.value); const n = this.tsAttempts().length;
-      if (passed) {
-        if (c) { c.status = "fixed"; c.closed = this.now(); c.closed_by = tech; this.tsEvent(c, tech, c.attempt, "test_pass", "Test passed: fixed on attempt " + c.attempt, undefined, output); emit("\n[PASSED - case #" + c.id + " fixed on attempt " + c.attempt + " of " + n + "]\n"); }
-        else emit("\n[PASSED]\n");
-      } else if (!c) {
-        c = { id: this.cases.length + 1, test_id: t.id, test_label: t.label, target: g.value, target_label: g.label, status: "open", attempt: 1, part, part_source: source, opened: this.now(), opened_by: tech, closed: null, closed_by: null, failure_log: log.slice(-20000) };
-        this.cases.push(c); this.tsEvent(c, tech, 0, "test_fail", "Test failed - case opened", undefined, output + log); this.tsEvent(c, tech, 1, "attempt_start", this.tsAttempts()[0].name);
-        emit("\n[FAILED - case #" + c.id + " opened. Follow the steps for attempt 1 of " + n + ".]\n");
-      } else {
-        if (part && !c.part) { c.part = part; c.part_source = source; }
-        c.failure_log = log.slice(-20000); this.tsEvent(c, tech, c.attempt, "test_fail", "Test failed after attempt " + c.attempt, undefined, output + log);
-        if (c.attempt >= n) { c.status = "escalated"; this.tsEvent(c, tech, c.attempt, "escalated", "Still failing after " + n + " attempts - call an engineer"); emit("\n[FAILED - all " + n + " attempts used. Case #" + c.id + " is escalated: STOP and call an engineer.]\n"); }
-        else { c.attempt++; this.tsEvent(c, tech, c.attempt, "attempt_start", this.tsAttempts()[c.attempt - 1].name); emit("\n[FAILED - go to attempt " + c.attempt + " of " + n + ".]\n"); }
+      if (res.stopped || res.error || res.exit === null) { emit("\n[Test did not finish, so nothing was recorded. Your ticks and feedback are kept - run it again.]\n"); return {}; }
+      const passed = res.exit === 0; let log = "";
+      if (!passed && t.log_command) { emit(c0 ? "\n----- new log -----\n" : "\n----- fail log -----\n"); try { log = (await this.runSync(this.tsFill(t.log_command, g), 60)).out; } catch (e) { log = "(could not read the log: " + e.message + ")"; } emit(log.endsWith("\n") ? log : log + "\n"); }
+      log = log || output;
+      const c = this.tsActive(t.id, g.value);
+      if (!c) {
+        if (passed) { emit("\n[PASSED]\n"); return { passed: true, case: this.tsView(t, g, null) }; }
+        const nc = { id: this.cases.length + 1, test_id: t.id, test_label: t.label, target: g.value, target_label: g.label, status: "open", round: 1, opened: this.now(), opened_by: tech, closed: null, closed_by: null, first_log: log.slice(-20000), current_log: log.slice(-20000) };
+        this.cases.push(nc); this.log("CASE_OPENED", { tech, label: t.label, note: "case #" + nc.id + " " + g.value });
+        emit("\n[FAILED - case #" + nc.id + " opened. Tick the actions you take, write your feedback, then run the test again.]\n");
+        return { passed: false, case: this.tsView(t, g, nc) };
       }
-      return { case: this.tsView(t, g, this.tsActive(t.id, g.value)), passed };
+      const k = SC.tsClassify(this.tcfg, passed, c.current_log, log);
+      this.rounds.push({ case_id: c.id, round: c.round, technician: tech, started, finished: this.now(), software: rnd.software, hardware: rnd.hardware, feedback: rnd.feedback, outcome: k.outcome, gone: k.gone, new: k.new, before_log: c.current_log, after_log: log.slice(-20000) });
+      this.log("CASE_ROUND", { tech, label: t.label, note: "case #" + c.id + " round " + c.round + ": " + k.outcome });
+      const OUT = (await this.troubleConfig()).outcomes;
+      emit("\n[Round " + c.round + ": " + OUT[k.outcome] + "]\n");
+      if (k.outcome === "different") { k.gone.slice(0, 8).forEach(x => emit("  gone: " + x + "\n")); k.new.slice(0, 8).forEach(x => emit("  new:  " + x + "\n")); }
+      if (k.outcome === "resolved") { c.status = "resolved"; c.closed = this.now(); c.closed_by = tech; emit("[Case #" + c.id + " resolved in round " + c.round + ".]\n"); }
+      else if (this.tsMax() && c.round >= this.tsMax()) { c.status = "escalated"; c.current_log = log.slice(-20000); this.log("CASE_ESCALATED", { tech, label: t.label, note: "case #" + c.id + " after " + c.round + " rounds" }); emit("[Not fixed after " + c.round + " rounds. Case #" + c.id + " is escalated: STOP and call an engineer.]\n"); }
+      else { c.round++; c.current_log = log.slice(-20000); emit("[Round " + c.round + ": this new log is now the fail log. Tick what you do next and add feedback.]\n"); }
+      return { passed, outcome: k.outcome, case: this.tsView(t, g, this.tsActive(t.id, g.value)) };
     };
-    return this.execStream("Troubleshoot: " + t.label, cmd, shown, tech, t.timeout ?? ((this.cfg.app || {}).default_timeout ?? 300), onData, after);
-  }
-  async troubleStep(test, target, step, technician) {
-    const [t, g] = this.tsArgs(test, target), tech = this.tsTech(technician), c = this.tsActive(t.id, g.value);
-    if (!c || c.status !== "open") throw new Error("There is no open case for this unit.");
-    const view = this.tsView(t, g, c), next = view.steps.findIndex(s => !s.done);
-    if (view.need_part) throw new Error("Pick the part to replace first.");
-    if (+step !== next) throw new Error("Do the steps in order: step " + (next + 1) + " is next.");
-    const st = this.tsAttempts()[c.attempt - 1].steps[next];
-    if (st.verify) {
-      const cmd = this.tsFill(st.verify, g, c.part, true); let r;
-      try { r = await this.runSync(cmd, st.verify_timeout || 60); } catch (e) { r = { code: null, out: e.message }; }
-      const ok = r.code === 0;
-      this.addHistory({ started: this.now(), finished: this.now(), technician: tech, button: "Verify: " + view.steps[next].text.slice(0, 60), inputs: { Case: "#" + c.id, Attempt: String(c.attempt) }, command: cmd, exit_code: r.code, duration: null, status: ok ? "ok" : "failed", output: r.out });
-      this.tsEvent(c, tech, c.attempt, ok ? "verify_pass" : "verify_fail", view.steps[next].text.slice(0, 200), next, "$ " + cmd + "\n" + r.out);
-      return { ok, output: r.out, case: this.tsView(t, g, this.tsActive(t.id, g.value)) };
-    }
-    this.tsEvent(c, tech, c.attempt, "step_done", view.steps[next].text.slice(0, 200), next);
-    return { ok: true, case: this.tsView(t, g, this.tsActive(t.id, g.value)) };
-  }
-  async troublePart(test, target, part, technician) {
-    const [t, g] = this.tsArgs(test, target), tech = this.tsTech(technician), c = this.tsActive(t.id, g.value);
-    if (!(await this.troubleConfig()).parts.includes(part)) throw new Error("Pick a part from the list.");
-    if (!c || c.status !== "open") throw new Error("There is no open case for this unit.");
-    c.part = part; c.part_source = "picked by " + tech; this.tsEvent(c, tech, c.attempt, "part_chosen", part);
-    return this.tsView(t, g, c);
+    return this.execStream("Troubleshoot: " + t.label, cmd, shown, tech, t.timeout ?? ((this.cfg.app || {}).default_timeout ?? 300), onData, after, started);
   }
   async troubleClose(test, target, technician) {
     const [t, g] = this.tsArgs(test, target), tech = this.tsTech(technician), c = this.tsActive(t.id, g.value);
-    if (!c || c.status !== "escalated") throw new Error("Only an escalated case can be closed. Finish the attempts first.");
+    if (!c || c.status !== "escalated") throw new Error("Only an escalated case can be closed.");
     const engs = (this.tcfg.engineers || []).map(String); if (engs.length && !engs.includes(tech)) throw new Error("Only an engineer can close this case (" + engs.join(", ") + ").");
-    c.status = "closed"; c.closed = this.now(); c.closed_by = tech; this.tsEvent(c, tech, c.attempt, "closed", "Closed by engineer " + tech);
+    c.status = "closed"; c.closed = this.now(); c.closed_by = tech; this.log("CASE_CLOSED", { tech, label: t.label, note: "case #" + c.id + " by engineer" });
     return this.tsView(t, g, null);
   }
   troubleCsvText() {
     const esc = v => { v = v === null || v === undefined ? "" : String(v); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
-    const rows = [["Case", "Test", "Unit", "Case status", "Part", "Time", "Technician", "Attempt", "Event", "Step", "Detail", "Output"]];
-    this.cases.slice().reverse().forEach(c => this.caseEvents.filter(e => e.case_id === c.id).forEach(e => rows.push([c.id, c.test_label, c.target_label, c.status, c.part || "", e.time, e.technician, e.attempt, e.kind, e.step === null ? "" : e.step + 1, e.detail, e.output.slice(0, 32000)])));
-    return "\ufeff" + rows.map(r => r.map(esc).join(",")).join("\r\n") + "\r\n";
+    const OUT = { same: "Option 1 - Same fail log, no improvement", different: "Option 2 - Different log, partial improvement", resolved: "Option 3 - Failure mode resolved" };
+    const rows = [["Case", "Test", "Unit", "Case status", "Case opened", "Opened by", "Round", "Technician", "Finished", "Software actions", "Hardware actions", "Feedback", "Outcome", "Failure lines gone", "Failure lines new", "Fail log before", "New log"]];
+    this.cases.slice().reverse().forEach(c => this.rounds.filter(r => r.case_id === c.id).forEach(r => rows.push([c.id, c.test_label, c.target_label, c.status, c.opened, c.opened_by, r.round, r.technician, r.finished, this.tsLabels(r.software, "software").join("; "), this.tsLabels(r.hardware, "hardware").join("; "), r.feedback, OUT[r.outcome], r.gone.join(" | "), r.new.join(" | "), (r.before_log || "").slice(-16000), (r.after_log || "").slice(-16000)])));
+    return "﻿" + rows.map(r => r.map(esc).join(",")).join("\r\n") + "\r\n";
   }
-  troubleCsv() { download("troubleshooting_cases_testlab.csv", this.troubleCsvText(), "text/csv"); }
+  troubleCsv() { download("troubleshooting_rounds_testlab.csv", this.troubleCsvText(), "text/csv"); }
   filterHistory(f) {
     f = f || {}; const q = (f.q || "").toLowerCase();
     return this.runs.filter(r => (!f.technician || r.technician === f.technician) && (!f.button || r.button === f.button) && (!f.status || r.status === f.status)
