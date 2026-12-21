@@ -2,12 +2,13 @@
 
 A click-only web dashboard that lets technicians run predefined Linux test commands on a server by pressing buttons, instead of typing in MobaXterm or an SSH terminal.
 
-> **Status: prototype (v2.3).** The current app is a single-user Flask + Paramiko program that runs on a technician's Windows PC. The final product is a **centrally hosted website, run by the SBI team**, that technicians open in a browser, that the team controls remotely from an admin area, and that integrates with the company's other software systems (via API, export or embedding) so everyone gets central visibility of runs, failures and fixes. This repository holds the prototype that proves the workflow.
+> **Status: prototype (v3.0).** One Flask + Paramiko app with two modes: single-user on a technician's Windows PC, or **hosted** on one Windows server where every technician signs in with their own SSH login. Not yet tested against real servers. The final product is a **centrally hosted website, run by the SBI team**, that technicians open in a browser, that the team controls remotely from an admin area, and that integrates with the company's other software systems (via API, export or embedding) so everyone gets central visibility of runs, failures and fixes. This repository holds the prototype that proves the workflow.
 
 ## What it does
 
 - **Buttons, not typing.** Every command is whitelisted in `config.json`. Options are dropdowns only, and technicians pick their name from a list (or the Windows login is used).
 - **One SSH session** to the configured server, with live streaming output, a Stop button and auto-reconnect.
+- **Hosted mode (v3.0).** A `"hosting"` section in `config.json` turns the app into an HTTPS server for many technicians. The sign-in *is* an SSH login (through the gateway) with the technician's own username and password, so access follows their company account; each session has its own SSH connection, History records the signed-in user, passwords stay in memory only, idle sessions end, wrong-password attempts are limited, and unconfirmed or changed SSH host keys are refused. Setup: `src/server/SERVER_SETUP.txt`.
 - **SSH gateway (jump host).** Like MobaXterm's *Network settings → SSH gateway*: set `server.gateway` and the app logs in to the gateway, tunnels to the server and logs in there. `"auth": "same"` reuses the server login (one password prompt), `"password"` asks for the gateway first, `"key"` uses a key file. A **list** of gateways makes a chain (PC → gateway 1 → gateway 2 → server, up to 5), logged in hop by hop. Every hop's host key is remembered, a drop on any hop reconnects, and errors name the hop that failed.
 - **History and audit.** Every run is stored in `history.db` (SQLite): technician, button, options, exact command, output, exit code and time. There is a History tab with CSV export, plus a plain-text `audit.log`.
 - **Category buttons (v2.3).** The 62-item technician menu is 11 category buttons (Server info, Health & sensors, Power & resets, Boot/POST/BIOS, Firmware, Logs, AINIC & devices, Test run, Multi-server checks, Rack operations, Help). Each has an **Action** dropdown; every action keeps its own command, inputs, confirm prompt and timeout. Multi-server boxes take a list (or `rack:<RACK SN>`), and server/rack boxes remember each technician's last entry.
@@ -27,9 +28,11 @@ A click-only web dashboard that lets technicians run predefined Linux test comma
 | `src/ACTIONS.md` | Old technician menu number → category / action → command → what it still needs |
 | `src/run.bat`, `src/build.bat`, `src/requirements.txt` | Windows launcher, PyInstaller build script, Python packages |
 | `src/README.txt` | End-user guide shipped inside the Windows zip |
-| `gen.py` | Assembles `out/ServerConsole_Builder/server_console.py` and `out/ServerConsole_TestLab.html` |
+| `src/server/` | Hosted mode: `SERVER_SETUP.txt` (install guide), `install_server.ps1` (folder rights, firewall, start with Windows), `hosting.json` (what differs in its `config.json`) |
+| `gen.py` | Assembles `out/ServerConsole_Builder/` (one PC), `out/ServerConsole_Server/` (hosted) and `out/ServerConsole_TestLab.html` |
 | `pkg.sh` | Runs `gen.py` and zips the Windows package into `pkg/` |
 | `test/` | Playwright UI tests (`test_app.js` expects the app running against an sshd; `test_lab*.js` use the generated Test Lab) |
+| `test/test_hosted.py` | Hosted mode over real HTTPS with several technicians at once, through real SSH servers it starts itself (`test/ssh_servers.py`): `python test/test_hosted.py` |
 | `test/test_gateway.py` | SSH gateway login against two real SSH servers it starts itself: `python test/test_gateway.py` (needs paramiko + flask) |
 | `test/test_ts_api.py` | Troubleshooting API test against a fake SSH connection: `python test/test_ts_api.py` (no server needed) |
 | `test/sctl/run_all.sh` | Tests `sctl` against stub tools and a mock Redfish BMC: `bash test/sctl/run_all.sh` (needs bash, python3, openssl) |
@@ -55,6 +58,6 @@ Still to be filled in for production: the real test command and log command, pas
 
 ## Roadmap
 
-1. Prototype on one PC (this repo, v2.3).
-2. Hosted multi-user version: logins, roles, admin area to manage test environments and buttons remotely.
+1. Prototype on one PC (done, v2.3).
+2. Hosted multi-user version: own logins (v3.0, this branch). Still to do: one-time codes (MFA), roles, and an admin area to manage test environments and buttons remotely.
 3. Hosting by the SBI team and integration into the company's other software systems for central visibility.

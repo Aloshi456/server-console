@@ -334,7 +334,7 @@ const SC = (() => {
     if (!s || typeof s !== "object") errs.push('Missing "server" section.');
     else {
       if (!s.host || typeof s.host !== "string") errs.push('server.host is missing (the server IP or name).');
-      if (!s.username || typeof s.username !== "string") errs.push("server.username is missing.");
+      if (!cfg.hosting && (!s.username || typeof s.username !== "string")) errs.push("server.username is missing.");
       if (s.auth && !["password", "key"].includes(s.auth)) errs.push('server.auth must be "password" or "key".');
       if (s.auth === "key" && !s.key_file) errs.push('server.auth is "key" but server.key_file is empty.');
       if (s.port !== undefined && !(Number.isInteger(s.port) && s.port > 0 && s.port < 65536)) errs.push("server.port must be a number like 22.");
@@ -500,6 +500,7 @@ function ConsoleUI(root, backend, opts) {
       <button class="sc-tech" data-r="tech" title="Change technician">Technician: <b data-r="techname">not set</b></button>
       <div class="sc-status"><span class="sc-dot" data-r="dot"></span><span data-r="stxt">Starting…</span></div>
       <button data-r="reconnect">Reconnect</button>
+      <button data-r="logout" hidden>Sign out</button>
     </header>
     <div class="sc-body" data-r="viewConsole">
       <nav class="sc-side" data-r="side"></nav>
@@ -614,7 +615,7 @@ function ConsoleUI(root, backend, opts) {
     if (st.state === "connected") S.pwDismissed = false;
     if (st.state === "need_password" && !S.pwOpen && !S.pwDismissed) askPassword(st);
   }
-  async function refreshStatus() { try { renderStatus(await backend.getStatus()); } catch (e) { renderStatus({ state: "error", message: "The Server Console app is not responding. Is its window still open?" }); } }
+  async function refreshStatus() { try { renderStatus(await backend.getStatus()); } catch (e) { renderStatus({ state: "error", message: S.cfg && S.cfg.app.hosted ? "Can't reach the Server Console server. Check your network." : "The Server Console app is not responding. Is its window still open?" }); } }
   // st.prompt (when present) says which hop is asking: the SSH gateway or the server.
   async function askPassword(st) {
     if (S.pwOpen || !R.modal.hidden) return; S.pwOpen = true;
@@ -632,6 +633,12 @@ function ConsoleUI(root, backend, opts) {
     if (S.status.state === "need_password") { S.pwDismissed = false; return askPassword(S.status); }
     renderStatus({ state: "connecting", message: "Reconnecting…" });
     try { renderStatus(await backend.reconnect()); } catch (e) { renderStatus({ state: "error", message: String(e.message || e) }); }
+  };
+
+  // hosted: signing out closes this technician's SSH connection, which also stops what they are running
+  R.logout.onclick = async () => {
+    if (!R.stop.disabled || T.running) { const r = await modal({ title: "Sign out?", text: "A command is still running. Signing out stops it.", okText: "Stop it and sign out", danger: true }); if (!r.ok) return; }
+    try { await backend.logout(); } catch (e) { toast("Could not sign out: " + (e.message || e)); }
   };
 
   /* sidebar + card */
@@ -963,7 +970,7 @@ function ConsoleUI(root, backend, opts) {
     T.running = { id: null }; T.lastOutcome = null; R.tsRun.disabled = true; R.tsStop.disabled = false; tsRender(v);
     R.tsOut.textContent = ""; R.tsInfo.className = "sc-runinfo run"; R.tsInfo.textContent = "Running " + label + " on " + target + " …";
     let res;
-    try { const job = await backend.troubleTest(test, target, t => { R.tsOut.appendChild(document.createTextNode(t)); R.tsOut.scrollTop = R.tsOut.scrollHeight; }, S.tech, d); T.running.id = job.jobId; res = await job.done; }
+    try { const job = await backend.troubleTest(test, target, t => { R.tsOut.appendChild(document.createTextNode(t)); R.tsOut.scrollTop = R.tsOut.scrollHeight; }, S.tech, Object.assign({}, d, { seen: v && v.case_id && v.status === "open" ? [v.case_id, v.round] : null })); T.running.id = job.jobId; res = await job.done; }
     catch (e) { res = { error: e.message }; }
     T.running = null; R.tsStop.disabled = true;
     if (res.outcome) { T.lastOutcome = res.outcome; try { localStorage.removeItem(draftKey(v)); } catch (e) {} }
@@ -1008,7 +1015,7 @@ function ConsoleUI(root, backend, opts) {
     const r = await backend.historyRun(id), d = R.hDetail; d.innerHTML = "";
     const h = document.createElement("h2"); h.style.margin = "0"; h.style.fontSize = "17px"; h.textContent = r.button; d.appendChild(h);
     const dl = document.createElement("dl"); dl.className = "sc-meta";
-    [["When", r.started + (r.finished ? "  →  " + r.finished.slice(11) : "")], ["Technician", r.technician || "—"], ["PC user", r.pc_user], ["Server", r.server], ["Options chosen", fmtInputs(r.inputs)],
+    [["When", r.started + (r.finished ? "  →  " + r.finished.slice(11) : "")], ["Technician", r.technician || "—"], [S.cfg && S.cfg.app.hosted ? "From PC" : "PC user", r.pc_user], ["Server", r.server], ["Options chosen", fmtInputs(r.inputs)],
      ["Command sent", r.command || "(nothing was sent)"], ["Result", (ST_LABEL[r.status] || r.status) + (r.exit_code !== null && r.exit_code !== undefined ? " · exit code " + r.exit_code : "") + (r.duration !== null && r.duration !== undefined ? " · " + r.duration.toFixed(1) + "s" : "")]]
       .forEach(([k, v]) => { const dt = document.createElement("dt"); dt.textContent = k; const dd = document.createElement("dd"); dd.textContent = v; if (k === "Command sent") dd.style.fontFamily = "Consolas,Menlo,monospace"; dl.append(dt, dd); });
     d.appendChild(dl);
@@ -1030,8 +1037,9 @@ function ConsoleUI(root, backend, opts) {
     S.cfg = await backend.getConfig();
     S.btns = []; S.cfg.groups.forEach(g => g.buttons.forEach(b => S.btns.push(b)));
     S.cfg.app = S.cfg.app || { technicians: [] };
-    if (!techList().length) { setTech(S.cfg.app.pc_user || ""); R.tech.disabled = true; R.tech.title = "Your Windows login name is recorded with each run"; }
+    if (!techList().length) { setTech(S.cfg.app.pc_user || ""); R.tech.disabled = true; R.tech.title = S.cfg.app.hosted ? "You are signed in with this login. It is recorded with each run." : "Your Windows login name is recorded with each run"; }
     else { R.tech.disabled = false; R.tech.title = "Change technician"; if (!techList().includes(S.tech)) setTech(""); }
+    R.logout.hidden = !S.cfg.app.hosted;
     R.target.textContent = S.cfg.server.name + " · " + S.cfg.server.target;
     R.banner.hidden = !S.cfg.errors.length;
     R.banner.textContent = S.cfg.errors.length ? "config.json has problems, so some buttons may be missing:\n• " + S.cfg.errors.join("\n• ") : "";

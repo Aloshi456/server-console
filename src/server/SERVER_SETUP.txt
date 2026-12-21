@@ -1,0 +1,135 @@
+SERVER CONSOLE - HOSTED ON ONE WINDOWS SERVER
+=============================================
+
+Technicians open a web address in their browser and sign in with their own SSH login (the one
+they use in MobaXterm). Nothing is installed on their PCs.
+
+  Technician's browser --HTTPS--> this Windows server --SSH--> VM --SSH--> server --> rack servers
+
+  - Each person gets their own SSH connection, so the servers' own logs show who did what.
+  - When IT disables someone's account, they can no longer sign in here either.
+  - Passwords are never written to disk. They are kept in memory until the person signs out.
+  - Buttons, categories, History and Troubleshoot work as in the one-PC version (ACTIONS.md
+    lists every button).
+
+
+WHAT YOU NEED FIRST
+-------------------
+  [ ] A Windows server (2016 or newer) that is always on. Python is included.
+  [ ] Someone with administrator rights on it.
+  [ ] A web name for it, for example  server-console.company.com  (IT creates this in DNS).
+  [ ] An HTTPS certificate for that name as a .pfx file with its private key (from IT).
+      For a pilot you can make a temporary one in step 3.
+  [ ] Open network paths:
+        technicians' network -> this server : the HTTPS port (443)
+        this server          -> VM          : 22
+        VM                   -> server      : 22
+  [ ] SSH forwarding allowed on the VM for the technicians' accounts (AllowTcpForwarding).
+  [ ] SSH logins for every technician on the VM and on the server. Logins that ask for a
+      one-time code (MFA) do not work yet: the sign-in page says so.
+
+
+SETUP
+-----
+Do all of this in ONE window: Start > type "cmd" > right-click > Run as administrator.
+
+1. COPY this folder to the server, for example to  C:\ServerConsole , and go there:
+      cd /d C:\ServerConsole
+
+2. EDIT config.json in Notepad (open Notepad as administrator too):
+      "hosting" > "hostnames"      every name technicians may type, same as in the certificate
+      "hosting" > "allowed_users"  who may use it. [] = everyone who can log in to the server
+      "server"  > "host"           the Linux server that has sctl
+      "server"  > "gateway"        the VM. "auth": "password" = the VM has its own login
+                                   (the sign-in page asks for both), "same" = one login for both
+   Do not put usernames or passwords here. Check it with:
+      run.bat --check
+
+3. CERTIFICATE. With the .pfx file from IT:
+      run.bat --import-pfx C:\path\to\certificate.pfx
+   Then delete the .pfx from the server. For a pilot without one:
+      run.bat --make-cert
+   Browsers warn about that one until it is replaced. It is valid for 90 days.
+
+4. CONFIRM THE SERVERS. Log in once yourself:
+      run.bat --trust
+   It shows a fingerprint for the VM and for the server. Compare them with the ones IT gives
+   you, then type yes. Nobody can sign in until this is done: it stops an impostor machine
+   from collecting passwords. Do it again if IT changes the address of the VM or the server.
+
+5. INSTALL. First look at what it would do, then do it (use the technicians' own network):
+      powershell -ExecutionPolicy Bypass -File install_server.ps1 -AllowFrom 10.20.30.0/24 -WhatIf
+      powershell -ExecutionPolicy Bypass -File install_server.ps1 -AllowFrom 10.20.30.0/24
+   This replaces all rights on the folder, so that only administrators can open it (keep nothing
+   else in it), opens the port for that network only, and starts Server Console now and every
+   time Windows starts. It runs as LOCAL SERVICE, a built-in account with few rights.
+   More networks: -AllowFrom 10.20.30.0/24,10.20.40.0/24
+
+6. TEST. From a technician's PC open  https://<your name>/ , sign in and
+   press System > Uptime (it works before sctl is set up).
+
+
+SCTL FOR EVERYONE (on the Linux server, once, as root)
+------------------------------------------------------
+The category buttons call  /opt/sctl/sctl . Every technician runs it as themselves, so it is in a
+shared folder that only their Linux group can read (here: technicians):
+
+   mkdir -p /opt/sctl/rackscans /opt/sctl/firmware
+   copy jumphost/sctl and jumphost/sctl.env.example into /opt/sctl, then:
+   cd /opt/sctl && cp sctl.env.example sctl.env
+   edit sctl.env   (BMC login, site commands)
+   chown -R root:technicians /opt/sctl
+   chmod 750 /opt/sctl /opt/sctl/sctl /opt/sctl/rackscans /opt/sctl/firmware
+   chmod 640 /opt/sctl/sctl.env
+
+   IMPORTANT: anyone in that group can read the BMC login in sctl.env. Ask IT whether that is
+   acceptable before you put a powerful login there.
+
+   Each technician needs a home folder on the server (dumps and logs go to ~/sctl-collect).
+   "Restart log service" uses sudo: it only works for people with that sudo right.
+   Test: sign in to Server Console and press Help & setup > Check the helper setup.
+
+
+EVERY DAY
+---------
+  Change buttons, names or users: edit config.json, run.bat --check, then restart:
+      schtasks /end /tn "Server Console"
+      schtasks /run /tn "Server Console"
+    Everybody has to sign in again, and commands that are running are stopped.
+  Idle: people are signed out after "idle_minutes" (15) without mouse or keyboard use. A running
+    command keeps them signed in while their browser is open. Closing or reloading the page stops
+    the command they were running, within about 10 seconds.
+  Wrong passwords: after 4 in 10 minutes for one account, that account has to wait. This is meant to
+    keep it from being locked. Ask IT after how many wrong passwords an account is locked: if that
+    is 4 or fewer, tell whoever maintains Server Console.
+  Troubleshoot: "engineers" in config.json are usernames here.
+  History, cases and logs from everybody are visible to everybody who can sign in.
+
+  BACK UP the "data" folder and config.json every day:
+      history_backup.db   runs, output and troubleshooting cases. A safe copy, made every day: back up
+                    this one. (history.db is in use all day, so a plain copy of it can be damaged.)
+      audit.log     who signed in and what was sent
+      known_hosts   the confirmed servers
+      server.log    messages from the program itself
+  Never copy key.pem anywhere: it is the private half of the HTTPS certificate.
+
+  UPDATE: end the task, replace every file except config.json, cert.pem, key.pem and data,
+    then start the task.
+  REMOVE:  powershell -ExecutionPolicy Bypass -File install_server.ps1 -Uninstall
+
+
+IF SOMETHING GOES WRONG
+-----------------------
+  Page does not open      Is the task running?  schtasks /query /tn "Server Console"
+                          Read data\server.log. Check the firewall and the DNS name.
+  "Forbidden: this address is not in hosting.hostnames"
+                          Add the name they typed to "hostnames" and restart.
+  "Could not listen on port 443"
+                          Another program (often IIS) uses it. Change "port", then run step 5 again.
+  "The identity of ... has not been confirmed yet"      Do step 4.
+  "SECURITY WARNING: the identity of ... changed"
+                          Ask IT whether that machine was reinstalled. Only if it was: delete its line
+                          from data\known_hosts and do step 4 again. If not, tell IT security.
+  "... could not open a connection ... AllowTcpForwarding"
+                          IT has to allow SSH forwarding on the VM.
+  "... one-time code (MFA) ..."      Not supported yet.

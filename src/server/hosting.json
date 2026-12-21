@@ -1,0 +1,21 @@
+{
+  "hosting": {
+    "_help": "One server for many technicians. Each signs in with their own SSH login. See SERVER_SETUP.txt. Restart Server Console after a change.",
+    "hostnames": ["server-console"],
+    "_hostnames_help": "Every name technicians may type for this server, e.g. [\"server-console\", \"server-console.company.com\"]. The HTTPS certificate must be made for the same names.",
+    "port": 443,
+    "cert_file": "cert.pem",
+    "key_file": "key.pem",
+    "data_dir": "data",
+    "idle_minutes": 15,
+    "allowed_users": [],
+    "_allowed_users_help": "Usernames allowed in, e.g. [\"jsmith\", \"mlee\"]. [] = everyone who can log in to the server below."
+  },
+  "server": {
+    "name": "Test server",
+    "host": "10.0.0.50",
+    "port": 22,
+    "gateway": { "name": "VM", "host": "10.0.0.20", "port": 22, "auth": "password" },
+    "_gateway_help": "The VM everyone goes through first. \"auth\": \"password\" = the VM has its own login, so the sign-in page asks for it too. \"auth\": \"same\" = same username and password as the server. No VM needed: null. No usernames or passwords here: technicians type their own."
+  }
+}

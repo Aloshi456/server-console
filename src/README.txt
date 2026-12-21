@@ -1,5 +1,11 @@
-SERVER CONSOLE  (version 2.3)
+SERVER CONSOLE  (version 3.0)
 =============================
+
+NEW IN 3.0
+  - Can also run on one Windows server for everybody: technicians open a web address and sign in
+    with their own SSH login. That is the separate ServerConsole_Server folder (SERVER_SETUP.txt).
+  - If the connection drops while a test log is read, the round is no longer recorded (it used to
+    count as "Option 2, partial improvement").
 
 NEW IN 2.3
   - The technician menu (62 items) is now 11 CATEGORY buttons: Server info, Health & sensors,

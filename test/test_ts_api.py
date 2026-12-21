@@ -3,7 +3,8 @@ run against a fake SSH connection, so no server is needed.
     python test/test_ts_api.py        (from the repo root; runs gen.py first)"""
 import json, os, subprocess, sys, tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-subprocess.check_call([sys.executable, os.path.join(ROOT, "gen.py")], stdout=subprocess.DEVNULL)
+if not os.environ.get("SC_NO_GEN"):      # set it after one gen.py run to run several tests at once
+    subprocess.check_call([sys.executable, os.path.join(ROOT, "gen.py")], stdout=subprocess.DEVNULL)
 APP = os.path.join(ROOT, "out", "ServerConsole_Builder")
 os.chdir(APP); sys.path.insert(0, APP); sys.argv = ["x"]
 import server_console as sc

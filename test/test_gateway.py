@@ -1,101 +1,26 @@
 """SSH gateway (jump host) support, tested against two real SSH servers started here
 (a gateway that forwards, and a target server that runs commands). No network needed.
     python test/test_gateway.py        (from the repo root; runs gen.py first; needs paramiko + flask)"""
-import json, os, select, socket, subprocess, sys, tempfile, threading, time
+import json, os, socket, subprocess, sys, tempfile, threading, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-subprocess.check_call([sys.executable, os.path.join(ROOT, "gen.py")], stdout=subprocess.DEVNULL)
+if not os.environ.get("SC_NO_GEN"):      # set it after one gen.py run to run several tests at once
+    subprocess.check_call([sys.executable, os.path.join(ROOT, "gen.py")], stdout=subprocess.DEVNULL)
 APP = os.path.join(ROOT, "out", "ServerConsole_Builder")
-sys.path.insert(0, APP); sys.argv = ["x"]
+sys.path.insert(0, APP); sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); sys.argv = ["x"]
 import logging
 import paramiko
 import server_console as sc
+from ssh_servers import Server, free_port
 logging.getLogger("paramiko").setLevel(logging.CRITICAL)   # the test servers' expected disconnects are not errors
 
 TMP = tempfile.mkdtemp()
 sc.KNOWN_HOSTS = os.path.join(TMP, "known_hosts"); sc.AUDIT_PATH = os.path.join(TMP, "audit.log")
 
 
-# ------------------------------------------------------------------ tiny SSH servers
-class Iface(paramiko.ServerInterface):
-    def __init__(self, users, forward, pubkeys):
-        self.users, self.forward, self.pubkeys, self.dest = users, forward, pubkeys, {}
-
-    def get_allowed_auths(self, username): return "password,publickey"
-    def check_auth_password(self, u, p): return paramiko.AUTH_SUCCESSFUL if self.users.get(u) == p else paramiko.AUTH_FAILED
-    def check_auth_publickey(self, u, key):
-        return paramiko.AUTH_SUCCESSFUL if any(key.get_base64() == k.get_base64() for k in self.pubkeys) else paramiko.AUTH_FAILED
-    def check_channel_request(self, kind, chanid):
-        return paramiko.OPEN_SUCCEEDED if kind == "session" else paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
-    def check_channel_direct_tcpip_request(self, chanid, origin, destination):
-        if not self.forward:
-            return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
-        try:
-            self.dest[chanid] = socket.create_connection(destination, timeout=3)
-        except OSError:
-            return paramiko.OPEN_FAILED_CONNECT_FAILED
-        return paramiko.OPEN_SUCCEEDED
-    def check_channel_pty_request(self, *a): return True
-    def check_channel_exec_request(self, channel, command):
-        def run():
-            try:
-                time.sleep(0.05); channel.sendall(b"ran: " + command + b"\n"); channel.send_exit_status(0); channel.close()
-            except (EOFError, OSError, paramiko.SSHException):
-                pass          # the test dropped this connection on purpose
-        threading.Thread(target=run, daemon=True).start()
-        return True
-
-
-def relay(ch, s):
-    try:
-        while True:
-            r, _, _ = select.select([ch, s], [], [], 1)
-            if ch in r:
-                d = ch.recv(32768)
-                if not d: break
-                s.sendall(d)
-            if s in r:
-                d = s.recv(32768)
-                if not d: break
-                ch.sendall(d)
-    except Exception:
-        pass
-    finally:
-        for x in (ch, s):
-            try:
-                x.close()
-            except Exception:
-                pass          # the other side is already gone (the test drops connections on purpose)
-
-
 def server(users, forward=False, pubkeys=()):
     """Start an SSH server on a free port; returns (port, transports list)."""
-    key = paramiko.RSAKey.generate(2048)
-    ls = socket.socket(); ls.bind(("127.0.0.1", 0)); ls.listen(50)
-    transports = []
-
-    def chans(t, iface):
-        while t.is_active():
-            ch = t.accept(1)
-            if ch is None: continue
-            s = iface.dest.pop(ch.get_id(), None)
-            if s: threading.Thread(target=relay, args=(ch, s), daemon=True).start()
-
-    def loop():
-        while True:
-            c, _ = ls.accept()
-            t = paramiko.Transport(c); t.add_server_key(key); iface = Iface(users, forward, pubkeys)
-            try:
-                t.start_server(server=iface)
-            except Exception:
-                continue
-            transports.append(t)
-            threading.Thread(target=chans, args=(t, iface), daemon=True).start()
-    threading.Thread(target=loop, daemon=True).start()
-    return ls.getsockname()[1], transports
-
-
-def free_port():
-    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close(); return p
+    s = Server(users, forward, pubkeys)
+    return s.port, s.transports
 
 
 gw_key = paramiko.RSAKey.generate(2048)

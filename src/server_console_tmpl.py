@@ -8,24 +8,34 @@ Server Console - run predefined Linux commands on a server by pressing buttons.
 * One SSH connection is kept open (Paramiko) and re-opened automatically if it drops.
 * Output streams live into the browser. Stop sends Ctrl+C.
 * Everything that runs is written to audit.log.
+* Hosted mode ("hosting" in config.json): one HTTPS server for many technicians, each signed in
+  with their own SSH login and their own SSH connection.
 
 Start:  python server_console.py          (or double-click ServerConsole.exe)
 Options: --config PATH   use another config file
          --no-browser    don't open the browser automatically
          --check         only check config.json and exit
+Hosted mode: --trust            log in once and confirm the identity of the gateway and server
+             --import-pfx FILE  use the HTTPS certificate in a Windows .pfx file
+             --make-cert        self-signed HTTPS certificate for a pilot
+             --service          started by Windows: messages go to server.log in the data folder
 """
 import codecs
 import csv
 import datetime
+import html
 import io
+import ipaddress
 import getpass
 import json
+import logging
 import os
 import re
 import secrets
 import shlex
 import socket
 import sqlite3
+import ssl
 import sys
 import threading
 import time
@@ -34,15 +44,15 @@ import webbrowser
 
 try:
     import paramiko
-    from flask import Flask, Response, jsonify, request
-    from werkzeug.serving import make_server
+    from flask import Flask, Response, g, jsonify, redirect, request
+    from werkzeug.serving import ThreadedWSGIServer, WSGIRequestHandler, make_server
 except ImportError as _e:  # friendly message for the "plain python" route
     print("\nA required package is missing: %s" % _e)
     print("Run  run.bat  (it installs everything), or:  python -m pip install flask paramiko\n")
     input("Press Enter to close...")
     sys.exit(1)
 
-APP_VERSION = "2.3"
+APP_VERSION = "3.0"
 
 
 def _base_dir():
@@ -175,7 +185,7 @@ def validate_config(cfg):
     else:
         if not s.get("host") or not isinstance(s.get("host"), str):
             errs.append("server.host is missing (the server IP or name).")
-        if not s.get("username") or not isinstance(s.get("username"), str):
+        if cfg.get("hosting") is None and (not s.get("username") or not isinstance(s.get("username"), str)):
             errs.append("server.username is missing.")
         if s.get("auth") and s.get("auth") not in ("password", "key"):
             errs.append('server.auth must be "password" or "key".')
@@ -213,6 +223,7 @@ def validate_config(cfg):
     elif "technicians" in a and not (isinstance(a["technicians"], list) and all(isinstance(t, str) and t.strip() for t in a["technicians"])):
         errs.append('app.technicians must be a list of names, e.g. ["Ali", "Sam"] (or [] to use the Windows login).')
     errs += validate_troubleshooting(cfg)
+    errs += validate_hosting(cfg)
     ps = cfg.get("input_presets", {})
     if not isinstance(ps, dict):
         errs.append('"input_presets" must be an object like {"server": {...}}.')
@@ -475,8 +486,9 @@ except Exception:  # pragma: no cover
     PC_USER = "unknown"
 
 
-def audit(event, target, label="", command="", exit_code="", duration="", note="", tech=""):
-    parts = [datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "pc_user=" + PC_USER]
+def audit(event, target, label="", command="", exit_code="", duration="", note="", tech="", who=""):
+    """who = the address of the technician's PC in hosted mode."""
+    parts = [datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "client=" + who if who else "pc_user=" + PC_USER]
     if tech:
         parts.append('technician="%s"' % tech)
     parts += ["server=" + target, event]
@@ -511,16 +523,32 @@ def _db():
 
 def history_init(keep_days):
     with _db_lock, _db() as con:
+        con.execute("PRAGMA journal_mode=WAL")      # searching and exporting do not block saving
         con.execute("""CREATE TABLE IF NOT EXISTS runs (
             id INTEGER PRIMARY KEY AUTOINCREMENT, started TEXT, finished TEXT, technician TEXT, pc_user TEXT,
             server TEXT, button TEXT, inputs TEXT, command TEXT, exit_code INTEGER, duration REAL,
             status TEXT, output TEXT)""")
         con.execute("CREATE INDEX IF NOT EXISTS runs_started ON runs(started)")
+    history_prune(keep_days)
+
+
+def history_prune(keep_days):
+    with _db_lock, _db() as con:
         if keep_days:
             cut = (datetime.datetime.now() - datetime.timedelta(days=keep_days)).strftime("%Y-%m-%d %H:%M:%S")
             n = con.execute("DELETE FROM runs WHERE started < ?", (cut,)).rowcount
             if n:
                 print("History: removed %d runs older than %d days." % (n, keep_days))
+
+
+def history_backup(path):
+    """A complete copy that is safe to back up while the app is running."""
+    src, dst = _db(), sqlite3.connect(path)
+    try:
+        src.backup(dst, pages=2000, sleep=0.01)
+    finally:
+        dst.close()
+        src.close()
 
 
 def history_add(**r):
@@ -531,7 +559,7 @@ def history_add(**r):
         with _db_lock, _db() as con:
             con.execute("""INSERT INTO runs (started, finished, technician, pc_user, server, button, inputs, command,
                            exit_code, duration, status, output) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
-                        (r["started"], r.get("finished"), r.get("technician", ""), PC_USER, r.get("server", ""),
+                        (r["started"], r.get("finished"), r.get("technician", ""), r.get("who") or PC_USER, r.get("server", ""),
                          r.get("button", ""), json.dumps(r.get("inputs") or {}), r.get("command", ""), r.get("exit_code"),
                          r.get("duration"), r.get("status", ""), out))
     except sqlite3.Error as e:
@@ -568,7 +596,7 @@ def _row(r, with_output=False):
 
 def history_query(f, limit=500):
     w, a = _history_where(f)
-    with _db_lock, _db() as con:
+    with _db() as con:
         total = con.execute("SELECT COUNT(*) FROM runs" + w, a).fetchone()[0]
         rows = con.execute("SELECT id, started, finished, technician, pc_user, server, button, inputs, command, exit_code, "
                            "duration, status FROM runs" + w + " ORDER BY id DESC LIMIT ?", a + [limit]).fetchall()
@@ -578,27 +606,38 @@ def history_query(f, limit=500):
 
 
 def history_get(rid):
-    with _db_lock, _db() as con:
+    with _db() as con:
         r = con.execute("SELECT * FROM runs WHERE id = ?", (rid,)).fetchone()
     return _row(r, True) if r else None
 
 
+def _cell(v):
+    """Text people typed (or a server printed) must not run as a formula when the CSV is opened in Excel."""
+    return "'" + v if isinstance(v, str) and v[:1] in ("=", "+", "-", "@") else v
+
+
 def history_csv(f):
+    """The CSV in pieces, so a big export is never in memory as a whole."""
     w, a = _history_where(f)
-    buf = io.StringIO()
-    wr = csv.writer(buf)
-    wr.writerow(["Run", "Started", "Finished", "Technician", "PC user", "Server", "Button", "Inputs", "Command",
-                 "Exit code", "Seconds", "Result", "Output"])
-    with _db_lock, _db() as con:
+
+    def line(cells):
+        buf = io.StringIO()
+        csv.writer(buf).writerow(cells)
+        return buf.getvalue()
+    yield "\ufeff" + line(["Run", "Started", "Finished", "Technician", "PC user", "Server", "Button", "Inputs", "Command",
+                           "Exit code", "Seconds", "Result", "Output"])      # BOM so Excel reads it as UTF-8
+    con = _db()
+    try:
         for r in con.execute("SELECT * FROM runs" + w + " ORDER BY id DESC", a):
             ins = json.loads(r["inputs"] or "{}")
             out = r["output"] or ""
             if len(out) > 32000:    # Excel's limit per cell is 32,767 characters
                 out = out[:32000] + "\n[... cut for Excel; full output is in History ...]"
-            wr.writerow([r["id"], r["started"], r["finished"], r["technician"], r["pc_user"], r["server"], r["button"],
-                         ", ".join("%s=%s" % kv for kv in ins.items()), r["command"], r["exit_code"], r["duration"],
-                         r["status"], out])
-    return "\ufeff" + buf.getvalue()      # BOM so Excel reads it as UTF-8
+            yield line([r["id"], r["started"], r["finished"], r["technician"], r["pc_user"], r["server"], r["button"],
+                        _cell(", ".join("%s=%s" % kv for kv in ins.items())), r["command"], r["exit_code"], r["duration"],
+                        r["status"], _cell(out)])
+    finally:
+        con.close()
 
 
 def _now():
@@ -617,6 +656,39 @@ class _SaveNewHostKey(paramiko.MissingHostKeyPolicy):
         except OSError:
             pass
         print("Remembered the server's identity (%s key) in known_hosts." % key.get_name())
+
+
+class UnknownHostKey(paramiko.SSHException):
+    pass
+
+
+class _RefuseNewHostKey(paramiko.MissingHostKeyPolicy):
+    """Hosted mode: only servers the admin confirmed with --trust get technicians' passwords."""
+
+    def missing_host_key(self, client, hostname, key):
+        raise UnknownHostKey(hostname)
+
+
+class _ConfirmNewHostKey(_SaveNewHostKey):
+    """--trust: the admin compares the fingerprint before it is remembered."""
+
+    def missing_host_key(self, client, hostname, key):
+        print("\n%s identifies itself with this %s key:\n   %s" % (hostname, key.get_name(), key.fingerprint))
+        if input("Is this the right server? Type yes to remember it: ").strip().lower() != "yes":
+            raise UnknownHostKey(hostname)
+        super().missing_host_key(client, hostname, key)
+
+
+class NeedsCode(paramiko.SSHException):
+    pass
+
+
+def _no_codes(*a, **k):
+    """Paramiko would ask for a one-time code in this program's own window, where nobody can answer it."""
+    raise NeedsCode("the login also asks for a one-time code (MFA), which Server Console does not support yet")
+
+
+paramiko.Transport.auth_interactive_dumb = _no_codes
 
 
 def _target_str(user, host, port):
@@ -645,6 +717,11 @@ class SSHManager:
         self.ever_connected = False
         self.next_retry = 0.0
         self.backoff = 3
+        self.hosted = False                  # True = belongs to one signed-in technician
+        self.confirm_keys = False            # True = --trust: ask the admin about new host keys
+        self.tech = self.who = ""            # for audit.log
+        self.closed = False                  # signed out: never connect again
+        self.unsure = 0                      # logins in a row that ended without an answer about the password
 
     @staticmethod
     def _hop(d, role, parent):
@@ -718,6 +795,14 @@ class SSHManager:
                     pass
         self.client, self.gw_clients = None, []
 
+    def shutdown(self):
+        """Sign-out: close everything for good and forget the passwords."""
+        self.closed = True
+        with self.lock:                      # waits for a login in progress
+            self._close()
+            for h in self.hops:
+                h["secret"] = None
+
     def _need(self, h, msg):
         self.pending = h
         self.state, self.message = "need_password", msg
@@ -757,6 +842,21 @@ class SSHManager:
 
     def connect(self, secret=None):
         with self.lock:
+            opened = []
+            try:
+                return self._connect(secret, opened)
+            except BaseException:            # whatever goes wrong, no half-finished login stays open
+                for c in opened:
+                    c.close()
+                self._close()
+                self.state, self.message = "error", "Unexpected problem while logging in. Retrying automatically."
+                raise
+
+    def _connect(self, secret, opened):
+        with self.lock:
+            if self.closed:
+                self.state, self.message = "error", "You are signed out."
+                return False
             if secret is not None:
                 h = self.pending
                 if h is None:   # no prompt shown yet: the first hop that uses a password/passphrase
@@ -772,12 +872,13 @@ class SSHManager:
             sock, clients = None, []
             for i, h in enumerate(self.hops):
                 client = paramiko.SSHClient()
+                opened.append(client)
                 if os.path.exists(KNOWN_HOSTS):
                     try:
                         client.load_host_keys(KNOWN_HOSTS)
                     except Exception as e:
                         print("Could not read known_hosts:", e)
-                client.set_missing_host_key_policy(_SaveNewHostKey())
+                client.set_missing_host_key_policy(_ConfirmNewHostKey() if self.confirm_keys else _RefuseNewHostKey() if self.hosted else _SaveNewHostKey())
                 kw = dict(hostname=h["host"], port=h["port"], username=h["username"], timeout=10, banner_timeout=15,
                           auth_timeout=15, look_for_keys=False, allow_agent=False)
                 if sock is not None:
@@ -793,16 +894,29 @@ class SSHManager:
                     kw["password"] = self._secret(h)
                 try:
                     client.connect(**kw)
+                    if not client.get_transport().is_authenticated():
+                        _no_codes()          # password accepted, but the server wants more: that is not a login
                     client.get_transport().set_keepalive(20)
                 except paramiko.PasswordRequiredException:
                     self._set_secret(h, None)
                     self._need(h, "The key file needs its passphrase.")
+                except UnknownHostKey:
+                    self.state, self.message = "error", ("The identity of %s has not been confirmed yet. The person who runs Server Console "
+                                                         "has to do that once (setup guide: --trust)." % self._hop_name(h))
+                except NeedsCode as e:
+                    self.state, self.message = "error", "Can't log in to %s: %s." % (self._hop_name(h), e)
                 except paramiko.BadHostKeyException:
                     self.state, self.message = "error", ("SECURITY WARNING: the identity of %s changed since last time. "
                                                          "If IT re-installed it, delete the known_hosts file next to the app and try again."
                                                          % self._hop_name(h))
-                except paramiko.AuthenticationException:
-                    if h["auth"] == "password":
+                except paramiko.AuthenticationException as e:
+                    # Paramiko also raises this when the link dies or times out during the login. Try that once more, not
+                    # for ever: the server may have counted it as a wrong password, and enough of those lock an account.
+                    no_answer = "transport shut down" in str(e) or "timeout" in str(e).lower()
+                    self.unsure = self.unsure + 1 if no_answer else 0
+                    if no_answer and self.unsure < 2:
+                        self.state, self.message = "error", "The connection to %s dropped during the login. Retrying automatically." % self._hop_name(h)
+                    elif h["auth"] == "password":
                         self._set_secret(h, None)
                         self._need(h, "Wrong username or password for %s. Try again." % self._hop_name(h))
                     else:
@@ -821,6 +935,9 @@ class SSHManager:
                                                              "Retrying automatically." % (h["host"], why))
                     else:
                         self.state, self.message = "error", "Can't reach %s:%s (%s). Retrying automatically." % (h["host"], h["port"], why)
+                except Exception as e:       # nothing may leave a connection open behind our back
+                    print("login:", repr(e))
+                    self.state, self.message = "error", "Unexpected problem while logging in to %s (%s)." % (self._hop_name(h), e.__class__.__name__)
                 else:
                     clients.append(client)
                     if i + 1 < len(self.hops):          # tunnel from this hop to the next one
@@ -842,8 +959,8 @@ class SSHManager:
                 self.gw_clients = clients[:-1]
                 self.state, self.message = "connected", "Connected to %s" % self.server_hop["host"] + (
                     " via %s" % " → ".join(g["host"] for g in self.gateways) if self.gateways else "")
-                self.backoff = 3
-                audit("RECONNECT" if self.ever_connected else "CONNECT", self.target)
+                self.backoff, self.unsure = 3, 0
+                audit("RECONNECT" if self.ever_connected else "CONNECT", self.target, tech=self.tech, who=self.who)
                 self.ever_connected = True
                 return True
             for c in clients:
@@ -852,12 +969,13 @@ class SSHManager:
                 except Exception:
                     pass
             if self.state == "need_password" and "Wrong" in self.message:
-                audit("LOGIN_FAILED", self.target, note=self.message)
+                audit("LOGIN_FAILED", self.target, note=self.message, tech=self.tech, who=self.who)
             return False
 
     def open(self, command, pty=True):
-        """Open a channel running `command`. Reconnects once if the connection dropped."""
+        """Open a channel running `command`. Reconnects once if the connection dropped, but never sends a command twice."""
         for attempt in (1, 2):
+            sent = False
             with self.lock:
                 if not self.alive():
                     if not self.connect():
@@ -866,21 +984,34 @@ class SSHManager:
                     chan = self.client.get_transport().open_session(timeout=10)
                     if pty:
                         chan.get_pty(term="dumb", width=220, height=50)
+                    sent = True
                     chan.exec_command(command)
                     return chan
+                except paramiko.ChannelException as e:       # the connection is fine, and other commands are using it
+                    raise ConnectionError("The server refused to start another command (%s). Stop one that is running, "
+                                          "or wait until it has finished." % (getattr(e, "text", "") or e))
                 except (paramiko.SSHException, OSError, EOFError) as e:
+                    if sent:
+                        raise ConnectionError("The connection dropped while the command was being started. It may have run: "
+                                              "check before you run it again. (%s)" % e)
                     if attempt == 2:
                         raise ConnectionError("Could not start the command: %s" % e)
                     self._close()
 
     def watchdog(self):
         """Background thread: reconnect automatically after a drop."""
-        while True:
+        while not self.closed:
             time.sleep(2)
             try:
+                if self.closed:
+                    return
                 if self.state in ("need_password",) or (not self.ever_connected and self.state != "error"):
                     continue
-                if not self.alive() and time.time() >= self.next_retry:
+                if self.alive() or time.time() < self.next_retry:
+                    continue
+                with self.lock:
+                    if self.closed or self.alive() or self.state == "need_password":
+                        continue             # open() reconnected while we waited: a command may be running on it
                     if self.state == "connected":
                         self.state, self.message = "reconnecting", "Connection lost. Reconnecting…"
                         print("Connection lost - reconnecting...")
@@ -899,34 +1030,41 @@ PAGE = r'''<!doctype html>
 <body><div id="root"></div>
 __UI_CORE__
 <script>
-const TOKEN = "__TOKEN__";
+const TOKEN = "__TOKEN__", HOSTED = __HOSTED__;
+const signedOut = r => { if (HOSTED && r.status === 401) { location.replace("/login#ended"); return true; } return false; };
+const csvToken = HOSTED ? {} : { token: TOKEN };       // hosted: the cookie is enough, keep tokens out of addresses
+let lastInput = Date.now(), lastPoll = 0;              // mouse or keyboard used since the last poll = still here
+for (const ev of ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"]) addEventListener(ev, () => { lastInput = Date.now(); }, { passive: true, capture: true });
 async function api(path, body) {
   const r = await fetch(path, body === undefined ? { headers: { "X-Token": TOKEN } }
     : { method: "POST", headers: { "Content-Type": "application/json", "X-Token": TOKEN }, body: JSON.stringify(body) });
+  if (signedOut(r)) return new Promise(() => {});      // the sign-in page is loading
   const j = await r.json().catch(() => ({ error: "Bad response from the app (" + r.status + ")" }));
   if (!r.ok) { const e = new Error(j.error || r.statusText); e.state = j.state; throw e; }
   return j;
 }
 const HttpBackend = {
   getConfig: () => api("/api/config"),
-  getStatus: () => api("/api/status"),
+  getStatus: () => { const active = lastInput > lastPoll; lastPoll = Date.now(); return api("/api/status" + (active ? "?active=1" : "")); },
+  logout: () => api("/api/logout", {}).then(() => location.replace("/login#out")),
   connect: secret => api("/api/connect", { secret }),
   reconnect: () => api("/api/reconnect", {}),
   stop: job => api("/api/stop", { job }),
   history: f => api("/api/history?" + new URLSearchParams(f)),
   historyRun: id => api("/api/history/" + id),
-  exportCsv(f) { const a = document.createElement("a"); a.href = "/api/history.csv?" + new URLSearchParams(Object.assign({ token: TOKEN }, f)); document.body.appendChild(a); a.click(); a.remove(); },
+  exportCsv(f) { const a = document.createElement("a"); a.href = "/api/history.csv?" + new URLSearchParams(Object.assign({}, csvToken, f)); document.body.appendChild(a); a.click(); a.remove(); },
   troubleConfig: () => api("/api/trouble/config"),
   troubleCase: (test, target) => api("/api/trouble/case?" + new URLSearchParams({ test, target })),
   troubleCases: () => api("/api/trouble/cases"),
   troubleClose: (test, target, technician) => api("/api/trouble/close", { test, target, technician }).then(r => r.case),
-  troubleCsv() { const a = document.createElement("a"); a.href = "/api/trouble/events.csv?token=" + TOKEN; document.body.appendChild(a); a.click(); a.remove(); },
-  troubleTest(test, target, onData, technician, draft) { draft = draft || {}; return streamPost("/api/trouble/test", { test, target, technician, software: draft.software || [], hardware: draft.hardware || [], feedback: draft.feedback || "" }, onData); },
+  troubleCsv() { const a = document.createElement("a"); a.href = "/api/trouble/events.csv?" + new URLSearchParams(csvToken); document.body.appendChild(a); a.click(); a.remove(); },
+  troubleTest(test, target, onData, technician, draft) { draft = draft || {}; return streamPost("/api/trouble/test", { test, target, technician, software: draft.software || [], hardware: draft.hardware || [], feedback: draft.feedback || "", seen: draft.seen }, onData); },
   run(button, values, onData, technician) { return streamPost("/api/run", { button, values, technician }, onData); }
 };
 async function streamPost(path, payload, onData) {
   {
     const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Token": TOKEN }, body: JSON.stringify(payload) });
+    if (signedOut(r)) return new Promise(() => {});
     if (!r.ok) { const j = await r.json().catch(() => ({})); const e = new Error(j.error || ("HTTP " + r.status)); e.state = j.state; throw e; }
     const jobId = r.headers.get("X-Job-Id"), reader = r.body.getReader(), dec = new TextDecoder();
     const done = (async () => {
@@ -936,6 +1074,7 @@ async function streamPost(path, payload, onData) {
         try { chunk = await reader.read(); } catch (e) { return { error: "Lost contact with the app" }; }
         if (chunk.done) break;
         let t = dec.decode(chunk.value, { stream: true });
+        t = t.replace(/\x05/g, "");                   // "still there?" signs from the app
         if (trailer !== null) { trailer += t; continue; }
         const i = t.indexOf("\x1e");
         if (i >= 0) { trailer = t.slice(i + 1); t = t.slice(0, i); }
@@ -949,8 +1088,249 @@ async function streamPost(path, payload, onData) {
 window.consoleUI = ConsoleUI(document.getElementById("root"), HttpBackend);
 </script></body></html>'''
 
+# --------------------------------------------------------------------------- hosted mode (one server, many technicians)
+# Switched on by a "hosting" section in config.json. Every technician signs in with their own SSH login:
+# the sign-in IS an SSH login to the server (through the gateways), so access ends when IT disables the
+# account. Each sign-in gets its own SSH connection; passwords stay in memory until sign-out.
+HOSTING = None            # the "hosting" section when hosted, else None
+SESSIONS = {}             # cookie value -> Session
+SESS_LOCK = threading.Lock()
+COOKIE = "__Host-sc"      # browsers only accept this name over HTTPS, for this host only
+LOGIN_SLOTS = threading.BoundedSemaphore(10)     # sign-ins being checked at the same time
+USER_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._@\\-]{0,63}\Z")
+HOSTING_KEYS = {"port": 443, "bind": "0.0.0.0", "hostnames": None, "cert_file": "cert.pem", "key_file": "key.pem",
+                "data_dir": "data", "idle_minutes": 15, "allowed_users": [], "max_sessions": 100}
+
+
+def hosting_cfg(cfg):
+    h = cfg.get("hosting") if isinstance(cfg, dict) else None
+    return dict(HOSTING_KEYS, **h) if isinstance(h, dict) else None
+
+
+def validate_hosting(cfg):
+    h = cfg.get("hosting")
+    if h is None:
+        return []
+    if not isinstance(h, dict):
+        return ['"hosting" must be an object, or null to run on one PC.']
+    errs = []
+
+    def is_int(v):
+        return isinstance(v, int) and not isinstance(v, bool)
+
+    def is_names(v):
+        return isinstance(v, list) and all(isinstance(x, str) and x.strip() for x in v)
+
+    for k in h:            # a typo such as "allowed_user" must not silently let everyone in
+        if k not in HOSTING_KEYS and not str(k).startswith("_"):
+            errs.append("hosting.%s is not a setting. Known: %s." % (k, ", ".join(HOSTING_KEYS)))
+    h = hosting_cfg(cfg)
+    if not is_names(h["hostnames"]) or not h["hostnames"]:
+        errs.append('hosting.hostnames must list the names technicians type, e.g. ["server-console", "server-console.company.com"].')
+    if not (is_int(h["port"]) and 0 < h["port"] < 65536):
+        errs.append("hosting.port must be a number like 443.")
+    if not (is_int(h["idle_minutes"]) and 1 <= h["idle_minutes"] <= 480):
+        errs.append("hosting.idle_minutes must be 1 to 480.")
+    if not (is_int(h["max_sessions"]) and 1 <= h["max_sessions"] <= 1000):
+        errs.append("hosting.max_sessions must be 1 to 1000.")
+    for k in ("bind", "cert_file", "key_file", "data_dir"):
+        if not isinstance(h[k], str) or not h[k].strip():
+            errs.append("hosting.%s must be text." % k)
+    if not is_names(h["allowed_users"]):
+        errs.append("hosting.allowed_users must be a list of usernames ([] = everyone who can log in to the server).")
+    s = cfg.get("server") if isinstance(cfg.get("server"), dict) else {}
+    for name, hop in [("server", s)] + [("server.gateway", x) for x in _gateways(s) if isinstance(x, dict)]:
+        if hop.get("auth") == "key" or hop.get("password") or hop.get("key_passphrase"):
+            errs.append('%s: in hosted mode every technician signs in with their own password, so remove the key / password here.' % name)
+    return errs
+
+
+def in_base(path):
+    return path if os.path.isabs(path) else os.path.join(BASE, path)
+
+
+class Session:
+    """One signed-in technician: their own SSH connection, cookie and request token."""
+
+    def __init__(self, user, ip, ssh):
+        self.user, self.who, self.ssh = user, ip, ssh
+        self.token, self.csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        self.last_active = self.last_contact = time.time()
+
+
+def job_count(sess):
+    with JOBS_LOCK:
+        return sum(1 for j in JOBS.values() if j.get("owner") is sess)
+
+
+def get_session(token):
+    with SESS_LOCK:
+        return SESSIONS.get(token or "")
+
+
+def end_session(sess, why):
+    with SESS_LOCK:
+        if SESSIONS.pop(sess.token, None) is None:
+            return
+    audit("SIGN_OUT", sess.ssh.target, note=why, tech=sess.user, who=sess.who)
+    threading.Thread(target=sess.ssh.shutdown, daemon=True).start()     # may have to wait for a reconnect in progress
+
+
+def reap_sessions(now=None):
+    """Sign out idle technicians. A running command keeps a session alive, but only while its browser is still there."""
+    now, limit = now or time.time(), HOSTING["idle_minutes"] * 60
+    with SESS_LOCK:
+        live = list(SESSIONS.values())
+    for s in live:
+        if now - s.last_contact > limit:
+            end_session(s, "browser gone")
+        elif now - s.last_active > limit and not job_count(s):
+            end_session(s, "idle")
+
+
+def daily_upkeep():
+    history_prune(int((CFG.get("app") or {}).get("history_days", 365) or 0))
+    path = os.path.join(os.path.dirname(HISTORY_DB), "history_backup.db")
+    history_backup(path + ".new")
+    os.replace(path + ".new", path)
+
+
+def _reaper():
+    day = None
+    while True:
+        time.sleep(10)
+        try:
+            reap_sessions()
+            if day != datetime.date.today():
+                day = datetime.date.today()
+                threading.Thread(target=daily_upkeep, daemon=True).start()
+        except Exception as e:      # never let it die
+            print("session check:", e)
+
+
+def account(name):
+    """ana, ANA, CORP\\ana and ana@corp.com are one account to the server that locks it."""
+    return name.split("\\")[-1].split("@")[0].lower()
+
+
+class LoginLimiter:
+    """Slows down password guessing, and keeps the console from locking a technician's company account.
+    Every try counts for each account in it (server and gateways), from whichever PC."""
+    WINDOW, PER_ACCOUNT, PER_IP = 600, 4, 20
+
+    def __init__(self):
+        self.hits, self.lock = {}, threading.Lock()
+
+    @staticmethod
+    def _keys(ip, names):
+        return [("account", x) for x in sorted({account(n) for n in names})] + [("ip", ip)]
+
+    def take(self, ip, names):
+        """Reserve an attempt before it is tried. Returns the seconds to wait (0 = go ahead)."""
+        now, keys = time.time(), self._keys(ip, names)
+        with self.lock:
+            for k in [k for k, v in self.hits.items() if not v or now - v[-1] > self.WINDOW]:
+                del self.hits[k]
+            for key in keys:
+                v = [t for t in self.hits.get(key, []) if now - t <= self.WINDOW]
+                if len(v) >= (self.PER_IP if key[0] == "ip" else self.PER_ACCOUNT):
+                    return max(1, int(self.WINDOW - (now - v[0])))
+            for key in keys:
+                self.hits.setdefault(key, []).append(now)
+            return 0
+
+    def give_back(self, ip, names, success=False):
+        """The attempt was not a wrong password. success = it was right, so forget these accounts' earlier mistakes."""
+        with self.lock:
+            for key in self._keys(ip, names):
+                if self.hits.get(key):
+                    self.hits[key].pop()
+                if success and key[0] == "account":
+                    self.hits.pop(key, None)
+
+
+LIMITER = LoginLimiter()
+
+
+def own_password_gateways(cfg):
+    return [x for x in _gateways(cfg.get("server") or {}) if x.get("auth", "same") == "password"]
+
+
+def personal_ssh(cfg, user, password, gw_logins):
+    """An SSHManager for one person: config.json's route, with their logins. gw_logins = [(username, password)]
+    for the gateways that have their own password, in travel order."""
+    s = {k: v for k, v in cfg["server"].items() if k not in ("username", "password", "gateway")}
+    s.update(username=user, auth="password")
+    gws, hop_secrets, left = [], [], list(gw_logins)
+    for x in _gateways(cfg["server"]):
+        x = {k: v for k, v in x.items() if k not in ("username", "password")}
+        u, p = left.pop(0) if x.get("auth", "same") == "password" else ("", None)
+        x["username"] = u or user
+        gws.append(x)
+        hop_secrets.append(p)
+    if gws:
+        s["gateway"] = gws
+    ssh = SSHManager(s)
+    for hop, secret in zip(ssh.hops, hop_secrets + [password]):
+        if not hop["same"]:
+            hop["secret"] = secret
+    return ssh
+
+
+def login_page():
+    s = CFG.get("server") or {}
+    gws, fields = own_password_gateways(CFG), ""
+    for n, x in enumerate(gws):
+        name = html.escape(str(x.get("name") or ("Gateway" if len(gws) == 1 else "Gateway %d" % (n + 1))))
+        fields += ('<fieldset><legend>%s login</legend><label>Username<input class="gu" autocomplete="off" autocapitalize="none" spellcheck="false" '
+                   'placeholder="same as above if empty"></label><label>Password<input class="gp" type="password" autocomplete="off" required></label></fieldset>' % name)
+    return (LOGIN_PAGE.replace("__SERVER__", html.escape(str(s.get("name") or "the server")))
+            .replace("__GATEWAYS__", fields).replace("__IDLE__", str(HOSTING["idle_minutes"])))
+
+
+LOGIN_PAGE = r'''<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sign in - Server Console</title>
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px;background:#0a0a0b;color:#e6edf3;font:15px/1.5 "Segoe UI",system-ui,sans-serif}
+form{width:100%;max-width:380px;background:#141416;border:1px solid #2a2a2e;border-radius:12px;padding:26px}
+h1{font-size:20px;margin:0 0 4px}p{margin:0 0 18px;color:#a6a6b0}label{display:block;margin:0 0 12px;font-weight:600}
+input{display:block;width:100%;margin-top:5px;padding:10px 11px;font:inherit;font-weight:400;color:inherit;background:#0a0a0b;border:1px solid #5c5c66;border-radius:7px}
+input:focus,button:focus-visible{outline:2px solid #4c9aff;outline-offset:1px}fieldset{border:1px solid #2a2a2e;border-radius:8px;margin:4px 0 14px;padding:10px 12px 2px}legend{padding:0 6px;color:#a6a6b0}
+button{width:100%;padding:11px;font:inherit;font-weight:600;color:#fff;background:#2563eb;border:0;border-radius:7px;cursor:pointer}button:disabled{opacity:.6;cursor:default}
+#m{margin:0 0 14px;padding:9px 11px;border-radius:7px;background:#3a2a12;color:#ffd9a0;white-space:pre-wrap;overflow-wrap:anywhere}#m.bad{background:#45191c;color:#ffc9c9}#m[hidden]{display:none}small{display:block;margin-top:14px;color:#a6a6b0}
+</style></head><body>
+<form id="f" method="post"><h1>Server Console</h1><p>Sign in to __SERVER__ with your own SSH login, the one you use in MobaXterm.</p>
+<div id="m" role="alert" hidden></div>
+<label>Username<input id="u" autocomplete="off" autocapitalize="none" spellcheck="false" required autofocus></label>
+<label>Password<input id="p" type="password" autocomplete="off" required></label>
+__GATEWAYS__
+<button id="b">Sign in</button>
+<small>Everything you run is recorded under your name. Sign out when you leave a shared PC. You are signed out after __IDLE__ minutes without activity.</small></form>
+<script>
+const $ = id => document.getElementById(id), msg = (t, bad) => { $("m").textContent = t; $("m").className = bad ? "bad" : ""; $("m").hidden = !t; };
+if (location.hash === "#ended") msg("You were signed out because you were inactive or your login stopped working. Please sign in again.");
+if (location.hash === "#out") msg("You are signed out.");
+history.replaceState(null, "", "/login");
+$("f").onsubmit = async e => {
+  e.preventDefault(); $("b").disabled = true; $("b").textContent = "Signing in…"; msg("");
+  const gu = [...document.querySelectorAll(".gu")], gp = [...document.querySelectorAll(".gp")];
+  try {
+    const r = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: $("u").value.trim(), password: $("p").value, gateways: gp.map((x, i) => ({ username: gu[i].value.trim(), password: x.value })) }) });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok) { location.replace("/"); return; }
+    msg(j.error || "Sign-in failed (" + r.status + ").", true);
+    if (r.status === 401) { $("p").value = ""; gp.forEach(x => x.value = ""); $("p").focus(); }
+  } catch (x) { msg("Can't reach the Server Console server. Check your network, then try again.", true); }
+  $("b").disabled = false; $("b").textContent = "Sign in";
+};
+</script></body></html>'''
+
+
 TOKEN = secrets.token_urlsafe(24)
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 1_000_000
 CFG, CFG_ERRORS, SSH = {}, [], None
 JOBS = {}
 JOBS_LOCK = threading.Lock()
@@ -958,11 +1338,44 @@ JOBS_LOCK = threading.Lock()
 
 @app.before_request
 def _guard():
-    host = (request.host or "").split(":")[0]
+    host = (request.host or "").split(":")[0].lower()
+    g.sess = None
+    if HOSTING:
+        return _guard_hosted(host)
     if host not in ("127.0.0.1", "localhost"):
         return "Forbidden", 403
     if request.path.startswith("/api/") and TOKEN not in (request.headers.get("X-Token"), request.args.get("token")):
         return jsonify(error="Please reload the page (the app was restarted)."), 403
+
+
+def _guard_hosted(host):
+    if host not in {n.strip().lower() for n in HOSTING["hostnames"]}:
+        return "Forbidden: this address is not in hosting.hostnames", 403
+    if (request.method, request.path) in (("GET", "/login"), ("HEAD", "/login"), ("POST", "/api/login")):
+        return None
+    sess = get_session(request.cookies.get(COOKIE))
+    if sess and sess.ssh.state == "need_password":     # their password stopped working while they were signed in
+        end_session(sess, "login no longer accepted")
+        sess = None
+    if not sess:
+        return redirect("/login") if request.path == "/" else (jsonify(error="Please sign in."), 401)
+    if request.method not in ("GET", "HEAD") and not secrets.compare_digest(
+            (request.headers.get("X-Token") or "").encode("utf-8"), sess.csrf.encode("utf-8")):
+        return jsonify(error="Please reload the page."), 403
+    sess.last_contact = time.time()
+    if request.path != "/api/status" or request.args.get("active"):
+        sess.last_active = sess.last_contact
+    g.sess = sess
+    return None
+
+
+def cur_ssh():
+    """The SSH connection for this request: the signed-in technician's own, or the app's single one."""
+    return g.sess.ssh if HOSTING else SSH
+
+
+def cur_who():
+    return g.sess.who if HOSTING else ""
 
 
 @app.after_request
@@ -970,26 +1383,121 @@ def _headers(resp):
     resp.headers["Cache-Control"] = "no-store"
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.headers["Content-Security-Policy"] = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; "
+                                               "connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
     return resp
 
 
 @app.get("/")
 def index():
-    return PAGE.replace("__TOKEN__", TOKEN)
+    return PAGE.replace("__TOKEN__", g.sess.csrf if HOSTING else TOKEN).replace("__HOSTED__", "true" if HOSTING else "false")
+
+
+@app.get("/login")
+def login():
+    return login_page() if HOSTING else redirect("/")
+
+
+@app.post("/api/login")
+def api_login():
+    if not HOSTING:
+        return jsonify(error="Not available."), 404
+    b = request.get_json(silent=True)       # needs Content-Type: application/json, so other sites can't post here
+    if not isinstance(b, dict):
+        return jsonify(error="Bad request"), 400
+    ip, typed, password = request.remote_addr or "?", b.get("username"), b.get("password")
+    raw = b.get("gateways") if isinstance(b.get("gateways"), list) else []
+    gw = [(x.get("username") or "", x.get("password") or "") for x in raw if isinstance(x, dict)]
+    texts = [typed, password] + [v for pair in gw for v in pair]
+    if not all(isinstance(x, str) and len(x) <= 256 for x in texts) or not typed or not password:
+        return jsonify(error="Enter your username and password."), 400
+    if len(gw) != len(own_password_gateways(CFG)) or not all(p for _, p in gw):
+        return jsonify(error="Enter every password."), 400
+    if not all(USER_RE.match(u) for u in [typed] + [u for u, _ in gw if u]):
+        return jsonify(error="That username contains characters that are not allowed."), 400
+    try:
+        "".join(texts).encode("utf-8")
+    except UnicodeEncodeError:
+        return jsonify(error="The password contains a character that can't be sent."), 400
+    user = typed.lower()                    # one name per person in History, however they type it
+    names = [typed] + [u for u, _ in gw if u]
+    with SESS_LOCK:
+        full = len(SESSIONS) >= HOSTING["max_sessions"]
+    if full:
+        return jsonify(error="Too many people are signed in right now. Try again in a few minutes."), 503
+    ssh = personal_ssh(CFG, typed, password, gw)
+    ssh.hosted, ssh.tech, ssh.who = True, user, ip
+    if not LOGIN_SLOTS.acquire(blocking=False):
+        return jsonify(error="Several people are signing in right now. Try again in a few seconds."), 503
+    try:
+        wait = LIMITER.take(ip, names)
+        if wait:
+            audit("LOGIN_BLOCKED", ssh.target, note="too many wrong passwords", tech=user, who=ip)
+            return jsonify(error="Too many wrong passwords. Wait %d minutes, so your account does not get locked." % (wait // 60 + 1)), 429
+        good = ssh.connect()
+    except BaseException:
+        ssh.shutdown()
+        raise
+    finally:
+        LOGIN_SLOTS.release()
+    if not good:
+        state, message = ssh.state, ssh.message
+        ssh.shutdown()
+        if state == "need_password":        # connect() wrote LOGIN_FAILED to audit.log
+            return jsonify(error=message), 401
+        if not ssh.unsure:                  # no answer: the server may have counted it as a wrong password
+            LIMITER.give_back(ip, names)
+        audit("LOGIN_ERROR", ssh.target, note=message, tech=user, who=ip)
+        return jsonify(error=message.replace(" Retrying automatically.", "")), 502
+    LIMITER.give_back(ip, names, success=True)
+    allowed = {u.strip().lower() for u in HOSTING["allowed_users"]}
+    if allowed and user not in allowed:
+        ssh.shutdown()
+        audit("LOGIN_DENIED", ssh.target, note="not in hosting.allowed_users", tech=user, who=ip)
+        return jsonify(error="Your login works, but you are not on the Server Console user list. Ask the person who runs it to add you."), 403
+    old = get_session(request.cookies.get(COOKIE))
+    if old:
+        end_session(old, "signed in again")
+    sess = Session(user, ip, ssh)
+    with SESS_LOCK:
+        SESSIONS[sess.token] = sess
+    threading.Thread(target=ssh.watchdog, daemon=True).start()
+    audit("SIGN_IN", ssh.target, tech=user, who=ip)
+    resp = jsonify(ok=True)
+    resp.set_cookie(COOKIE, sess.token, secure=True, httponly=True, samesite="Strict", path="/")
+    return resp
+
+
+@app.post("/api/logout")
+def api_logout():
+    if not HOSTING:
+        return jsonify(error="Not available."), 404
+    end_session(g.sess, "signed out")
+    resp = jsonify(ok=True)
+    resp.delete_cookie(COOKIE, secure=True, httponly=True, samesite="Strict", path="/")
+    return resp
 
 
 @app.get("/api/config")
 def api_config():
-    return jsonify(public_config(CFG, CFG_ERRORS))
+    pc = public_config(CFG, CFG_ERRORS)
+    if HOSTING:
+        pc["server"]["target"] = g.sess.ssh.target
+        pc["app"] = {"technicians": [], "pc_user": g.sess.user, "hosted": True}
+    return jsonify(pc)
 
 
 @app.get("/api/status")
 def api_status():
-    return jsonify(SSH.status() if SSH else {"state": "error", "message": "config.json has no valid server section.", "target": "?"})
+    ssh = cur_ssh()
+    return jsonify(ssh.status() if ssh else {"state": "error", "message": "config.json has no valid server section.", "target": "?"})
 
 
 @app.post("/api/connect")
 def api_connect():
+    if HOSTING:             # passwords are only checked on the sign-in page, where guessing is limited
+        return jsonify(error="Sign out and sign in again."), 403
     if not SSH:
         return api_status()
     secret = (request.get_json(silent=True) or {}).get("secret", "")
@@ -999,8 +1507,9 @@ def api_connect():
 
 @app.post("/api/reconnect")
 def api_reconnect():
-    if SSH:
-        SSH.connect()
+    ssh = cur_ssh()
+    if ssh:
+        ssh.connect()
     return api_status()
 
 
@@ -1008,8 +1517,8 @@ def api_reconnect():
 def api_stop():
     jid = (request.get_json(silent=True) or {}).get("job")
     with JOBS_LOCK:
-        job = JOBS.get(jid)
-    if not job:
+        job = JOBS.get(jid) if isinstance(jid, str) else None
+    if not job or job.get("owner") is not g.sess:          # only your own commands
         return jsonify(ok=False, error="That command already finished.")
     stop_job(job, "user")
     return jsonify(ok=True)
@@ -1044,13 +1553,11 @@ def api_run():
     btn = find_button(CFG, body.get("button"))
     if btn is None or CFG_ERRORS:
         return jsonify(error="Unknown button (or config.json has errors)."), 400
-    techs = technicians(CFG)
-    tech = str(body.get("technician") or "").strip()
-    if techs and tech not in techs:
+    tech = _tech(body)
+    if tech is None:
         return jsonify(error="Please pick your name first (top right: Technician)."), 400
-    if not techs:
-        tech = PC_USER
-    target = SSH.target if SSH else "?"
+    ssh, who = cur_ssh(), cur_who()
+    target = ssh.target if ssh else "?"
     raw_vals = body.get("values") if isinstance(body.get("values"), dict) else {}
     shown_inputs = {}
     for i in btn.get("inputs", []):
@@ -1064,11 +1571,11 @@ def api_run():
         shown_inputs[i.get("label") or i["name"]] = labels.get(v, v)
     vals, errs = validate_values(btn, raw_vals)
     if errs:
-        audit("REJECTED", target, btn.get("label"), note="; ".join(errs) + " | input=" + json.dumps(raw_vals)[:300], tech=tech)
-        history_add(started=_now(), finished=_now(), technician=tech, server=target, button=btn.get("label"),
+        audit("REJECTED", target, btn.get("label"), note="; ".join(errs) + " | input=" + json.dumps(raw_vals)[:300], tech=tech, who=who)
+        history_add(started=_now(), finished=_now(), technician=tech, who=who, server=target, button=btn.get("label"),
                     inputs=shown_inputs, command="", status="rejected", output="Blocked, nothing was sent:\n" + "\n".join(errs))
         return jsonify(error=" ".join(errs), errors=errs), 400
-    if not SSH:
+    if not ssh:
         return jsonify(error="No server configured."), 503
     cmd = build_command(btn, vals)
     app_cfg = CFG.get("app", {})
@@ -1077,22 +1584,27 @@ def api_run():
     return stream_response(btn.get("label"), cmd, tech, shown_inputs, pty, timeout)
 
 
-def stream_response(label, cmd, tech, shown_inputs, pty=True, timeout=300, after=None):
+BEAT = "\x05"             # sent to the browser during silence, and dropped there. clean() removes it from real output.
+
+
+def stream_response(label, cmd, tech, shown_inputs, pty=True, timeout=300, after=None, release=None):
     """Run `cmd`, stream its output to the browser, then audit + save to history.
-    `after(result, output)` may be a generator that yields extra text and returns a dict for the trailer."""
+    `after(result, output)` may be a generator that yields extra text and returns a dict for the trailer.
+    `release()` is called when the streamed run is over, whatever happened (it may be called twice)."""
     btn = {"label": label}
-    target = SSH.target
+    ssh, who, owner = cur_ssh(), cur_who(), g.sess       # output is streamed after this request's context is gone
+    target = ssh.target
     started = _now()
     try:
-        chan = SSH.open(cmd, pty=pty)
+        chan = ssh.open(cmd, pty=pty)
     except ConnectionError as e:
-        st = SSH.status()
-        audit("FAILED", SSH.target, btn.get("label"), cmd, note=str(e), tech=tech)
-        history_add(started=started, finished=_now(), technician=tech, server=target, button=btn.get("label"),
+        st = ssh.status()
+        audit("FAILED", target, btn.get("label"), cmd, note=str(e), tech=tech, who=who)
+        history_add(started=started, finished=_now(), technician=tech, who=who, server=target, button=btn.get("label"),
                     inputs=shown_inputs, command=cmd, status="error", output=str(e))
         return jsonify(error=str(e), state=st["state"]), 503
     jid = uuid.uuid4().hex
-    job = {"chan": chan, "stopped": None, "pty": pty}
+    job = {"chan": chan, "stopped": None, "pty": pty, "owner": owner}
     with JOBS_LOCK:
         JOBS[jid] = job
     print("RUN  %-16s %-26s %s" % (tech[:16], btn.get("label"), cmd))
@@ -1102,7 +1614,7 @@ def stream_response(label, cmd, tech, shown_inputs, pty=True, timeout=300, after
         start = time.time()
         dec = codecs.getincrementaldecoder("utf-8")("replace")
         chan.settimeout(0.25)
-        result = {}
+        result, beat = {}, start
         try:
             while True:
                 if timeout and not job["stopped"] and time.time() - start > timeout:
@@ -1112,6 +1624,9 @@ def stream_response(label, cmd, tech, shown_inputs, pty=True, timeout=300, after
                 except socket.timeout:
                     if chan.closed:
                         break
+                    if time.time() - beat > 3:         # a write is the only way to notice that the browser is gone
+                        beat = time.time()
+                        yield BEAT
                     continue
                 if not data:
                     break
@@ -1156,6 +1671,8 @@ def stream_response(label, cmd, tech, shown_inputs, pty=True, timeout=300, after
             result = {"exit": None, "duration": round(time.time() - start, 2), "stopped": True}
             raise
         finally:
+            if owner is not None:                      # time to read the result before the idle sign-out
+                owner.last_active = time.time()
             with JOBS_LOCK:
                 JOBS.pop(jid, None)
             try:
@@ -1164,18 +1681,32 @@ def stream_response(label, cmd, tech, shown_inputs, pty=True, timeout=300, after
                 pass
             ev = "STOPPED" if job["stopped"] else "RUN"
             dur = result.get("duration", round(time.time() - start, 2))
-            audit(ev, SSH.target, btn.get("label"), cmd, result.get("exit", ""), dur,
-                  note=("stopped by " + job["stopped"]) if job["stopped"] else result.get("error", ""), tech=tech)
+            audit(ev, target, btn.get("label"), cmd, result.get("exit", ""), dur,
+                  note=("stopped by " + job["stopped"]) if job["stopped"] else result.get("error", ""), tech=tech, who=who)
             code = result.get("exit")
             status = ("timeout" if job["stopped"] == "timeout" else "stopped" if job["stopped"]
                       else "error" if result.get("error") or not result else "ok" if code == 0 else "failed")
             result["status"] = status
-            history_add(started=started, finished=_now(), technician=tech, server=target, button=btn.get("label"),
+            history_add(started=started, finished=_now(), technician=tech, who=who, server=target, button=btn.get("label"),
                         inputs=shown_inputs, command=cmd, exit_code=code, duration=dur, status=status,
                         output="".join(saved))
+            if release:            # as soon as the run is over: the browser may ask for the next one at once
+                release()
 
-    return Response(generate(), mimetype="text/plain; charset=utf-8",
+    def cleanup():          # also when the browser left before the first byte, so generate() never started
+        with JOBS_LOCK:
+            JOBS.pop(jid, None)
+        try:
+            chan.close()
+        except Exception:
+            pass
+        if release:
+            release()
+
+    resp = Response(generate(), mimetype="text/plain; charset=utf-8",
                     headers={"X-Job-Id": jid, "X-Accel-Buffering": "no", "Cache-Control": "no-store"})
+    resp.call_on_close(cleanup)
+    return resp
 
 
 # --------------------------------------------------------------------------- guided troubleshooting
@@ -1185,9 +1716,9 @@ def stream_response(label, cmd, tech, shown_inputs, pty=True, timeout=300, after
 # where the step has a "verify" command). If the test still fails after the last attempt,
 # the case is escalated to an engineer and the test stays locked until an engineer closes it.
 
-def run_sync(cmd, timeout=60):
+def run_sync(ssh, cmd, timeout=60):
     """Run a short command and return (exit_code, output). Used for verify steps and failure logs."""
-    chan = SSH.open(cmd, pty=False)
+    chan = ssh.open(cmd, pty=False)
     chan.settimeout(0.5)
     out, start = [], time.time()
     dec = codecs.getincrementaldecoder("utf-8")("replace")
@@ -1210,6 +1741,8 @@ def run_sync(cmd, timeout=60):
                 break
             time.sleep(0.05)
         code = chan.recv_exit_status() if chan.exit_status_ready() else None
+        if code == -1:              # the connection dropped before the command ended
+            code = None
     finally:
         chan.close()
     text = clean("".join(out) + dec.decode(b"", final=True))
@@ -1468,6 +2001,9 @@ def _ts_args(body):
 
 
 def _tech(body):
+    """Who is doing this: the signed-in user (hosted), the picked name, or the Windows login. None = not picked yet."""
+    if HOSTING:
+        return g.sess.user
     techs = technicians(CFG)
     tech = str(body.get("technician") or "").strip()
     if techs and tech not in techs:
@@ -1518,6 +2054,10 @@ def api_ts_cases():
     return jsonify(cases=[dict(r) for r in rows], max_rounds=ts_max_rounds())
 
 
+TS_RUNNING = {}           # (test id, unit) being tested now: two people must not record the same round twice
+TS_RUN_LOCK = threading.Lock()
+
+
 @app.post("/api/trouble/test")
 def api_ts_test():
     """Run the test. With no open case: a fail opens one (the fail log). With an open case: the technician's
@@ -1528,11 +2068,36 @@ def api_ts_test():
     tech = _tech(body)
     if err or tech is None:
         return jsonify(error=err or "Please pick your name first (top right: Technician)."), 400
+    ssh, who, key, mine = cur_ssh(), cur_who(), (test["id"], target["value"]), object()
+    if not ssh:
+        return jsonify(error="No server configured."), 503
+    with TS_RUN_LOCK:
+        if key in TS_RUNNING:
+            return jsonify(error="Someone is already running this test on %s. Wait until it has finished." % target["label"]), 409
+        TS_RUNNING[key] = mine
+
+    def release():
+        with TS_RUN_LOCK:
+            if TS_RUNNING.get(key) is mine:
+                del TS_RUNNING[key]
+    resp = None
+    try:
+        resp = _ts_test(body, test, target, tech, ssh, who, release)
+    finally:
+        if resp is None or isinstance(resp, tuple):      # refused or crashed: nothing is running
+            release()
+    return resp
+
+
+def _ts_test(body, test, target, tech, ssh, who, release):
     with _db_lock, _db() as con:
         case = ts_active_case(con, test["id"], target["value"])
         view = ts_view(con, test, target, case)
+    if body.get("seen") is not None and body["seen"] != ([case["id"], case["round"]] if case else None):
+        return jsonify(error="Someone else recorded a round for this unit in the meantime. The latest log is shown now: "
+                             "check it before you record yours."), 409
     if not view["can_test"]:
-        audit("CASE_LOCKED", SSH.target, test["label"], note=target["value"] + ": " + view["lock_reason"], tech=tech)
+        audit("CASE_LOCKED", ssh.target, test["label"], note=target["value"] + ": " + view["lock_reason"], tech=tech, who=who)
         return jsonify(error="Test is locked. " + view["lock_reason"]), 409
     sw, hw, feedback, shown = [], [], "", {test.get("target", {}).get("label", "Unit"): target["label"]}
     if case:
@@ -1545,6 +2110,44 @@ def api_ts_test():
     cmd = ts_fill(test["test_command"], target)
     label = "Troubleshoot: " + test["label"]
 
+    def record(passed, log, say):
+        """Store the result. The text is collected in `say`: never wait for a browser while the database is locked."""
+        with _db_lock, _db() as con:
+            c = ts_active_case(con, test["id"], target["value"])
+            if not c:
+                if passed:
+                    say.append("\n[PASSED]\n")
+                    return {"passed": True, "case": ts_view(con, test, target, None)}
+                cur = con.execute("INSERT INTO ts_cases (test_id, test_label, target, target_label, status, round, opened, opened_by, first_log, current_log) "
+                                  "VALUES (?,?,?,?,?,?,?,?,?,?)", (test["id"], test["label"], target["value"], target["label"], "open", 1,
+                                                                   _now(), tech, log[-20000:], log[-20000:]))
+                audit("CASE_OPENED", ssh.target, test["label"], note="case #%d %s" % (cur.lastrowid, target["value"]), tech=tech, who=who)
+                say.append("\n[FAILED - case #%d opened. Tick the actions you take, write your feedback, then run the test again.]\n" % cur.lastrowid)
+                return {"passed": False, "case": ts_view(con, test, target, ts_active_case(con, test["id"], target["value"]))}
+            outcome, ch = ts_classify(passed, c["current_log"], log)
+            con.execute("INSERT INTO ts_rounds (case_id, round, technician, started, finished, software, hardware, feedback, outcome, gone, new, before_log, after_log) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", (c["id"], c["round"], tech, started, _now(), json.dumps(sw), json.dumps(hw), feedback,
+                                                               outcome, json.dumps(ch["gone"]), json.dumps(ch["new"]), (c["current_log"] or "")[-20000:], log[-20000:]))
+            audit("CASE_ROUND", ssh.target, test["label"], note="case #%d round %d: %s" % (c["id"], c["round"], outcome), tech=tech, who=who)
+            say.append("\n[Round %d: %s]\n" % (c["round"], TS_OUTCOMES[outcome]))
+            if outcome == "different":
+                for x in ch["gone"][:8]:
+                    say.append("  gone: %s\n" % x)
+                for x in ch["new"][:8]:
+                    say.append("  new:  %s\n" % x)
+            if outcome == "resolved":
+                con.execute("UPDATE ts_cases SET status='resolved', closed=?, closed_by=? WHERE id=?", (_now(), tech, c["id"]))
+                say.append("[Case #%d resolved in round %d.]\n" % (c["id"], c["round"]))
+            elif ts_max_rounds() and c["round"] >= ts_max_rounds():
+                con.execute("UPDATE ts_cases SET status='escalated', current_log=? WHERE id=?", (log[-20000:], c["id"]))
+                audit("CASE_ESCALATED", ssh.target, test["label"], note="case #%d after %d rounds" % (c["id"], c["round"]), tech=tech, who=who)
+                say.append("[Not fixed after %d rounds. Case #%d is escalated: STOP and call an engineer.]\n" % (c["round"], c["id"]))
+            else:
+                con.execute("UPDATE ts_cases SET round=?, current_log=? WHERE id=?", (c["round"] + 1, log[-20000:], c["id"]))
+                say.append("[Round %d: this new log is now the fail log. Tick what you do next and add feedback.]\n" % (c["round"] + 1))
+            view = ts_view(con, test, target, ts_active_case(con, test["id"], target["value"]))   # resolved -> "none" + last case
+        return {"passed": passed, "outcome": outcome, "case": view}
+
     def after(result, output):
         if result.get("stopped") or result.get("error") or result.get("exit") is None:
             yield "\n[Test did not finish, so nothing was recorded. Your ticks and feedback are kept - run it again.]\n"
@@ -1553,50 +2156,25 @@ def api_ts_test():
         log = ""
         if not passed and test.get("log_command"):
             yield "\n----- new log -----\n" if case else "\n----- fail log -----\n"
+            why = ""
             try:
-                _, log = run_sync(ts_fill(test["log_command"], target), 60)
-            except ConnectionError as e:
-                log = "(could not read the log: %s)" % e
+                code, log = run_sync(ssh, ts_fill(test["log_command"], target), 60)
+                if code is None:
+                    why = "the connection dropped or it took too long"
+            except (ConnectionError, paramiko.SSHException, OSError, EOFError) as e:
+                why = str(e)
+            if why:      # comparing half a log would record a false "partial improvement"
+                yield log + "\n[Could not read the log (%s), so nothing was recorded. Your ticks and feedback are kept - run it again.]\n" % why
+                return {}
             yield log + ("" if log.endswith("\n") else "\n")
         log = log or output
-        with _db_lock, _db() as con:
-            c = ts_active_case(con, test["id"], target["value"])
-            if not c:
-                if passed:
-                    yield "\n[PASSED]\n"
-                    return {"passed": True, "case": ts_view(con, test, target, None)}
-                cur = con.execute("INSERT INTO ts_cases (test_id, test_label, target, target_label, status, round, opened, opened_by, first_log, current_log) "
-                                  "VALUES (?,?,?,?,?,?,?,?,?,?)", (test["id"], test["label"], target["value"], target["label"], "open", 1,
-                                                                   _now(), tech, log[-20000:], log[-20000:]))
-                audit("CASE_OPENED", SSH.target, test["label"], note="case #%d %s" % (cur.lastrowid, target["value"]), tech=tech)
-                yield "\n[FAILED - case #%d opened. Tick the actions you take, write your feedback, then run the test again.]\n" % cur.lastrowid
-                return {"passed": False, "case": ts_view(con, test, target, ts_active_case(con, test["id"], target["value"]))}
-            outcome, ch = ts_classify(passed, c["current_log"], log)
-            con.execute("INSERT INTO ts_rounds (case_id, round, technician, started, finished, software, hardware, feedback, outcome, gone, new, before_log, after_log) "
-                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", (c["id"], c["round"], tech, started, _now(), json.dumps(sw), json.dumps(hw), feedback,
-                                                               outcome, json.dumps(ch["gone"]), json.dumps(ch["new"]), (c["current_log"] or "")[-20000:], log[-20000:]))
-            audit("CASE_ROUND", SSH.target, test["label"], note="case #%d round %d: %s" % (c["id"], c["round"], outcome), tech=tech)
-            yield "\n[Round %d: %s]\n" % (c["round"], TS_OUTCOMES[outcome])
-            if outcome == "different":
-                for x in ch["gone"][:8]:
-                    yield "  gone: %s\n" % x
-                for x in ch["new"][:8]:
-                    yield "  new:  %s\n" % x
-            if outcome == "resolved":
-                con.execute("UPDATE ts_cases SET status='resolved', closed=?, closed_by=? WHERE id=?", (_now(), tech, c["id"]))
-                yield "[Case #%d resolved in round %d.]\n" % (c["id"], c["round"])
-            elif ts_max_rounds() and c["round"] >= ts_max_rounds():
-                con.execute("UPDATE ts_cases SET status='escalated', current_log=? WHERE id=?", (log[-20000:], c["id"]))
-                audit("CASE_ESCALATED", SSH.target, test["label"], note="case #%d after %d rounds" % (c["id"], c["round"]), tech=tech)
-                yield "[Not fixed after %d rounds. Case #%d is escalated: STOP and call an engineer.]\n" % (c["round"], c["id"])
-            else:
-                con.execute("UPDATE ts_cases SET round=?, current_log=? WHERE id=?", (c["round"] + 1, log[-20000:], c["id"]))
-                yield "[Round %d: this new log is now the fail log. Tick what you do next and add feedback.]\n" % (c["round"] + 1)
-            view = ts_view(con, test, target, ts_active_case(con, test["id"], target["value"]))   # resolved -> "none" + last case
-        return {"passed": passed, "outcome": outcome, "case": view}
+        say = []
+        res = record(passed, log, say)
+        yield from say
+        return res
 
     return stream_response(label, cmd, tech, shown, pty=True,
-                           timeout=test.get("timeout", CFG.get("app", {}).get("default_timeout", 300)), after=after)
+                           timeout=test.get("timeout", CFG.get("app", {}).get("default_timeout", 300)), after=after, release=release)
 
 
 @app.post("/api/trouble/close")
@@ -1610,11 +2188,11 @@ def api_ts_close():
         case = ts_active_case(con, test["id"], target["value"])
         if not case or case["status"] != "escalated":
             return jsonify(error="Only an escalated case can be closed."), 409
-        engs = [str(e) for e in tcfg().get("engineers", []) or []]
+        engs = [str(e).lower() if HOSTING else str(e) for e in tcfg().get("engineers", []) or []]
         if engs and tech not in engs:
             return jsonify(error="Only an engineer can close this case (%s)." % ", ".join(engs)), 403
         con.execute("UPDATE ts_cases SET status='closed', closed=?, closed_by=? WHERE id=?", (_now(), tech, case["id"]))
-        audit("CASE_CLOSED", SSH.target, test["label"], note="case #%d by engineer" % case["id"], tech=tech)
+        audit("CASE_CLOSED", cur_ssh().target if cur_ssh() else "?", test["label"], note="case #%d by engineer" % case["id"], tech=tech, who=cur_who())
         return jsonify(ok=True, case=ts_view(con, test, target, None))
 
 
@@ -1630,9 +2208,9 @@ def api_ts_csv():
                              "JOIN ts_cases c ON c.id = r.case_id ORDER BY r.case_id DESC, r.round"):
             wr.writerow([r["case_id"], r["test_label"], r["target_label"], r["cstatus"], r["opened"], r["opened_by"], r["round"], r["technician"],
                          r["finished"], "; ".join(_labels(json.loads(r["software"] or "[]"), "software")),
-                         "; ".join(_labels(json.loads(r["hardware"] or "[]"), "hardware")), r["feedback"], TS_OUTCOMES.get(r["outcome"], r["outcome"]),
-                         " | ".join(json.loads(r["gone"] or "[]")), " | ".join(json.loads(r["new"] or "[]")),
-                         (r["before_log"] or "")[-16000:], (r["after_log"] or "")[-16000:]])
+                         "; ".join(_labels(json.loads(r["hardware"] or "[]"), "hardware")), _cell(r["feedback"]), TS_OUTCOMES.get(r["outcome"], r["outcome"]),
+                         _cell(" | ".join(json.loads(r["gone"] or "[]"))), _cell(" | ".join(json.loads(r["new"] or "[]"))),
+                         _cell((r["before_log"] or "")[-16000:]), _cell((r["after_log"] or "")[-16000:])])
     name = "troubleshooting_rounds_%s.csv" % datetime.datetime.now().strftime("%Y%m%d_%H%M")
     return Response("\ufeff" + buf.getvalue(), mimetype="text/csv; charset=utf-8",
                     headers={"Content-Disposition": "attachment; filename=" + name})
@@ -1660,27 +2238,245 @@ def api_history_csv():
                     headers={"Content-Disposition": "attachment; filename=" + name})
 
 
+# --------------------------------------------------------------------------- hosted mode: HTTPS server and setup commands
+class _HttpsHandler(WSGIRequestHandler):
+    timeout = 60                      # an idle browser connection is closed after this many seconds
+
+    def log_request(self, *a, **k):   # every open page polls every 3 s; audit.log has what matters
+        pass
+
+
+class _HttpsServer(ThreadedWSGIServer):
+    """Werkzeug's threaded server, made safe for a network with careless or hostile clients: the TLS handshake runs in
+    the connection's own thread, one address can't take all connections, and a request has to arrive in time."""
+    MAX_CONNECTIONS, MAX_PER_IP, REQUEST_SECONDS = 400, 40, 15
+    allow_reuse_address = os.name != "nt"     # on Windows it would let two programs share the port
+
+    def __init__(self, host, port, wsgi_app, ctx):
+        self.wsgi = wsgi_app
+        super().__init__(host, port, self._whole_request, _HttpsHandler)
+        self.ssl_context = ctx                # only tells Werkzeug that the scheme is https
+        self.con_lock, self.per_ip, self.total, self.waiting = threading.Lock(), {}, 0, {}
+        threading.Thread(target=self._hurry, daemon=True).start()
+
+    def _hurry(self):
+        """Hang up on clients that connected but have not sent a complete request in time."""
+        while True:
+            time.sleep(1)
+            with self.con_lock:
+                for sock, since in list(self.waiting.items()):
+                    if time.time() - since > self.REQUEST_SECONDS:
+                        del self.waiting[sock]
+                        try:
+                            socket.socket.shutdown(sock, socket.SHUT_RDWR)      # wakes up the thread that is reading
+                        except OSError:
+                            pass
+
+    def _whole_request(self, environ, start_response):
+        """Read the body here, while the clock is running. Then the app may take as long as it needs."""
+        size = environ.get("CONTENT_LENGTH") or "0"
+        if environ.get("HTTP_TRANSFER_ENCODING") or not size.isdigit() or int(size) > app.config["MAX_CONTENT_LENGTH"]:
+            start_response("413 Request too large", [("Content-Type", "text/plain"), ("Content-Length", "0")])
+            return [b""]
+        environ["wsgi.input"] = io.BytesIO(environ["wsgi.input"].read(int(size)) if int(size) else b"")
+        with self.con_lock:
+            self.waiting.pop(environ.get("werkzeug.socket"), None)
+        return self.wsgi(environ, start_response)
+
+    def _count(self, ip, step):
+        with self.con_lock:
+            n = self.per_ip.get(ip, 0)
+            if step > 0 and (self.total >= self.MAX_CONNECTIONS or n >= self.MAX_PER_IP):
+                return False
+            self.total += step
+            self.per_ip[ip] = n + step
+            if not self.per_ip[ip]:
+                del self.per_ip[ip]
+            return True
+
+    def process_request(self, request, client_address):
+        if not self._count(client_address[0], 1):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._count(client_address[0], -1)
+            raise
+
+    def process_request_thread(self, request, client_address):
+        tls = None
+        try:
+            try:
+                request.settimeout(10)
+                tls = self.ssl_context.wrap_socket(request, server_side=True, do_handshake_on_connect=False)
+                with self.con_lock:
+                    self.waiting[tls] = time.time()
+                tls.do_handshake()
+            except (OSError, ValueError):     # not HTTPS, gave up, or does not trust the certificate
+                self.shutdown_request(tls or request)
+                return
+            super().process_request_thread(tls, client_address)
+        finally:
+            with self.con_lock:
+                self.waiting.pop(tls, None)
+            self._count(client_address[0], -1)
+
+
+def tls_context(h):
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(in_base(h["cert_file"]), in_base(h["key_file"]))
+    return ctx
+
+
+def _write_pem(h, cert_pem, key_pem):
+    for path, data in ((in_base(h["key_file"]), key_pem), (in_base(h["cert_file"]), cert_pem)):
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as f:
+            f.write(data)
+        print("Wrote", path)
+
+
+def make_cert(h):
+    """Self-signed certificate for a pilot. Browsers show a warning until IT's certificate replaces it."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    for k in ("cert_file", "key_file"):
+        if os.path.exists(in_base(h[k])):
+            print("%s already exists. Move it away first if you really want a new one." % in_base(h[k]))
+            return 1
+    names = []
+    for n in h["hostnames"]:
+        try:
+            names.append(x509.IPAddress(ipaddress.ip_address(n)))
+        except ValueError:
+            names.append(x509.DNSName(n))
+    key = ec.generate_private_key(ec.SECP256R1())
+    who = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, h["hostnames"][0][:64])])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(who).issuer_name(who).public_key(key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(days=1))
+            .not_valid_after(now + datetime.timedelta(days=90))
+            .add_extension(x509.SubjectAlternativeName(names), critical=False)
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True).sign(key, hashes.SHA256()))
+    _write_pem(h, cert.public_bytes(serialization.Encoding.PEM),
+               key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    print("Self-signed certificate, valid 90 days. For the pilot only: browsers will warn about it.")
+    return 0
+
+
+def import_pfx(h, path):
+    """Turn the .pfx file that Windows certificate tools export into the two files the app reads."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.serialization import pkcs12
+    with open(path, "rb") as f:
+        data = f.read()
+    pw = getpass.getpass("Password of the .pfx file: ")
+    try:
+        key, cert, chain = pkcs12.load_key_and_certificates(data, pw.encode("utf-8") if pw else None)
+    except ValueError as e:
+        print("Could not open the .pfx (wrong password?):", e)
+        return 1
+    if not key or not cert:
+        print("That .pfx has no private key in it. Export it again with the private key.")
+        return 1
+    pem = serialization.Encoding.PEM
+    _write_pem(h, b"".join(c.public_bytes(pem) for c in [cert] + list(chain or [])),
+               key.private_bytes(pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    return 0
+
+
+def trust_servers(cfg):
+    """Admin step: log in once and confirm the identity (host key) of the gateway and the server.
+    Hosted mode refuses servers that were not confirmed here, so no password goes to an impostor."""
+    print("\nLog in once to confirm the identity of every server on the route.")
+    print("Compare each fingerprint with the one IT gives you.\n")
+    user = input("Username: ").strip()
+    password = getpass.getpass("Password: ")
+    gws = []
+    for x in own_password_gateways(cfg):
+        u = input("Username for gateway %s (Enter = same): " % x["host"]).strip()
+        gws.append((u, getpass.getpass("Password for gateway %s: " % x["host"])))
+    ssh = personal_ssh(cfg, user, password, gws)
+    ssh.confirm_keys = True
+    good = ssh.connect()
+    print("\n" + ssh.message)
+    ssh.shutdown()
+    return 0 if good else 1
+
+
+def serve_hosted(h):
+    try:
+        ctx = tls_context(h)
+    except (OSError, ssl.SSLError) as e:
+        print("\nCould not load the HTTPS certificate (%s, %s): %s" % (h["cert_file"], h["key_file"], e))
+        print("Hosted mode only runs over HTTPS. Use --import-pfx FILE, or --make-cert for a pilot.")
+        return 1
+    try:
+        srv = _HttpsServer(h["bind"], h["port"], app, ctx)
+    except (OSError, SystemExit) as e:
+        print("\nCould not listen on port %s. Is another program (IIS?) using it? %s" % (h["port"], e))
+        return 1
+    if not os.path.exists(KNOWN_HOSTS):
+        print("\nWARNING: no server has been confirmed yet, so nobody can sign in. Run --trust first.")
+    threading.Thread(target=_reaper, daemon=True).start()
+    print("\n Hosted mode: https://%s%s/" % (h["hostnames"][0], "" if h["port"] == 443 else ":%s" % h["port"]))
+    audit("STARTED", "-", note="hosted mode, version " + APP_VERSION)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
 # --------------------------------------------------------------------------- main
 def main(argv):
-    global CFG, CFG_ERRORS, SSH, CONFIG_PATH
+    global CFG, CFG_ERRORS, SSH, CONFIG_PATH, HOSTING, AUDIT_PATH, KNOWN_HOSTS, HISTORY_DB
     if "--config" in argv:
         CONFIG_PATH = os.path.abspath(argv[argv.index("--config") + 1])
+    CFG, CFG_ERRORS = load_config(CONFIG_PATH)
+    h = hosting_cfg(CFG)
+    if h and isinstance(h["data_dir"], str):                 # everything the hosted app writes is in one folder
+        data = in_base(h["data_dir"])
+        if "--check" not in argv:
+            os.makedirs(data, exist_ok=True)
+        AUDIT_PATH, KNOWN_HOSTS, HISTORY_DB = (os.path.join(data, n) for n in ("audit.log", "known_hosts", "history.db"))
+        if "--service" in argv:                              # there is no window to print to
+            sys.stdout = sys.stderr = open(os.path.join(data, "server.log"), "a", encoding="utf-8", buffering=1)
+            logging.basicConfig(stream=sys.stderr, level=logging.WARNING, format="%(asctime)s %(name)s %(message)s")
+            logging.getLogger("paramiko").setLevel(logging.CRITICAL)
+            print("\n" + _now())
     print("=" * 64)
     print(" Server Console %s" % APP_VERSION)
     print(" Config: %s" % CONFIG_PATH)
     print("=" * 64)
-    CFG, CFG_ERRORS = load_config(CONFIG_PATH)
     if CFG_ERRORS:
         print("\nconfig.json has problems:")
         for e in CFG_ERRORS:
             print("  - " + e)
-        print("The app will still open and show these errors.\n")
+        print("Hosted mode does not start until config.json is fixed." if h else "The app will still open and show these errors.\n")
     if "--check" in argv:
         print("OK" if not CFG_ERRORS else "Config has errors.")
         return 0 if not CFG_ERRORS else 2
+    if h:
+        if CFG_ERRORS:
+            return 2
+        if "--make-cert" in argv:
+            return make_cert(h)
+        if "--import-pfx" in argv:
+            if argv[-1] == "--import-pfx":
+                print("Usage: --import-pfx FILE.pfx")
+                return 2
+            return import_pfx(h, argv[argv.index("--import-pfx") + 1])
+        if "--trust" in argv:
+            return trust_servers(CFG)
+        HOSTING = h
     history_init(int((CFG.get("app") or {}).get("history_days", 365) or 0) if isinstance(CFG, dict) else 365)
     print(" History: %s" % HISTORY_DB)
     ts_init()
+    if HOSTING:
+        return serve_hosted(h)
     server = CFG.get("server") if isinstance(CFG, dict) else None
     if isinstance(server, dict) and server.get("host") and server.get("username"):
         SSH = SSHManager(server)

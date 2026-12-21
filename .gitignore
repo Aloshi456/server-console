@@ -15,6 +15,7 @@ build/
 history.db
 audit.log
 known_hosts
+data/
 *.log
 
 # Local overrides with real servers or credentials

@@ -11,6 +11,11 @@
 #     cp sctl.env.example sctl.env && chmod 600 sctl.env && chmod 700 sctl
 #     edit sctl.env, then:  ~/sctl/sctl selftest
 #
+#  Shared install (hosted Server Console: every technician logs in as themselves), once, as root:
+#     mkdir -p /opt/sctl && cp sctl sctl.env.example /opt/sctl/ && cd /opt/sctl
+#     cp sctl.env.example sctl.env && chown -R root:TECHGROUP /opt/sctl
+#     chmod 750 /opt/sctl sctl && chmod 640 sctl.env      (TECHGROUP = the technicians' Linux group)
+#
 #  Every command it sends is printed first as a line starting with "$ " or "[redfish]",
 #  with passwords shown as ****, so History shows exactly what happened.
 #
@@ -1026,7 +1031,9 @@ a_m_drv()   { hr "Server drivers"; local list; mapfile -t list < <(targets "$@")
 a_selftest() {
   hr "sctl $SCTL_VERSION on $(hostname) as $(id -un)"
   printf '  settings file: %s %s\n' "$SCTL_ENV" "$( [ -r "$SCTL_ENV" ] && echo '(found)' || echo '(MISSING - copy sctl.env.example)')"
-  [ -r "$SCTL_ENV" ] && [ "$(stat -c %a "$SCTL_ENV")" != 600 ] && echo "  WARNING: chmod 600 $SCTL_ENV (it holds passwords)"
+  if [ -r "$SCTL_ENV" ]; then   # 600 = one user, 640 = shared with the technicians' group
+    case "$(stat -c %a "$SCTL_ENV")" in 600|640|400|440) ;; *) echo "  WARNING: chmod 600 $SCTL_ENV, or 640 if it is shared (it holds passwords)";; esac
+  fi
   hr "Tools"; local t
   for t in ipmitool python3 curl ssh sshpass column ping sha256sum nvme cper-convert; do printf '  %-12s %s\n' "$t" "$(command -v "$t" || echo 'MISSING')"; done
   hr "Data"
