@@ -1,6 +1,6 @@
 #!/bin/bash
 set -e
-V=${1:-v3.0}
+V=${1:-v3.1}
 cd "$(dirname "$0")" && python3 gen.py >/dev/null
 rm -rf pkg && mkdir -p pkg/ServerConsole
 cp -r out/ServerConsole_Builder/. pkg/ServerConsole/ && rm -rf pkg/ServerConsole/wheels && find pkg -name __pycache__ -prune -exec rm -rf {} +

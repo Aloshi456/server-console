@@ -38,7 +38,9 @@ Do all of this in ONE window: Start > type "cmd" > right-click > Run as administ
 
 2. EDIT config.json in Notepad (open Notepad as administrator too):
       "hosting" > "hostnames"      every name technicians may type, same as in the certificate
-      "hosting" > "allowed_users"  who may use it. [] = everyone who can log in to the server
+      "hosting" > "admins"         your own username, so you get the Admin page (see ROLES)
+      "hosting" > "allowed_users"  who may use it. [] = everyone who can log in to the server.
+                                   You can also decide this later on the Admin page.
       "server"  > "host"           the Linux server that has sctl
       "server"  > "gateway"        the VM. "auth": "password" = the VM has its own login
                                    (the sign-in page asks for both), "same" = one login for both
@@ -90,9 +92,30 @@ shared folder that only their Linux group can read (here: technicians):
    Test: sign in to Server Console and press Help & setup > Check the helper setup.
 
 
+ROLES AND THE ADMIN PAGE
+------------------------
+  Technician   runs the buttons. Everyone starts as this.
+  Lead         also changes buttons, commands and fix steps, adds and removes technicians, and closes
+               escalated cases. Runs actions that are marked "leads and admins only".
+  Admin        also gives roles, decides who may sign in, signs people out, and reads the audit log.
+  The names in "hosting" > "admins" are always admins. All other people are managed on the Admin page.
+
+  - Leads and admins see an "Admin" tab after they sign in. Changes are used when they press Save, by
+    everybody at once, without a restart. A page that was open before the change can't run anything
+    until it has loaded the new buttons, so nobody runs a different command than the one they see.
+  - Every save is kept with who, when and what. "Saved changes" can go back to any earlier one.
+  - A command runs with the login of the person who presses the button. So only make someone a lead if
+    you trust them to write commands that others, also admins, will run.
+  - The addresses of the servers and everything under "hosting" can only be changed in config.json, by
+    someone with administrator rights on this computer.
+  - After the first save on the Admin page, the buttons, shared inputs and fix steps in config.json are
+    not used any more. To return to them: Saved changes > version 0 > Go back to this.
+
+
 EVERY DAY
 ---------
-  Change buttons, names or users: edit config.json, run.bat --check, then restart:
+  Change buttons, fix steps or people: on the Admin page.
+  Change something else: edit config.json, run.bat --check, then restart:
       schtasks /end /tn "Server Console"
       schtasks /run /tn "Server Console"
     Everybody has to sign in again, and commands that are running are stopped.
@@ -102,11 +125,12 @@ EVERY DAY
   Wrong passwords: after 4 in 10 minutes for one account, that account has to wait. This is meant to
     keep it from being locked. Ask IT after how many wrong passwords an account is locked: if that
     is 4 or fewer, tell whoever maintains Server Console.
-  Troubleshoot: "engineers" in config.json are usernames here.
+  Troubleshoot: engineers (Admin > Fix steps) are usernames here.
   History, cases and logs from everybody are visible to everybody who can sign in.
 
   BACK UP the "data" folder and config.json every day:
-      history_backup.db   runs, output and troubleshooting cases. A safe copy, made every day: back up
+      history_backup.db   runs, output, troubleshooting cases, and everything from the Admin page
+                    (buttons, people). A safe copy, made every day: back up
                     this one. (history.db is in use all day, so a plain copy of it can be damaged.)
       audit.log     who signed in and what was sent
       known_hosts   the confirmed servers
@@ -114,12 +138,16 @@ EVERY DAY
   Never copy key.pem anywhere: it is the private half of the HTTPS certificate.
 
   UPDATE: end the task, replace every file except config.json, cert.pem, key.pem and data,
-    then start the task.
+    then start the task. Coming from 3.0: also add  "admins": ["your username"]  to "hosting".
   REMOVE:  powershell -ExecutionPolicy Bypass -File install_server.ps1 -Uninstall
 
 
 IF SOMETHING GOES WRONG
 -----------------------
+  No Admin tab            Your username is not in "hosting" > "admins". Write it exactly as you type it
+                          when you sign in, then restart.
+  "The buttons were changed a moment ago"
+                          A lead just saved a change. Nothing was run. Look at the button, press Run again.
   Page does not open      Is the task running?  schtasks /query /tn "Server Console"
                           Read data\server.log. Check the firewall and the DNS name.
   "Forbidden: this address is not in hosting.hostnames"

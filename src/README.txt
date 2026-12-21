@@ -1,5 +1,9 @@
-SERVER CONSOLE  (version 3.0)
+SERVER CONSOLE  (version 3.1)
 =============================
+
+NEW IN 3.1
+  - Server version only: roles (technician, lead, admin) and an Admin page to change buttons, fix
+    steps and people in the browser. On one PC nothing changes: edit config.json as before.
 
 NEW IN 3.0
   - Can also run on one Windows server for everybody: technicians open a web address and sign in

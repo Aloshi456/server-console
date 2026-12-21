@@ -102,6 +102,7 @@
 .sc-field select[data-r2="action"]{font-weight:500}
 .sc-listcount{font-variant-numeric:tabular-nums}
 .sc-count{float:right;font-size:11px;line-height:18px;min-width:18px;padding:0 6px;border-radius:999px;background:var(--panel2);color:var(--faint);text-align:center;font-weight:500}
+.sc-lead{margin-left:6px;font-size:11px;padding:1px 6px;border-radius:999px;border:1px solid var(--line2);color:var(--muted)}
 .sc-btn.active .sc-count{background:rgba(59,130,246,.25);color:#dbeafe}
 .sc-field.bad textarea,.sc-field.bad input,.sc-field.bad select{border-color:var(--err);box-shadow:0 0 0 3px var(--err-soft)}
 .sc-hint{font-size:12px;color:var(--faint);margin-top:4px}
@@ -128,7 +129,7 @@
 @keyframes scin{from{opacity:0;transform:translateY(6px) scale(.98)}}
 .sc-dialog h3{margin:0 0 8px;font-size:17px;font-weight:600;letter-spacing:-.01em}
 .sc-dialog p{margin:0 0 16px;color:var(--muted);white-space:pre-wrap;line-height:1.6}
-.sc-dialog .sc-cmd{margin-bottom:16px;white-space:pre-wrap}
+.sc-dialog .sc-cmd{margin-bottom:16px;white-space:pre-wrap;max-height:45vh;overflow:auto;overflow-wrap:anywhere}
 .sc-dialog input,.sc-dialog select{width:100%;margin-bottom:20px;height:38px}
 .sc-dialog .row{display:flex;justify-content:flex-end;gap:8px}
 .sc-dialog .row button{padding:7px 16px}
@@ -301,6 +302,7 @@ const SC = (() => {
     if (!a.length && !b.length) { const n = x => clean(x || "").replace(TS_TIME_RE, " ").replace(TS_NUM_RE, "#").replace(/\s+/g, " ").trim(); return { outcome: n(before) === n(after) ? "same" : "different", gone: [], new: [] }; }
     return { outcome: a.join("\n") === b.join("\n") ? "same" : "different", gone: a.filter(x => !b.includes(x)), new: b.filter(x => !a.includes(x)) };
   }
+  function checkRole(errs, bl, b) { if (b.role !== undefined && !["technician", "lead"].includes(b.role)) errs.push(bl + ': "role" must be "technician" (everyone) or "lead" (leads and admins only).'); }
   function checkRunnable(errs, bl, b, cfg) {
     if (!b.command || typeof b.command !== "string") { errs.push(bl + ': missing "command".'); return; }
     if (b.timeout !== undefined && !(typeof b.timeout === "number" && b.timeout >= 0)) errs.push(bl + ": timeout must be a number of seconds (0 = no limit).");
@@ -403,6 +405,7 @@ const SC = (() => {
         if (!b || typeof b !== "object") { errs.push(bl + ": must be an object."); return; }
         if (!b.label || typeof b.label !== "string") errs.push(bl + ': missing "label".');
         else if (labels.has(b.label)) errs.push(bl + ": duplicate label in this group."); else labels.add(b.label);
+        checkRole(errs, bl, b);
         if (b.actions === undefined) { checkRunnable(errs, bl, b, cfg); return; }
         // A category button: one entry in the sidebar, an "Action" dropdown picks the command.
         if (!Array.isArray(b.actions) || !b.actions.length) { errs.push(bl + ': "actions" must be a non-empty list.'); return; }
@@ -413,7 +416,7 @@ const SC = (() => {
           if (!a || typeof a !== "object") { errs.push(xl + ": must be an object."); return; }
           if (!a.label || typeof a.label !== "string") errs.push(xl + ': missing "label".');
           else if (al.has(a.label)) errs.push(xl + ": duplicate action label in this button."); else al.add(a.label);
-          checkRunnable(errs, xl, a, cfg);
+          checkRole(errs, xl, a); checkRunnable(errs, xl, a, cfg);
         });
       });
     });
@@ -494,7 +497,7 @@ function ConsoleUI(root, backend, opts) {
   root.innerHTML = `
     <header class="sc-top">
       <div class="sc-brand">Server Console</div>
-      <nav class="sc-tabs"><button class="on" data-r="tabConsole">Console</button><button data-r="tabTrouble" hidden>Troubleshoot</button><button data-r="tabHistory">History</button></nav>
+      <nav class="sc-tabs"><button class="on" data-r="tabConsole">Console</button><button data-r="tabTrouble" hidden>Troubleshoot</button><button data-r="tabHistory">History</button><button data-r="tabAdmin" hidden>Admin</button></nav>
       <div class="sc-target" data-r="target"></div>
       <div class="sc-grow"></div>
       <button class="sc-tech" data-r="tech" title="Change technician">Technician: <b data-r="techname">not set</b></button>
@@ -563,6 +566,7 @@ function ConsoleUI(root, backend, opts) {
         <div class="sc-hdetail" data-r="hDetail"><div class="sc-empty">Click a run to see exactly what was typed, what was sent and what came back.</div></div>
       </div>
     </div>
+    <div class="sc-hist" data-r="viewAdmin" hidden></div>
     <div class="sc-modal" data-r="modal" hidden><div class="sc-dialog" role="dialog" aria-modal="true">
       <h3 data-r="mtitle"></h3><p data-r="mtext"></p><div class="sc-cmd" data-r="mcmd" hidden></div>
       <input data-r="minput" hidden autocomplete="off"><select data-r="mselect" hidden></select>
@@ -609,11 +613,24 @@ function ConsoleUI(root, backend, opts) {
   function renderStatus(st) {
     S.status = st || {};
     R.dot.className = "sc-dot " + (st.state || "");
+    if (st.rev && S.cfg && S.cfg.rev && st.rev !== S.cfg.rev) freshButtons();
     R.stxt.textContent = st.message || st.state || ""; R.stxt.title = R.stxt.textContent;
     R.reconnect.textContent = st.state === "need_password" ? "Enter password" : "Reconnect";
     R.reconnect.disabled = st.state === "connecting";
     if (st.state === "connected") S.pwDismissed = false;
     if (st.state === "need_password" && !S.pwOpen && !S.pwDismissed) askPassword(st);
+  }
+  // Hosted: a lead changed the buttons, or an admin this person's role. Load them as soon as nothing is running or being confirmed.
+  async function freshButtons() {
+    if (S.fresh || S.job || T.running || !R.modal.hidden) return;
+    S.fresh = true;
+    try {
+      const f = document.activeElement, name = f && R.card.contains(f) ? f.dataset.in : "";
+      S.vals = Object.assign({}, S.vals, currentValues());
+      await load(); await tsLoad(); if (!R.viewTrouble.hidden) tsRefresh();
+      const again = name && [...R.card.querySelectorAll("[data-in]")].find(e => e.dataset.in === name); if (again) again.focus();
+      toast("The buttons were updated");
+    } catch (e) {} finally { S.fresh = false; }
   }
   async function refreshStatus() { try { renderStatus(await backend.getStatus()); } catch (e) { renderStatus({ state: "error", message: S.cfg && S.cfg.app.hosted ? "Can't reach the Server Console server. Check your network." : "The Server Console app is not responding. Is its window still open?" }); } }
   // st.prompt (when present) says which hop is asking: the SSH gateway or the server.
@@ -637,13 +654,14 @@ function ConsoleUI(root, backend, opts) {
 
   // hosted: signing out closes this technician's SSH connection, which also stops what they are running
   R.logout.onclick = async () => {
+    if (admin && admin.dirty()) { const r = await modal({ title: "Sign out?", text: "Your changes on the Admin page are not saved yet. Signing out drops them.", okText: "Drop them and sign out", danger: true }); if (!r.ok) return; }
     if (!R.stop.disabled || T.running) { const r = await modal({ title: "Sign out?", text: "A command is still running. Signing out stops it.", okText: "Stop it and sign out", danger: true }); if (!r.ok) return; }
     try { await backend.logout(); } catch (e) { toast("Could not sign out: " + (e.message || e)); }
   };
 
   /* sidebar + card */
   // S.sel = the sidebar button. S.cur = what Run runs: the button itself, or the picked action of a category button.
-  const actText = a => (a.menu ? a.menu + " · " : "") + (a.short || a.label);
+  const actText = a => (a.menu ? a.menu + " · " : "") + (a.short || a.label) + (a.lead ? "  (leads only)" : "");
   function renderSide() {
     R.side.innerHTML = "";
     const f = document.createElement("input"); f.className = "sc-filter"; f.placeholder = "Search buttons and actions…"; f.setAttribute("aria-label", "Search buttons and actions");
@@ -661,6 +679,7 @@ function ConsoleUI(root, backend, opts) {
         bs.forEach(b => {
           const el = document.createElement("button"); el.className = "sc-btn" + (b.confirm ? " risky" : "") + (S.sel && S.sel.id === b.id ? " active" : "");
           el.textContent = b.label; el.title = b.description || b.command; el.dataset.id = b.id;
+          if (b.lead) { const l = document.createElement("span"); l.className = "sc-lead"; l.textContent = "leads"; l.title = "Only leads and admins see this"; el.appendChild(l); }
           if (b.actions) { const c = document.createElement("span"); c.className = "sc-count"; c.textContent = b.actions.length; c.title = b.actions.length + " actions"; el.appendChild(c); }
           // When the search matched an action, open the button with that action picked.
           el.onclick = () => { const a = term && b.actions ? b.actions.find(hits) : null; select(b, true, a ? a.id : null); };
@@ -674,8 +693,8 @@ function ConsoleUI(root, backend, opts) {
     if (S.sel && S.sel.id !== b.id) S.vals = currentValues();
     S.sel = b;
     if (b.actions) {
-      let keep = null; try { keep = localStorage.getItem("sc.act." + b.id); } catch (e) {}
-      S.cur = b.actions.find(a => a.id === actionId) || b.actions.find(a => a.id === keep) || b.actions[0];
+      let keep = null; try { keep = localStorage.getItem("sc.act." + b.label); } catch (e) {}
+      S.cur = b.actions.find(a => a.id === actionId) || b.actions.find(a => a.label === keep) || b.actions[0];
     } else S.cur = b;
     R.side.querySelectorAll(".sc-btn").forEach(e => e.classList.toggle("active", e.dataset.id === b.id));
     renderCard();
@@ -684,7 +703,7 @@ function ConsoleUI(root, backend, opts) {
   function pickAction(id) {
     const a = S.sel && S.sel.actions && S.sel.actions.find(x => x.id === id); if (!a) return;
     S.vals = Object.assign(S.vals || {}, currentValues()); S.cur = a;
-    try { localStorage.setItem("sc.act." + S.sel.id, a.id); } catch (e) {}
+    try { localStorage.setItem("sc.act." + S.sel.label, a.label); } catch (e) {}
     renderCard();
   }
   function currentValues() {
@@ -761,7 +780,7 @@ function ConsoleUI(root, backend, opts) {
     if (on) { S.startedAt = Date.now(); const tick = () => { R.runinfo.className = "sc-runinfo run"; R.runinfo.textContent = "Running " + S.job.label + " … " + Math.round((Date.now() - S.startedAt) / 1000) + "s"; }; tick(); S.timer = setInterval(tick, 1000); }
   }
   async function run() {
-    const b = S.cur; if (!b || S.job) return;
+    const b = S.cur, rev = S.cfg.rev; if (!b || S.job) return;      // rev belongs to b: the buttons can change while a question is open
     const errBox = R.card.querySelector(".sc-errors"); errBox.textContent = "";
     R.card.querySelectorAll(".sc-field").forEach(f => f.classList.remove("bad"));
     const raw = currentValues(), chk = SC.validateValues(b, raw);
@@ -779,12 +798,12 @@ function ConsoleUI(root, backend, opts) {
     append((R.out.childNodes.length ? "\n" : "") + "$ " + cmd + "\n", "c");
     let res;
     try {
-      const job = await backend.run(b.id, raw, t => append(t), S.tech);
+      const job = await backend.run(b.id, raw, t => append(t), S.tech, rev);
       S.job.id = job.jobId;
       res = await job.done;
     } catch (e) {
       res = { error: e.message || String(e) };
-      if (e.state) renderStatus({ state: e.state, message: e.message });
+      if (e.state && e.state !== "changed") renderStatus({ state: e.state, message: e.message });
     }
     S.job = null; setRunning(false);
     const secs = res.duration !== undefined ? (res.duration < 10 ? res.duration.toFixed(1) : Math.round(res.duration)) + "s" : "";
@@ -823,14 +842,17 @@ function ConsoleUI(root, backend, opts) {
   /* tabs + history */
   function showTab(name) {
     if (name === true) name = "history"; if (!name) name = "console";
-    [["console", R.tabConsole, R.viewConsole], ["trouble", R.tabTrouble, R.viewTrouble], ["history", R.tabHistory, R.viewHistory]]
+    [["console", R.tabConsole, R.viewConsole], ["trouble", R.tabTrouble, R.viewTrouble], ["history", R.tabHistory, R.viewHistory], ["admin", R.tabAdmin, R.viewAdmin]]
       .forEach(([n, tab, view]) => { tab.classList.toggle("on", n === name); view.hidden = n !== name; });
     if (name === "history") loadHistory();
     if (name === "trouble") tsRefresh();
+    if (name === "admin") admin.show();
   }
   R.tabConsole.onclick = () => showTab("console");
   R.tabTrouble.onclick = () => showTab("trouble");
   R.tabHistory.onclick = () => showTab("history");
+  R.tabAdmin.onclick = () => showTab("admin");
+  const admin = opts.admin ? opts.admin(R.viewAdmin, { modal, toast, saved: refreshStatus }) : null;
   /* ---------- guided troubleshooting: Fail log -> Actions (software / hardware) + feedback -> New log -> Outcome ---------- */
   const T = { cfg: null, view: null, running: null, lastOutcome: null };
   const OUT_SHORT = { same: "Same fail log — no improvement", different: "Different log — partial improvement", resolved: "Failure mode resolved" };
@@ -1040,12 +1062,19 @@ function ConsoleUI(root, backend, opts) {
     if (!techList().length) { setTech(S.cfg.app.pc_user || ""); R.tech.disabled = true; R.tech.title = S.cfg.app.hosted ? "You are signed in with this login. It is recorded with each run." : "Your Windows login name is recorded with each run"; }
     else { R.tech.disabled = false; R.tech.title = "Change technician"; if (!techList().includes(S.tech)) setTech(""); }
     R.logout.hidden = !S.cfg.app.hosted;
+    R.tabAdmin.hidden = !(admin && ["lead", "admin"].includes(S.cfg.app.role));
+    if (R.tabAdmin.hidden && !R.viewAdmin.hidden) showTab("console");
+    if (admin) admin.role(S.cfg.app.role, S.cfg.app.pc_user);
     R.target.textContent = S.cfg.server.name + " · " + S.cfg.server.target;
     R.banner.hidden = !S.cfg.errors.length;
     R.banner.textContent = S.cfg.errors.length ? "config.json has problems, so some buttons may be missing:\n• " + S.cfg.errors.join("\n• ") : "";
     renderSide();
-    const keep = S.sel && S.btns.find(b => b.id === S.sel.id && b.label === S.sel.label);
-    if (keep) select(keep, false, S.cur && S.cur.id); else { S.sel = S.cur = null; R.card.innerHTML = '<div class="sc-empty">Pick a button on the left to get started.</div>'; }
+    // Find the same button again by name. If what they had picked is gone, they pick again: never switch to another action silently.
+    const had = S.sel, keep = had && (S.btns.find(b => b.id === had.id && b.label === had.label) || S.btns.find(b => b.label === had.label));
+    const act = keep && keep.actions && S.cur ? keep.actions.find(a => a.label === S.cur.label) : null;
+    S.sel = null;
+    if (keep && (!keep.actions || act)) select(keep, false, act && act.id);
+    else { S.cur = null; R.card.innerHTML = '<div class="sc-empty">' + (had ? "The action you had picked was changed. Pick it again on the left." : "Pick a button on the left to get started.") + '</div>'; }
   }
   const api = { reload: () => load().then(tsLoad), refreshStatus, el: R, state: S, select: id => { const b = S.btns.find(x => x.id === id || String(id).startsWith(x.id + "a")); b && select(b, false, id); }, run, closeModal, showTab, tsRefresh, tsState: T, loadHistory, showRun, setTech, destroy() { clearInterval(api._poll); } };
   try { S.tech = localStorage.getItem(opts.storeKey) || ""; } catch (e) { S.tech = ""; }

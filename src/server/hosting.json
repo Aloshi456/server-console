@@ -8,8 +8,10 @@
     "key_file": "key.pem",
     "data_dir": "data",
     "idle_minutes": 15,
+    "admins": [],
+    "_admins_help": "Usernames that get the Admin page with all rights, e.g. [\"jsmith\"]. Put yourself here. They can make others lead or admin in the browser.",
     "allowed_users": [],
-    "_allowed_users_help": "Usernames allowed in, e.g. [\"jsmith\", \"mlee\"]. [] = everyone who can log in to the server below."
+    "_allowed_users_help": "Usernames allowed in, e.g. [\"jsmith\", \"mlee\"]. [] = everyone who can log in to the server below, unless an admin limits it on the Admin page. People can be added there too."
   },
   "server": {
     "name": "Test server",

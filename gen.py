@@ -4,7 +4,7 @@ B=os.path.dirname(os.path.abspath(__file__)); S=B+'/src'; O=B+'/out/ServerConsol
 rd=lambda p: open(p, encoding='utf-8').read()
 ui=rd(S+'/ui_core.html')
 os.makedirs(O, exist_ok=True)
-py=rd(S+'/server_console_tmpl.py').replace('__UI_CORE__', ui)
+py=rd(S+'/server_console_tmpl.py').replace('__UI_CORE__', ui).replace('__UI_ADMIN__', rd(S+'/ui_admin.html'))
 open(O+'/server_console.py','w',encoding='utf-8',newline='\n').write(py)
 for f in ['config.json']:
     shutil.copy(S+'/'+f, O+'/'+f)

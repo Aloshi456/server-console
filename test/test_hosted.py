@@ -23,6 +23,7 @@ sys.path.insert(0, APP)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import logging
 import server_console as sc
+from https_browser import Browser
 from ssh_servers import Server, free_port
 logging.getLogger("paramiko").setLevel(logging.CRITICAL)     # the test servers' expected disconnects are not errors
 
@@ -129,49 +130,7 @@ threading.Thread(target=WEB.serve_forever, daemon=True).start()
 TLS = ssl.create_default_context(cafile=H["cert_file"])      # checks the certificate and the name for real
 
 
-class Browser:
-    """A browser: keeps the cookie, sends the page's token."""
-
-    def __init__(self):
-        self.cookie = self.token = None
-
-    def open(self, method, path, body=None, headers=None, raw=False, host="localhost:%d" % PORT):
-        con = http.client.HTTPSConnection("127.0.0.1", PORT, context=TLS, timeout=30)
-        h = {"Host": host}
-        if self.cookie:
-            h["Cookie"] = self.cookie
-        if self.token and method == "POST":
-            h["X-Token"] = self.token
-        if body is not None and not isinstance(body, bytes):
-            body, h["Content-Type"] = json.dumps(body).encode(), "application/json"
-        h.update(headers or {})
-        con.request(method, path, body, {k: v for k, v in h.items() if v is not None})
-        r = con.getresponse()
-        r.con = con
-        if raw:
-            return r
-        data = r.read().decode("utf-8")
-        con.close()
-        r.text = data
-        try:
-            r.json = json.loads(data)
-        except ValueError:
-            r.json = None
-        return r
-
-    def login(self, user, pw, vm_user=None, vm_pw=None):
-        r = self.open("POST", "/api/login", {"username": user, "password": pw, "gateways": [
-            {"username": user.lower() + "-vm" if vm_user is None else vm_user, "password": pw + "-vm" if vm_pw is None else vm_pw}]})
-        if r.status == 200:
-            self.set_cookie = r.getheader("Set-Cookie")
-            self.cookie = self.set_cookie.split(";")[0]
-            page = self.open("GET", "/").text
-            self.token = page.split('const TOKEN = "')[1].split('"')[0]
-        return r
-
-    def run(self, button, **extra):
-        r = self.open("POST", "/api/run", dict({"button": button, "values": {}}, **extra))
-        return r, (r.text.split("\x1e") + [""])[:2]
+Browser.port, Browser.tls = PORT, TLS
 
 
 def session(b):
@@ -251,7 +210,7 @@ check(all(x in ana.set_cookie for x in ("__Host-sc=", "Secure", "HttpOnly", "Sam
 check(ana.token != ben.token and ana.cookie != ben.cookie and ana.token not in ana.cookie, "tokens")
 check(TARGET.live() == 2 and VM.live() == 2, (TARGET.live(), VM.live()))
 cfg = ben.open("GET", "/api/config")
-check(cfg.json["app"] == {"technicians": [], "pc_user": "ben", "hosted": True} and "Ben@127.0.0.1" in cfg.json["server"]["target"], cfg.json["app"])
+check(cfg.json["app"] == {"technicians": [], "pc_user": "ben", "hosted": True, "role": "technician"} and "Ben@127.0.0.1" in cfg.json["server"]["target"], cfg.json["app"])
 check("pw" not in json.dumps([cfg.json["server"], cfg.json["app"]]), "password in config")
 r, (text, trailer) = ana.run(G + "2", technician="ben")
 check(text.strip() == "ana ran echo hello" and json.loads(trailer)["exit"] == 0, text)

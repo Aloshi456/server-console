@@ -23,6 +23,8 @@ Hosted mode: --trust            log in once and confirm the identity of the gate
 import codecs
 import csv
 import datetime
+import functools
+import hashlib
 import html
 import io
 import ipaddress
@@ -52,7 +54,7 @@ except ImportError as _e:  # friendly message for the "plain python" route
     input("Press Enter to close...")
     sys.exit(1)
 
-APP_VERSION = "3.0"
+APP_VERSION = "3.1"
 
 
 def _base_dir():
@@ -66,6 +68,7 @@ CONFIG_PATH = os.path.join(BASE, "config.json")
 AUDIT_PATH = os.path.join(BASE, "audit.log")
 KNOWN_HOSTS = os.path.join(BASE, "known_hosts")
 HISTORY_DB = os.path.join(BASE, "history.db")
+ROLES = ("technician", "lead", "admin")      # hosted mode: each one can also do what the ones before it can
 MAX_SAVED_OUTPUT = 2_000_000      # characters of output kept per run in history.db
 
 SAFE_RE = re.compile(r"^[A-Za-z0-9._:@,+=/-]*$")
@@ -121,6 +124,16 @@ def split_list(v):
             seen.add(x)
             items.append(x)
     return items
+
+
+def _check_role(errs, bl, b):
+    if b.get("role", "technician") not in ("technician", "lead"):
+        errs.append(bl + ': "role" must be "technician" (everyone) or "lead" (leads and admins only).')
+
+
+def needs_lead(*items):
+    """Any other value than "technician" counts as leads only, so a mistake never opens an action to everyone."""
+    return any(x.get("role", "technician") != "technician" for x in items)
 
 
 def _check_runnable(errs, bl, b, cfg):
@@ -258,6 +271,7 @@ def validate_config(cfg):
                 errs.append(bl + ": duplicate label in this group.")
             else:
                 labels.add(b["label"])
+            _check_role(errs, bl, b)
             if "actions" not in b:
                 _check_runnable(errs, bl, b, cfg)
                 continue
@@ -280,25 +294,33 @@ def validate_config(cfg):
                     errs.append(al + ": duplicate action label in this button.")
                 else:
                     alabels.add(a["label"])
+                _check_role(errs, al, a)
                 _check_runnable(errs, al, a, cfg)
     return errs
 
 
-def public_config(cfg, errors):
-    """What the browser is allowed to see (never the password). Mirrors SC.publicConfig."""
+def public_config(cfg, errors, role=None):
+    """What the browser is allowed to see (never the password). Mirrors SC.publicConfig.
+    role = hosted mode: leave out what this person may not run. The ids stay the same."""
     s = cfg.get("server", {}) if isinstance(cfg, dict) else {}
     port = s.get("port", 22)
     groups = []
     for gi, g in enumerate(cfg.get("groups", []) if isinstance(cfg, dict) else []):
         btns = []
         for bi, b in enumerate(g.get("buttons", [])):
+            if role == "technician" and needs_lead(b):
+                continue
             pb = _public_runnable(cfg, b, "g%db%d" % (gi, bi))
             if isinstance(b.get("actions"), list):
                 pb["actions"] = [dict(_public_runnable(cfg, a, "g%db%da%d" % (gi, bi, ai)), label="%s › %s" % (b.get("label"), a.get("label")),
                                       short=a.get("label"), menu=str(a.get("menu", "")))
-                                 for ai, a in enumerate(b["actions"]) if isinstance(a, dict)]
+                                 for ai, a in enumerate(b["actions"])
+                                 if isinstance(a, dict) and not (role == "technician" and needs_lead(a))]
+                if not pb["actions"]:
+                    continue
             btns.append(pb)
-        groups.append({"name": g.get("name"), "buttons": btns})
+        if btns or role is None:
+            groups.append({"name": g.get("name"), "buttons": btns})
     return {
         "server": {"name": s.get("name") or s.get("host") or "server",
                    "target": "%s@%s%s" % (s.get("username", "?"), s.get("host", "?"), "" if port == 22 else ":%s" % port) + _gw_suffix(s),
@@ -322,7 +344,7 @@ def _public_input(i):
 def _public_runnable(cfg, b, rid):
     return {
         "id": rid, "label": b.get("label"), "description": b.get("description", ""),
-        "command": b.get("command", ""), "confirm": b.get("confirm", False),
+        "command": b.get("command", ""), "confirm": b.get("confirm", False), "lead": needs_lead(b),
         "inputs": [_public_input(i) for i in resolve_inputs(cfg, b.get("inputs", [])) if isinstance(i, dict) and "_bad_preset" not in i],
     }
 
@@ -393,7 +415,7 @@ def find_button(cfg, bid):
         if not isinstance(src, dict):
             return None
         label = "%s › %s" % (b.get("label"), src.get("label"))
-    eff = {"label": label, "command": src.get("command"), "confirm": src.get("confirm", False),
+    eff = {"label": label, "command": src.get("command"), "confirm": src.get("confirm", False), "lead": needs_lead(b, src),
            "inputs": [i for i in resolve_inputs(cfg, src.get("inputs", [])) if isinstance(i, dict) and "_bad_preset" not in i]}
     for k in ("timeout", "pty"):
         if k in src:
@@ -502,7 +524,7 @@ def audit(event, target, label="", command="", exit_code="", duration="", note="
         parts.append("note=" + note.replace("\n", " "))
     if command:
         parts.append("cmd=" + command.replace("\n", " "))
-    line = " | ".join(parts)
+    line = re.sub(r"[\r\n]+", " ", " | ".join(parts))      # one line per event, whatever the texts contain
     with _audit_lock:
         try:
             with open(AUDIT_PATH, "a", encoding="utf-8") as f:
@@ -1029,9 +1051,10 @@ PAGE = r'''<!doctype html>
 <style>html,body{margin:0;height:100%;background:#0f1419}#root{height:100vh}</style></head>
 <body><div id="root"></div>
 __UI_CORE__
+__UI_ADMIN__
 <script>
 const TOKEN = "__TOKEN__", HOSTED = __HOSTED__;
-const signedOut = r => { if (HOSTED && r.status === 401) { location.replace("/login#ended"); return true; } return false; };
+const signedOut = r => { if (HOSTED && r.status === 401) { window.leaving = true; location.replace("/login#ended"); return true; } return false; };
 const csvToken = HOSTED ? {} : { token: TOKEN };       // hosted: the cookie is enough, keep tokens out of addresses
 let lastInput = Date.now(), lastPoll = 0;              // mouse or keyboard used since the last poll = still here
 for (const ev of ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"]) addEventListener(ev, () => { lastInput = Date.now(); }, { passive: true, capture: true });
@@ -1046,7 +1069,7 @@ async function api(path, body) {
 const HttpBackend = {
   getConfig: () => api("/api/config"),
   getStatus: () => { const active = lastInput > lastPoll; lastPoll = Date.now(); return api("/api/status" + (active ? "?active=1" : "")); },
-  logout: () => api("/api/logout", {}).then(() => location.replace("/login#out")),
+  logout: () => api("/api/logout", {}).then(() => { window.leaving = true; try { sessionStorage.clear(); } catch (e) {} }).then(() => location.replace("/login#out")),
   connect: secret => api("/api/connect", { secret }),
   reconnect: () => api("/api/reconnect", {}),
   stop: job => api("/api/stop", { job }),
@@ -1059,7 +1082,7 @@ const HttpBackend = {
   troubleClose: (test, target, technician) => api("/api/trouble/close", { test, target, technician }).then(r => r.case),
   troubleCsv() { const a = document.createElement("a"); a.href = "/api/trouble/events.csv?" + new URLSearchParams(csvToken); document.body.appendChild(a); a.click(); a.remove(); },
   troubleTest(test, target, onData, technician, draft) { draft = draft || {}; return streamPost("/api/trouble/test", { test, target, technician, software: draft.software || [], hardware: draft.hardware || [], feedback: draft.feedback || "", seen: draft.seen }, onData); },
-  run(button, values, onData, technician) { return streamPost("/api/run", { button, values, technician }, onData); }
+  run(button, values, onData, technician, rev) { return streamPost("/api/run", { button, values, technician, rev }, onData); }
 };
 async function streamPost(path, payload, onData) {
   {
@@ -1085,7 +1108,7 @@ async function streamPost(path, payload, onData) {
     return { jobId, done };
   }
 }
-window.consoleUI = ConsoleUI(document.getElementById("root"), HttpBackend);
+window.consoleUI = ConsoleUI(document.getElementById("root"), HttpBackend, { admin: HOSTED ? (box, hooks) => AdminUI(box, api, hooks) : null });
 </script></body></html>'''
 
 # --------------------------------------------------------------------------- hosted mode (one server, many technicians)
@@ -1099,7 +1122,7 @@ COOKIE = "__Host-sc"      # browsers only accept this name over HTTPS, for this 
 LOGIN_SLOTS = threading.BoundedSemaphore(10)     # sign-ins being checked at the same time
 USER_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._@\\-]{0,63}\Z")
 HOSTING_KEYS = {"port": 443, "bind": "0.0.0.0", "hostnames": None, "cert_file": "cert.pem", "key_file": "key.pem",
-                "data_dir": "data", "idle_minutes": 15, "allowed_users": [], "max_sessions": 100}
+                "data_dir": "data", "idle_minutes": 15, "allowed_users": [], "admins": [], "max_sessions": 100}
 
 
 def hosting_cfg(cfg):
@@ -1136,6 +1159,8 @@ def validate_hosting(cfg):
     for k in ("bind", "cert_file", "key_file", "data_dir"):
         if not isinstance(h[k], str) or not h[k].strip():
             errs.append("hosting.%s must be text." % k)
+    if not is_names(h["admins"]):
+        errs.append('hosting.admins must be a list of usernames, e.g. ["jsmith"].')
     if not is_names(h["allowed_users"]):
         errs.append("hosting.allowed_users must be a list of usernames ([] = everyone who can log in to the server).")
     s = cfg.get("server") if isinstance(cfg.get("server"), dict) else {}
@@ -1357,6 +1382,9 @@ def _guard_hosted(host):
     if sess and sess.ssh.state == "need_password":     # their password stopped working while they were signed in
         end_session(sess, "login no longer accepted")
         sess = None
+    if sess and not may_sign_in(sess.user):            # taken off the list at the moment they were signing in
+        end_session(sess, "not on the user list")
+        sess = None
     if not sess:
         return redirect("/login") if request.path == "/" else (jsonify(error="Please sign in."), 401)
     if request.method not in ("GET", "HEAD") and not secrets.compare_digest(
@@ -1451,11 +1479,10 @@ def api_login():
         audit("LOGIN_ERROR", ssh.target, note=message, tech=user, who=ip)
         return jsonify(error=message.replace(" Retrying automatically.", "")), 502
     LIMITER.give_back(ip, names, success=True)
-    allowed = {u.strip().lower() for u in HOSTING["allowed_users"]}
-    if allowed and user not in allowed:
+    if not may_sign_in(user):
         ssh.shutdown()
-        audit("LOGIN_DENIED", ssh.target, note="not in hosting.allowed_users", tech=user, who=ip)
-        return jsonify(error="Your login works, but you are not on the Server Console user list. Ask the person who runs it to add you."), 403
+        audit("LOGIN_DENIED", ssh.target, note="not on the user list", tech=user, who=ip)
+        return jsonify(error="Your login works, but you are not on the Server Console user list. Ask a lead or an admin to add you."), 403
     old = get_session(request.cookies.get(COOKIE))
     if old:
         end_session(old, "signed in again")
@@ -1481,17 +1508,20 @@ def api_logout():
 
 @app.get("/api/config")
 def api_config():
-    pc = public_config(CFG, CFG_ERRORS)
+    cfg = CFG                               # one version for the whole answer: a lead may be saving another one
+    pc = public_config(cfg, CFG_ERRORS, role_of(g.sess.user) if HOSTING else None)
     if HOSTING:
         pc["server"]["target"] = g.sess.ssh.target
-        pc["app"] = {"technicians": [], "pc_user": g.sess.user, "hosted": True}
+        pc["app"] = {"technicians": [], "pc_user": g.sess.user, "hosted": True, "role": role_of(g.sess.user)}
+    pc["rev"] = page_rev(cfg)
     return jsonify(pc)
 
 
 @app.get("/api/status")
 def api_status():
     ssh = cur_ssh()
-    return jsonify(ssh.status() if ssh else {"state": "error", "message": "config.json has no valid server section.", "target": "?"})
+    st = ssh.status() if ssh else {"state": "error", "message": "config.json has no valid server section.", "target": "?"}
+    return jsonify(dict(st, rev=page_rev(CFG)))
 
 
 @app.post("/api/connect")
@@ -1550,10 +1580,16 @@ def api_run():
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
         return jsonify(error="Bad request"), 400
-    btn = find_button(CFG, body.get("button"))
+    cfg = CFG
+    if HOSTING and body.get("rev") != page_rev(cfg):
+        return jsonify(error="The buttons were changed a moment ago, so nothing was run. Check your choice, then press Run again.", state="changed"), 409
+    btn = find_button(cfg, body.get("button"))
     if btn is None or CFG_ERRORS:
         return jsonify(error="Unknown button (or config.json has errors)."), 400
     tech = _tech(body)
+    if HOSTING and btn["lead"] and role_of(tech) == "technician":
+        audit("DENIED", cur_ssh().target, btn.get("label"), note="leads only", tech=tech, who=cur_who())
+        return jsonify(error="Only a lead or an admin can run this."), 403
     if tech is None:
         return jsonify(error="Please pick your name first (top right: Technician)."), 400
     ssh, who = cur_ssh(), cur_who()
@@ -1578,7 +1614,7 @@ def api_run():
     if not ssh:
         return jsonify(error="No server configured."), 503
     cmd = build_command(btn, vals)
-    app_cfg = CFG.get("app", {})
+    app_cfg = cfg.get("app", {})
     pty = btn.get("pty", app_cfg.get("use_pty", True))
     timeout = btn.get("timeout", app_cfg.get("default_timeout", 300))
     return stream_response(btn.get("label"), cmd, tech, shown_inputs, pty, timeout)
@@ -1941,7 +1977,7 @@ def ts_public():
                    "target_label": (x.get("target") or {}).get("label", "Unit"),
                    "targets": _norm_options((x.get("target") or {}).get("options"))} for x in ts_tests()],
         "actions": ts_actions(), "feedback": ts_feedback_cfg(), "max_rounds": ts_max_rounds(),
-        "outcomes": TS_OUTCOMES, "engineers": [str(e) for e in t.get("engineers", []) or []],
+        "outcomes": TS_OUTCOMES, "engineers": [str(e) for e in t.get("engineers", []) or []] + (["leads and admins"] if HOSTING else []),
     }
 
 
@@ -2189,8 +2225,10 @@ def api_ts_close():
         if not case or case["status"] != "escalated":
             return jsonify(error="Only an escalated case can be closed."), 409
         engs = [str(e).lower() if HOSTING else str(e) for e in tcfg().get("engineers", []) or []]
+        if HOSTING:                         # leads and admins can always close. With nobody on any of the lists, everyone can.
+            engs += sorted(_names("admins") | {u for u, x in PEOPLE.items() if x != "technician"})
         if engs and tech not in engs:
-            return jsonify(error="Only an engineer can close this case (%s)." % ", ".join(engs)), 403
+            return jsonify(error="Only an engineer%s can close this case (%s)." % (" or a lead" if HOSTING else "", ", ".join(engs))), 403
         con.execute("UPDATE ts_cases SET status='closed', closed=?, closed_by=? WHERE id=?", (_now(), tech, case["id"]))
         audit("CASE_CLOSED", cur_ssh().target if cur_ssh() else "?", test["label"], note="case #%d by engineer" % case["id"], tech=tech, who=cur_who())
         return jsonify(ok=True, case=ts_view(con, test, target, None))
@@ -2236,6 +2274,385 @@ def api_history_csv():
     name = "server_console_history_%s.csv" % datetime.datetime.now().strftime("%Y%m%d_%H%M")
     return Response(history_csv(_filters()), mimetype="text/csv; charset=utf-8",
                     headers={"Content-Disposition": "attachment; filename=" + name})
+
+
+# --------------------------------------------------------------------------- roles and the Admin page (hosted mode)
+# technician: runs the buttons. lead: also edits buttons, fix steps and the list of technicians. admin: also gives
+# roles, decides who may sign in, and reads audit.log. hosting.admins in config.json are always admins.
+# What the Admin page changes is kept in history.db (so the daily backup has it): every save is a new version, and
+# the newest one replaces groups / input_presets / troubleshooting of config.json. "server" and "hosting" can only be
+# changed in config.json itself, by someone with administrator rights on this computer: whoever could change the
+# server's address from a browser could collect everybody's passwords.
+CONTENT_KEYS = ("groups", "input_presets", "troubleshooting")
+FILE_CFG = {}             # config.json as it was read
+CONTENT_VERSION = 0       # 0 = config.json, else the id in content_versions
+PEOPLE = {}               # username -> role, for people added on the Admin page
+LIST_ONLY = False         # only people on the list may sign in
+ADMIN_LOCK = threading.RLock()
+
+
+def _names(key):
+    return {u.strip().lower() for u in (HOSTING or {}).get(key) or []}
+
+
+def role_of(user):
+    return "admin" if user in _names("admins") else PEOPLE.get(user, "technician")
+
+
+def list_only():
+    return LIST_ONLY or bool(_names("allowed_users"))
+
+
+def may_sign_in(user):
+    return not list_only() or user in _names("allowed_users") or user in _names("admins") or user in PEOPLE
+
+
+def content_of(cfg):
+    return {k: cfg[k] for k in CONTENT_KEYS if k in cfg}
+
+
+def with_content(content):
+    """config.json with these buttons, shared inputs and fix steps."""
+    cfg = {k: v for k, v in FILE_CFG.items() if k not in CONTENT_KEYS}
+    cfg.update(content)
+    return stamp(cfg)
+
+
+def stamp(cfg):
+    """Button ids are positions, so a page that was opened before a change would run the wrong command. The page sends
+    this stamp with every run, and the run is refused when it is not the current one."""
+    cfg["_rev"] = hashlib.sha256(json.dumps(content_of(cfg), sort_keys=True).encode("ascii")).hexdigest()[:16]
+    return cfg
+
+
+def page_rev(cfg):
+    return "%s.%s" % (cfg.get("_rev", ""), role_of(g.sess.user) if HOSTING else "")
+
+
+def admin_init():
+    """Load what was changed on the Admin page. Called once at start, after history_init()."""
+    global FILE_CFG, CFG, CFG_ERRORS, CONTENT_VERSION, LIST_ONLY
+    with _db_lock, _db() as con:
+        con.execute("""CREATE TABLE IF NOT EXISTS content_versions (id INTEGER PRIMARY KEY AUTOINCREMENT, saved TEXT,
+            saved_by TEXT, note TEXT, changes TEXT, content TEXT)""")
+        con.execute("CREATE TABLE IF NOT EXISTS people (username TEXT PRIMARY KEY, role TEXT, added TEXT, added_by TEXT)")
+        con.execute("CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT)")
+        row = con.execute("SELECT id, content FROM content_versions ORDER BY id DESC LIMIT 1").fetchone()
+        PEOPLE.clear()
+        PEOPLE.update((r["username"], r["role"]) for r in con.execute("SELECT username, role FROM people"))
+        LIST_ONLY = con.execute("SELECT 1 FROM settings WHERE name='list_only' AND value='1'").fetchone() is not None
+    FILE_CFG, CONTENT_VERSION = CFG, 0
+    if row:
+        CONTENT_VERSION = row["id"]
+        CFG = with_content(json.loads(row["content"]))
+        CFG_ERRORS = validate_config(CFG)       # an update of the program may be stricter: say so, run nothing
+        print(" Buttons: version %d from the Admin page. The buttons in config.json are not used." % row["id"])
+    else:
+        stamp(CFG)
+    if not _names("admins") and "admin" not in PEOPLE.values():
+        print(' Nobody is an admin yet: put your username in "hosting" > "admins" in config.json to get the Admin page.')
+
+
+# Checks for content that comes from a browser. validate_config() then checks what it means.
+_TEXT_KEYS = {"label", "name", "description", "placeholder", "hint", "pattern", "command", "id", "test_command", "log_command",
+              "preset", "role", "type", "prompt", "ignore"}
+_LONG_TEXT = {"description", "hint", "placeholder", "command", "test_command", "log_command", "confirm", "prompt"}
+_BAD_CHARS = re.compile("[\\x00-\\x08\\x0b-\\x1f\\x7f\\u2028\\u2029]")
+
+
+def check_content(content):
+    """Problems with the kind of values (a list where text should be, control characters, ...)."""
+    if not isinstance(content, dict) or set(content) - set(CONTENT_KEYS):
+        return ["Bad request."]
+    errs = []
+
+    def walk(v, key, path):
+        where = " > ".join(path[-4:])
+        if len(path) > 12:
+            errs.append(where + ": too deep.")
+        elif isinstance(v, (dict, list)):
+            if key in _TEXT_KEYS:
+                errs.append(where + ": must be text.")
+            elif isinstance(v, dict):
+                for k, x in v.items():          # the keys of input_presets are names somebody chose, not settings
+                    walk(x, "" if path == ["input_presets"] else k, path + [k[:40]])
+            else:
+                for n, x in enumerate(v):
+                    name = x.get("label") or x.get("name") if isinstance(x, dict) else None
+                    walk(x, "", path + [name[:40] if isinstance(name, str) else str(n + 1)])
+        elif isinstance(v, str):
+            if _BAD_CHARS.search(v) or ("\n" in v and key not in _LONG_TEXT and not key.startswith("_")):
+                errs.append(where + ": contains a line break or a special character that is not allowed.")
+        elif key in _TEXT_KEYS:
+            errs.append(where + ": must be text.")
+        elif key == "timeout" and (isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0):
+            errs.append(where + ": must be a number of seconds.")
+    for k in content:
+        walk(content[k], k, [k])
+    return errs[:20]
+
+
+def _content_items(content):
+    """{name: settings} for everything a person would call one thing, to describe what a save changes."""
+    out = {}
+
+    def add(name, value):
+        while name in out:
+            name += " (2)"
+        out[name] = value
+    for grp in content.get("groups") or []:
+        add('Group "%s"' % grp.get("name"), {k: v for k, v in grp.items() if k not in ("name", "buttons")})
+        for b in grp.get("buttons") or []:
+            name = "%s › %s" % (grp.get("name"), b.get("label"))
+            add(name, {k: v for k, v in b.items() if k not in ("label", "actions")})
+            for a in b.get("actions") or []:
+                add("%s › %s" % (name, a.get("label")), {k: v for k, v in a.items() if k != "label"})
+    for k, v in (content.get("input_presets") or {}).items():
+        add('Shared input "%s"' % k, v)
+    t = content.get("troubleshooting") or {}
+    for x in t.get("tests") or []:
+        add('Test "%s"' % x.get("label"), {k: v for k, v in x.items() if k != "label"})
+    add("Troubleshooting settings", {k: v for k, v in t.items() if k not in ("tests", "actions")})
+    return out
+
+
+def describe_changes(old, new):
+    a, b, out = _content_items(old), _content_items(new), []
+
+    def short(v):
+        v = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+        return v if len(v) <= 400 else v[:400] + "…"
+    for k in b:
+        if k not in a:
+            cmd = b[k].get("command") or b[k].get("test_command") or ""
+            out.append("Added: " + k + ("\n    " + short(cmd) if cmd else ""))
+    out += ["Removed: " + k for k in a if k not in b]
+    for k in b:
+        if k in a and a[k] != b[k]:
+            for f in sorted(set(a[k]) | set(b[k])):
+                if a[k].get(f) != b[k].get(f):
+                    out.append("Changed: %s, %s\n    was: %s\n    now: %s" % (
+                        k, f.replace("_", " "), short(a[k].get(f, "(not set)")), short(b[k].get(f, "(not set)"))))
+    steps = [ts_actions(x.get("troubleshooting") or {}) for x in (old, new)]
+    for kind in ("software", "hardware"):
+        was, now = ({x["id"]: x["label"] for x in s[kind]} for s in steps)
+        out += ['Added: %s step "%s"' % (kind, now[i]) for i in now if i not in was]
+        out += ['Removed: %s step "%s"' % (kind, was[i]) for i in was if i not in now]
+        out += ['Renamed: %s step "%s" is now "%s"' % (kind, was[i], now[i]) for i in now if i in was and was[i] != now[i]]
+        if [i for i in was if i in now] != [i for i in now if i in was]:
+            out.append("Changed: the order of the %s steps" % kind)
+    moved = [k for k in a if k in b and not k.startswith("Shared input")] != [k for k in b if k in a and not k.startswith("Shared input")]
+    if moved or not out and old != new:
+        out.append("Changed: the order of the buttons" if moved else "Changed: small details")
+    return out
+
+
+def save_content(content, base, note, user, dry=False):
+    """Make `content` the new version. dry = only say what would change. Returns (http status, answer)."""
+    global CFG, CFG_ERRORS, CONTENT_VERSION
+    with ADMIN_LOCK:
+        if base != CONTENT_VERSION:
+            return 409, {"error": "Someone else saved a change in the meantime (version %d). Load the newest version and make your "
+                                  "change again, so theirs is not lost." % CONTENT_VERSION, "state": "changed"}
+        changes = []
+        try:
+            json.dumps(content, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            errs = check_content(content)
+            if not errs:
+                cfg = with_content(content)
+                errs = validate_config(cfg)
+            if not errs:                 # everything that is built from it for the browser has to work
+                changes = describe_changes(content_of(CFG), content)
+                json.dumps(public_config(cfg, [], "technician"))
+                json.dumps(ts_actions(content.get("troubleshooting") or {}))
+        except (ValueError, TypeError, AttributeError, KeyError, RecursionError) as e:
+            print("admin: refused content:", repr(e)[:300])
+            errs = ["Something in it has the wrong form, so nothing was saved."]
+        if errs:
+            return 400, {"error": "\n".join("• " + e for e in errs[:12]), "errors": errs}
+        if not changes:
+            return 400, {"error": "Nothing was changed."}
+        if dry:
+            return 200, {"changes": changes}
+        with _db_lock, _db() as con:
+            vid = con.execute("INSERT INTO content_versions (saved, saved_by, note, changes, content) VALUES (?,?,?,?,?)",
+                              (_now(), user, note, json.dumps(changes), json.dumps(content))).lastrowid
+        CFG, CFG_ERRORS, CONTENT_VERSION = cfg, [], vid
+    audit("ADMIN_BUTTONS", "-", note="version %d%s: %s" % (vid, " (%s)" % note if note else "",
+                                                           "; ".join(re.sub(r"\s+", " ", c) for c in changes)[:4000]), tech=user, who=cur_who())
+    return 200, {"version": vid, "changes": changes}
+
+
+def needs_role(role):
+    def deco(fn):
+        @functools.wraps(fn)
+        def inner(*a, **k):
+            if not HOSTING:
+                return jsonify(error="The Admin page is only there in hosted mode."), 404
+            if ROLES.index(role_of(g.sess.user)) < ROLES.index(role):
+                audit("DENIED", "-", note=request.path, tech=g.sess.user, who=cur_who())
+                return jsonify(error="Only %s can do this." % ("an admin" if role == "admin" else "a lead or an admin")), 403
+            return fn(*a, **k)
+        return inner
+    return deco
+
+
+def _body():
+    b = request.get_json(silent=True)
+    return b if isinstance(b, dict) else {}
+
+
+def _note(b):
+    return re.sub(r"\s+", " ", CTRL_RE.sub(" ", str(b.get("note") or ""))).encode("utf-8", "replace").decode("utf-8").strip()[:300]
+
+
+@app.get("/api/admin/content")
+@needs_role("lead")
+def api_admin_content():
+    with ADMIN_LOCK:
+        return jsonify(version=CONTENT_VERSION, content=content_of(CFG), errors=CFG_ERRORS)
+
+
+@app.post("/api/admin/content")
+@needs_role("lead")
+def api_admin_save():
+    b = _body()
+    code, answer = save_content(b.get("content"), b.get("base"), _note(b), g.sess.user, dry=b.get("dry") is True)
+    return jsonify(answer), code
+
+
+@app.get("/api/admin/versions")
+@needs_role("lead")
+def api_admin_versions():
+    with _db_lock, _db() as con:
+        rows = [dict(r, changes=json.loads(r["changes"])) for r in
+                con.execute("SELECT id, saved, saved_by, note, changes FROM content_versions ORDER BY id DESC LIMIT 200")]
+    return jsonify(versions=rows, current=CONTENT_VERSION)
+
+
+@app.post("/api/admin/restore")
+@needs_role("lead")
+def api_admin_restore():
+    b = _body()
+    vid = b.get("version")
+    if vid == 0:
+        content = content_of(FILE_CFG)
+    else:
+        with _db_lock, _db() as con:
+            row = con.execute("SELECT content FROM content_versions WHERE id=?", (vid,)).fetchone() if isinstance(vid, int) else None
+        if not row:
+            return jsonify(error="That version does not exist."), 404
+        content = json.loads(row["content"])
+    code, answer = save_content(content, b.get("base"), "went back to " + ("version %d" % vid if vid else "the buttons in config.json"),
+                                g.sess.user, dry=b.get("dry") is True)
+    if code == 400 and not answer.get("errors"):
+        answer["error"] = "That version is the same as what is used now."
+    return jsonify(answer), code
+
+
+@app.get("/api/admin/people")
+@needs_role("lead")
+def api_admin_people():
+    with SESS_LOCK:
+        live = [(s.user, s.who) for s in SESSIONS.values()]
+    with _db_lock, _db() as con:
+        rows = {r["username"]: dict(r) for r in con.execute("SELECT * FROM people")}
+    fixed, out = _names("admins") | _names("allowed_users"), []
+    for u in sorted(fixed | set(rows) | {u for u, _ in live}):
+        r = rows.get(u, {})
+        out.append({"username": u, "role": role_of(u), "listed": u in fixed or u in rows, "in_file": u in fixed,
+                    "locked": u in _names("admins"), "removable": u in rows and u not in _names("admins"),
+                    "added": r.get("added", ""), "added_by": r.get("added_by", ""), "signed_in": sorted(w for x, w in live if x == u)})
+    return jsonify(people=out, list_only=list_only(), list_in_file=bool(_names("allowed_users")), user=g.sess.user)
+
+
+def _end_unlisted():
+    with SESS_LOCK:
+        gone = [s for s in SESSIONS.values() if not may_sign_in(s.user)]
+    for s in gone:
+        end_session(s, "not on the user list")
+
+
+@app.post("/api/admin/people")
+@needs_role("lead")
+def api_admin_people_set():
+    """{"username", "role"}: add someone or change their role. role null = take them off the list."""
+    b, me = _body(), g.sess.user
+    user, role = b.get("username"), b.get("role")
+    user = user.strip().lower() if isinstance(user, str) else ""
+    if not USER_RE.match(user):
+        return jsonify(error="Type the username they sign in with, without spaces."), 400
+    if "role" not in b or role is not None and role not in ROLES:
+        return jsonify(error="Unknown role."), 400
+    with ADMIN_LOCK:
+        if user in _names("admins"):
+            return jsonify(error="%s is an admin in config.json. That can only be changed there." % user), 409
+        now = PEOPLE.get(user)
+        if role_of(me) != "admin" and (role not in (None, "technician") or now not in (None, "technician")):
+            return jsonify(error="Only an admin can add, change or remove leads and admins."), 403
+        if role is None and now is None:
+            return jsonify(error="%s is not on this list%s." % (user, " (config.json allows them)" if user in _names("allowed_users") else "")), 409
+        with _db_lock, _db() as con:
+            if role is None:
+                con.execute("DELETE FROM people WHERE username=?", (user,))
+            elif now is None:
+                con.execute("INSERT INTO people VALUES (?,?,?,?)", (user, role, _now(), me))
+            else:
+                con.execute("UPDATE people SET role=? WHERE username=?", (role, user))
+        if role is None:
+            del PEOPLE[user]
+        else:
+            PEOPLE[user] = role
+    audit("ADMIN_PEOPLE", "-", note="%s: %s -> %s" % (user, now or "not on the list", role or "removed"), tech=me, who=cur_who())
+    _end_unlisted()
+    return jsonify(ok=True)
+
+
+@app.post("/api/admin/access")
+@needs_role("admin")
+def api_admin_access():
+    """{"list_only": true} = only people on the list may sign in, false = everyone with a login on the server."""
+    global LIST_ONLY
+    want = _body().get("list_only")
+    if not isinstance(want, bool):
+        return jsonify(error="Bad request"), 400
+    if _names("allowed_users") and not want:
+        return jsonify(error="config.json has a user list (hosting.allowed_users). Empty it there first."), 409
+    with ADMIN_LOCK:
+        with _db_lock, _db() as con:
+            con.execute("INSERT OR REPLACE INTO settings VALUES ('list_only', ?)", ("1" if want else "0",))
+        LIST_ONLY = want
+    audit("ADMIN_ACCESS", "-", note="sign-in for " + ("people on the list only" if want else "everyone with a login"), tech=g.sess.user, who=cur_who())
+    _end_unlisted()
+    return jsonify(ok=True)
+
+
+@app.post("/api/admin/signout")
+@needs_role("admin")
+def api_admin_signout():
+    user = _body().get("username")
+    with SESS_LOCK:
+        theirs = [s for s in SESSIONS.values() if s.user == user and s is not g.sess]
+    for s in theirs:
+        end_session(s, "signed out by " + g.sess.user)
+    return jsonify(ok=True, count=len(theirs))
+
+
+@app.get("/api/admin/audit")
+@needs_role("admin")
+def api_admin_audit():
+    """The newest lines of audit.log, newest first."""
+    q, keep, lines, cut = (request.args.get("q") or "").strip().lower()[:100], 5_000_000, [], 0
+    try:
+        with open(AUDIT_PATH, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            cut = max(0, f.tell() - keep)
+            f.seek(cut)
+            lines = f.read().decode("utf-8", "replace").split("\n")[1 if cut else 0:]
+    except OSError:
+        pass
+    hits = [x[:3000] for x in reversed(lines) if x and q in x.lower()]
+    return jsonify(lines=hits[:500], total=len(hits), older=cut > 0)
 
 
 # --------------------------------------------------------------------------- hosted mode: HTTPS server and setup commands
@@ -2476,6 +2893,7 @@ def main(argv):
     print(" History: %s" % HISTORY_DB)
     ts_init()
     if HOSTING:
+        admin_init()
         return serve_hosted(h)
     server = CFG.get("server") if isinstance(CFG, dict) else None
     if isinstance(server, dict) and server.get("host") and server.get("username"):

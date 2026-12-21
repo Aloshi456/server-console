@@ -1,0 +1,338 @@
+<style>
+/* Admin page (hosted mode). Uses the tokens of ui_core.html. */
+.sa-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-height:34px}
+.sa-state{font-size:13px;color:var(--muted)}.sa-state.dirty{color:var(--warn-text);font-weight:600}
+.sa-split{flex:1;display:flex;gap:12px;min-height:0}
+.sa-tree{width:300px;flex:none;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px}
+.sa-tree .sc-gname{display:block;width:100%;text-align:left;background:transparent !important;border-color:transparent !important;margin:10px 0 2px;padding:4px 8px !important;color:var(--muted) !important}
+.sa-tree .sc-gname.active{background:var(--accent-soft) !important;color:#dbeafe !important}
+.sa-tree .sc-btn.sub{padding-left:26px !important;font-size:13px}
+.sa-form{flex:1;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px 20px;min-width:0}
+.sa-form h2{margin:0 0 2px;font-size:18px;font-weight:600}.sa-form h3{margin:22px 0 6px;font-size:14px;font-weight:600}
+.sa-form .sc-form{margin:10px 0}.sa-form .sc-field textarea.plain{font-family:inherit;font-size:14px}
+.sa-row{display:flex;gap:6px;align-items:center;margin-bottom:6px}.sa-row>input{flex:1}.sa-row button,.sa-small{padding:4px 10px !important;font-size:13px}
+.sa-box{border:1px solid var(--line2);border-radius:8px;padding:8px 14px;margin-bottom:8px}
+.sa-box>summary{color:var(--text) !important;margin:2px 0 !important;font-size:14px !important}
+.sa-check{display:flex;gap:8px;align-items:center;font-size:14px;color:var(--text)}.sa-check input{width:16px;height:16px;margin:0;accent-color:var(--accent)}
+.sa-problems{color:var(--err-text);background:var(--err-soft);border:1px solid rgba(239,68,68,.35);border-radius:8px;padding:10px 14px;white-space:pre-wrap;font-size:13px;max-height:130px;overflow:auto}
+.sa-problems[hidden]{display:none}.sa-warn{color:var(--warn-text);font-size:13px;margin-top:4px}.sa-warn:empty{display:none}
+.sa-table td{cursor:default}.sa-table tbody tr{cursor:default !important}.sa-table select{height:30px;padding:2px 8px}
+.sa-pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.55 var(--mono);color:#d4d4d8;max-height:260px;overflow:auto}
+.sa-add{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap}
+@media (max-width:760px){.sa-split{flex-direction:column}.sa-tree{width:auto;max-height:36vh}}
+</style>
+<script>
+/* The Admin page: buttons and commands, fix steps, people, saved changes, audit log. The app checks every right and every
+   value again; what is hidden here is only hidden to keep the page simple. All texts go in with textContent. */
+function AdminUI(box, api, hooks) {
+  const A = { role: "", user: "", tab: "buttons", version: null, orig: "", draft: null, sel: null, errors: [] };
+  const TABS = [["buttons", "Buttons & commands"], ["steps", "Fix steps"], ["people", "People"], ["changes", "Saved changes"], ["audit", "Audit log", "admin"]];
+  function el(tag, props, ...kids) {
+    const e = document.createElement(tag);
+    Object.entries(props || {}).forEach(([k, v]) => { if (k === "data") Object.assign(e.dataset, v); else if (k in e) e[k] = v; else e.setAttribute(k, v); });
+    kids.flat().forEach(k => { if (k !== null && k !== undefined && k !== false) e.append(k); });
+    return e;
+  }
+  const clone = x => JSON.parse(JSON.stringify(x));
+  const uniq = (base, taken) => { let n = base, i = 2; while (taken.includes(n)) n = base + " " + i++; return n; };
+  let uid = 0;
+
+  box.innerHTML = "";
+  const nav = el("nav", { className: "sc-tabs", ariaLabel: "Admin sections" }), state = el("span", { className: "sa-state" });
+  const discard = el("button", { textContent: "Discard", onclick: doDiscard }), save = el("button", { className: "primary", textContent: "Save…", onclick: doSave });
+  const problems = el("div", { className: "sa-problems", role: "alert", hidden: true }), body = el("div", { className: "sa-split" });
+  box.append(el("div", { className: "sa-bar" }, nav, el("span", { className: "sc-grow" }), state, discard, save), problems, body);
+
+  /* ---- draft: everything is edited in this browser first, and used by nobody until it is saved ---- */
+  const key = () => "sc.admin." + A.user, dirty = () => A.draft && JSON.stringify(A.draft) !== A.orig;
+  function keepDraft() { try { dirty() ? sessionStorage.setItem(key(), JSON.stringify({ version: A.version, draft: A.draft })) : sessionStorage.removeItem(key()); } catch (e) {} }
+  async function load(fresh) {
+    const r = await api("/api/admin/content");
+    let kept = null; try { kept = fresh ? null : JSON.parse(sessionStorage.getItem(key()) || "null"); } catch (e) {}
+    A.version = r.version; A.orig = JSON.stringify(r.content); A.errors = r.errors; A.draft = clone(r.content); A.sel = null;
+    if (kept && kept.version === r.version) { A.draft = kept.draft; hooks.toast("Your unsaved changes are still here"); }
+    else if (kept) hooks.toast("Someone saved a newer version, so your old unsaved changes were dropped");
+    keepDraft();
+  }
+  let later = 0;
+  function changed() { clearTimeout(later); later = setTimeout(() => { keepDraft(); bar(); }, 150); }
+  function check() {
+    try { return SC.validateConfig(Object.assign({ server: { host: "x", username: "x" } }, A.draft)); } catch (e) { return ["Something has the wrong form: " + e.message]; }
+  }
+  function bar(message) {
+    const edit = A.tab === "buttons" || A.tab === "steps", d = edit && dirty(), errs = d ? check() : edit ? A.errors : [];
+    state.textContent = !edit ? "" : d ? "Not saved yet" : A.version ? "Version " + A.version + " is in use" : "The buttons from config.json are in use";
+    state.className = "sa-state" + (d ? " dirty" : ""); save.hidden = discard.hidden = !edit; save.disabled = !d || errs.length > 0; discard.disabled = !d;
+    const text = message || (errs.length ? (d ? "Fix this before you save:\n• " : "The version in use has problems, so nothing can be run:\n• ") + errs.slice(0, 8).join("\n• ") + (errs.length > 8 ? "\n… and " + (errs.length - 8) + " more" : "") : "");
+    problems.textContent = text; problems.hidden = !text;
+  }
+  async function doDiscard() {
+    const r = await hooks.modal({ title: "Discard your changes?", text: "Everything you changed since the last save is lost.", okText: "Discard", danger: true });
+    if (r.ok) { await load(true); draw(); }
+  }
+  async function doSave() {
+    clearTimeout(later); save.disabled = true;
+    const acts = (A.draft.troubleshooting || {}).actions || {}, full = x => String(x && typeof x === "object" ? x.label || "" : x).trim();
+    ["software", "hardware"].forEach(k => { if (Array.isArray(acts[k])) acts[k] = acts[k].filter(full); });      // rows left empty
+    keepDraft();
+    try {
+      const send = { content: A.draft, base: A.version };
+      const d = await api("/api/admin/content", Object.assign({ dry: true }, send));
+      const r = await hooks.modal({ title: "Save " + d.changes.length + (d.changes.length === 1 ? " change?" : " changes?"), text: "Everyone gets the new buttons right away. Commands run with the login of whoever presses them.",
+        cmd: d.changes.join("\n"), input: { type: "text", placeholder: "Why? (optional, kept with the change)" }, okText: "Save for everyone" });
+      if (!r.ok) return bar();
+      const s = await api("/api/admin/content", Object.assign({ note: r.value }, send));
+      const at = A.sel; A.version = s.version; A.orig = JSON.stringify(A.draft); A.errors = []; A.sel = at; keepDraft(); bar();
+      hooks.toast("Saved as version " + s.version); hooks.saved();
+    } catch (e) { bar(e.message + (e.state === "changed" ? "\nYour changes are still in this page, so you can copy what you need. Then press Discard." : "")); }
+  }
+  addEventListener("beforeunload", e => { if (dirty() && !window.leaving) e.preventDefault(); });
+
+  /* ---- form parts ---- */
+  function field(label, control, hint, wide) {
+    control.id = control.id || "sa-" + ++uid;
+    return el("div", { className: "sc-field" + (wide ? " sc-wide" : "") }, el("label", { textContent: label, htmlFor: control.id }), control, hint ? el("div", { className: "sc-hint", textContent: hint }) : null);
+  }
+  // A text box for obj[k]. Empty = the setting is removed, unless keep is set.
+  function text(obj, k, label, o) {
+    o = o || {};
+    const c = el(o.area ? "textarea" : "input", { value: obj[k] === undefined || obj[k] === null ? "" : String(obj[k]), spellcheck: false, autocomplete: "off", placeholder: o.placeholder || "" });
+    if (o.area) { c.rows = o.area; if (!o.mono) c.classList.add("plain"); }
+    c.oninput = () => { let v = c.value; if (o.number) v = /^\d+$/.test(v.trim()) ? Number(v) : v.trim(); if (v === "" && !o.keep) delete obj[k]; else obj[k] = v; if (o.after) o.after(c); changed(); };
+    return field(label, c, o.hint, o.wide || o.area);
+  }
+  function pick(label, value, options, set, hint) {
+    const c = el("select"); options.forEach(([v, t]) => c.append(el("option", { value: v, textContent: t }))); c.value = value;
+    c.onchange = () => { set(c.value); changed(); };
+    return field(label, c, hint);
+  }
+  function tick(label, value, set) {
+    const c = el("input", { type: "checkbox", checked: !!value }); c.onchange = () => { set(c.checked); changed(); };
+    return el("label", { className: "sa-check" }, c, label);
+  }
+  const btn = (t, fn, o) => el("button", Object.assign({ type: "button", textContent: t, className: "sa-small", onclick: fn }, o || {}));
+  // Pick-list options as lines: "value" or "Text people see = value"
+  const optLines = opts => (opts || []).map(o => typeof o === "object" && o ? (String(o.label ?? o.value) === String(o.value) ? String(o.value) : o.label + " = " + o.value) : String(o)).join("\n");
+  const optParse = t => t.split("\n").map(x => x.trim()).filter(Boolean).map(x => { const i = x.lastIndexOf(" = "); return i < 0 ? x : { label: x.slice(0, i).trim(), value: x.slice(i + 3).trim() }; });
+  function options(obj, label, hint) {
+    const c = el("textarea", { value: optLines(obj.options), rows: 5, spellcheck: false });
+    c.oninput = () => { obj.options = optParse(c.value); changed(); };
+    return field(label, c, hint || "One per line. To show a different text:  Text people see = value", true);
+  }
+  function move(list, item, step) { const i = list.indexOf(item), j = i + step; if (j < 0 || j >= list.length) return; list.splice(i, 1); list.splice(j, 0, item); changed(); draw(); }
+  async function remove(list, item, name) {
+    const r = await hooks.modal({ title: "Delete “" + name + "”?", text: "It disappears for everyone when you save. You can go back to an earlier version later.", okText: "Delete", danger: true });
+    if (r.ok) { list.splice(list.indexOf(item), 1); A.sel = null; changed(); draw(); }
+  }
+  function tools(list, item, name, copy) {
+    return el("div", { className: "sc-actions" }, btn("↑ Up", () => move(list, item, -1), { disabled: list.indexOf(item) === 0 }), btn("↓ Down", () => move(list, item, 1), { disabled: list.indexOf(item) === list.length - 1 }),
+      copy ? btn("Duplicate", copy) : null, btn("Delete", () => remove(list, item, name)));
+  }
+
+  /* ---- one question a technician answers before running ("input") ---- */
+  function inputFields(i, fixedName, redraw) {
+    const type = i.type || "text", f = el("div", { className: "sc-form" });
+    f.append(text(i, "label", "Question / label"));
+    if (!fixedName) f.append(text(i, "name", "Name in the command", { keep: true, hint: "Letters, numbers and _ . In the command: {" + (i.name || "name") + "}" }));
+    f.append(pick("Kind", type, [["text", "Text box"], ["select", "Pick from a list"], ["list", "Several values (scan or paste)"]], v => { i.type = v; if (v === "select" && !Array.isArray(i.options)) i.options = ["first choice"]; if (v !== "select") delete i.options; delete i.default; redraw(); }));
+    if (type === "select") f.append(options(i, "Choices"), text(i, "default", "Picked at the start", { hint: "Must be one of the values." }));
+    else {
+      f.append(text(i, "placeholder", "Example in the empty box", type === "list" ? { area: 3 } : {}), text(i, "pattern", "Allowed format (regular expression)", { hint: "Optional. The whole value has to match." }), text(i, "max_length", "Longest value", { number: true, hint: "Characters. Empty = 64" }));
+      if (type === "list") f.append(text(i, "max_items", "Most values at once", { number: true, hint: "Empty = 64" }));
+      f.append(text(i, "hint", "Help text under the box", { wide: true }));
+      f.append(tick("May be left empty", i.required === false, v => { if (v) i.required = false; else delete i.required; }), tick("Remember the last value for each person", i.remember, v => { if (v) i.remember = true; else delete i.remember; }));
+    }
+    return f;
+  }
+  const presets = () => A.draft.input_presets || {};
+  const refOf = i => typeof i === "string" ? i : i && typeof i === "object" && "preset" in i ? i.preset : null;
+  const nameOf = i => { const r = refOf(i); return r !== null ? (typeof i === "object" && i.name) || (presets()[r] || {}).name || r : i.name; };
+
+  /* ---- what a button or an action does ---- */
+  function runnable(b) {
+    const out = el("div"), warn = el("div", { className: "sa-warn" });
+    const cmd = text(b, "command", "Command", { area: 3, mono: true, keep: true, hint: "Sent to the server as it is written here. {name} is replaced by what was picked or typed below, safely quoted.", after: tell });
+    function tell() {
+      const names = (b.inputs || []).map(nameOf), used = [...new Set([...String(b.command || "").matchAll(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g)].map(m => m[1]))].filter(n => !names.includes(n));
+      warn.textContent = used.length ? "{" + used.join("}, {") + "} in the command has no input with that name, so it is sent exactly like that." : "";
+    }
+    const ins = el("div");
+    function drawInputs() {
+      ins.innerHTML = ""; tell();
+      const list = b.inputs || [], add = i => { b.inputs = list; list.push(i); const n = nameOf(i); if (!String(b.command || "").includes("{" + n + "}")) b.command = (b.command ? b.command + " " : "") + "{" + n + "}"; cmd.querySelector("textarea").value = b.command; changed(); drawInputs(); };
+      list.forEach((i, n) => {
+        const ref = refOf(i), row = [btn("↑", () => { if (n) { list.splice(n, 1); list.splice(n - 1, 0, i); changed(); drawInputs(); } }, { ariaLabel: "Move up", disabled: !n }), btn("Remove", () => { list.splice(n, 1); if (!list.length) delete b.inputs; changed(); drawInputs(); })];
+        if (ref !== null) ins.append(el("div", { className: "sa-box sa-row" }, el("span", { className: "sc-grow", textContent: ((typeof i === "object" && i.label) || (presets()[ref] || {}).label || ref) + "  {" + nameOf(i) + "}  · shared input" }), row));
+        else { const d = el("details", { className: "sa-box", open: i === drawInputs.open }, el("summary", { textContent: (i.label || i.name || "New input") + "  {" + (i.name || "") + "}" }), inputFields(i, false, () => { drawInputs.open = i; drawInputs(); }), el("div", { className: "sa-row" }, row)); ins.append(d); }
+      });
+      const shared = el("select", { ariaLabel: "Add a shared input" }, el("option", { value: "", textContent: "Add a shared input…" }), Object.keys(presets()).filter(k => !list.some(i => refOf(i) === k)).map(k => el("option", { value: k, textContent: presets()[k].label || k })));
+      shared.onchange = () => shared.value && add(shared.value);
+      ins.append(el("div", { className: "sa-row" }, shared, btn("Add another input", () => { const i = { name: uniq("value", list.map(nameOf)).replace(" ", ""), label: "", type: "text" }; drawInputs.open = i; add(i); })));
+    }
+    drawInputs();
+    const ask = el("div"), drawAsk = () => {
+      ask.innerHTML = "";
+      ask.append(tick("Ask “are you sure?” first (for anything that changes or restarts something)", b.confirm, v => { if (v) b.confirm = true; else delete b.confirm; drawAsk(); }));
+      if (b.confirm) { const t = { confirm: typeof b.confirm === "string" ? b.confirm : "" }; const f = text(t, "confirm", "Question to show", { hint: "Optional. {name} shows what was picked.", after: () => { b.confirm = t.confirm || true; } }); f.style.marginTop = "8px"; ask.append(f); }
+    };
+    drawAsk();
+    out.append(el("div", { className: "sc-form" }, cmd), warn, el("h3", { textContent: "Before it runs, ask for" }), ins, el("h3", { textContent: "Safety" }), ask,
+      el("div", { className: "sc-form" }, text(b, "timeout", "Stop after (seconds)", { number: true, hint: "Empty = the normal limit. 0 = no limit." })));
+    return out;
+  }
+  const who = b => pick("Who can run it", b.role || "technician", [["technician", "Everyone"], ["lead", "Leads and admins only"]], v => { if (v === "technician") delete b.role; else b.role = v; treeSoon(); }, "Tip: try a new command as “leads only” first.");
+
+  /* ---- Buttons & commands ---- */
+  let tree = null; const treeSoon = () => { if (tree) drawTree(); };
+  const same = (a, b) => a && b && a.g === b.g && a.b === b.b && a.a === b.a && a.p === b.p;
+  function drawTree() {
+    const top = tree.scrollTop; tree.innerHTML = "";
+    const item = (label, sel, cls, b) => {
+      const e = el("button", { type: "button", className: cls + (same(A.sel, sel) ? " active" : ""), textContent: label || "(no name)", onclick: () => { A.sel = sel; draw(); } });
+      if (b && b.role === "lead") e.append(el("span", { className: "sc-lead", textContent: "leads" })); tree.append(e);
+    };
+    (A.draft.groups || []).forEach(g => {
+      item(g.name, { g }, "sc-gname");
+      (g.buttons || []).forEach(b => { item(b.label, { g, b }, "sc-btn", b); if (Array.isArray(b.actions) && A.sel && A.sel.b === b) b.actions.forEach(a => item(a.label, { g, b, a }, "sc-btn sub", a)); });
+    });
+    tree.append(btn("+ Add a group", () => { const g = { name: uniq("New group", A.draft.groups.map(x => x.name)), buttons: [{ label: "New button", command: "echo hello", role: "lead" }] }; A.draft.groups.push(g); A.sel = { g }; changed(); draw(); }, { style: "margin:12px 0 0 8px" }));
+    tree.append(el("div", { className: "sc-gname", textContent: "Shared inputs", style: "margin-top:18px" }));
+    Object.keys(presets()).forEach(p => item(presets()[p].label || p, { p }, "sc-btn"));
+    tree.append(btn("+ Add a shared input", () => { A.draft.input_presets = presets(); const p = uniq("input", Object.keys(presets())).replace(" ", ""); presets()[p] = { label: "New input", type: "text" }; A.sel = { p }; changed(); draw(); }, { style: "margin:6px 0 8px 8px" }));
+    tree.scrollTop = top;
+  }
+  function drawButtons() {
+    tree = el("div", { className: "sa-tree" }); const form = el("div", { className: "sa-form" }); body.append(tree, form); drawTree();
+    const s = A.sel;
+    if (!s) return form.append(el("div", { className: "sc-empty", textContent: "Pick a button on the left to change it. Nothing changes for technicians until you press Save." }));
+    const label = (o, t) => text(o, "label", t, { keep: true, after: treeSoon });
+    if (s.p) {
+      const list = A.draft.input_presets, uses = A.draft.groups.flatMap(g => g.buttons || []).flatMap(b => b.actions || [b]).filter(b => (b.inputs || []).some(i => refOf(i) === s.p)).length;
+      form.append(el("h2", { textContent: "Shared input: " + s.p }), el("p", { className: "sc-desc", textContent: "A change here counts for every action that uses it (" + uses + " now)." }), inputFields(list[s.p], true, draw),
+        el("div", { className: "sc-actions" }, btn("Delete", async () => { const r = await hooks.modal({ title: "Delete “" + s.p + "”?", text: "Remove it from every action first, or saving is refused.", okText: "Delete", danger: true }); if (r.ok) { delete list[s.p]; A.sel = null; changed(); draw(); } })));
+    } else if (s.a) {
+      const list = s.b.actions;
+      form.append(el("h2", { textContent: s.a.label || "Action" }), el("p", { className: "sc-desc", textContent: "Action in “" + s.b.label + "”" }), el("div", { className: "sc-form" }, label(s.a, "Name"), who(s.a), text(s.a, "menu", "Old menu number", { hint: "Optional. People can still search for it." }), text(s.a, "description", "Explanation for the technician", { area: 2 })), runnable(s.a),
+        tools(list, s.a, s.a.label, () => { const c = clone(s.a); c.label = uniq("Copy of " + s.a.label, list.map(x => x.label)); list.splice(list.indexOf(s.a) + 1, 0, c); A.sel = { g: s.g, b: s.b, a: c }; changed(); draw(); }));
+    } else if (s.b) {
+      const cat = Array.isArray(s.b.actions), list = s.g.buttons;
+      form.append(el("h2", { textContent: s.b.label || "Button" }), el("p", { className: "sc-desc", textContent: cat ? "A category: the technician picks one of its " + s.b.actions.length + " actions. Pick an action on the left to change it." : "A button that runs one command." }),
+        el("div", { className: "sc-form" }, label(s.b, "Name"), who(s.b), text(s.b, "description", "Explanation for the technician", { area: 2 })));
+      if (cat) form.append(btn("+ Add an action", () => { const a = { label: uniq("New action", s.b.actions.map(x => x.label)), command: "echo hello", role: "lead" }; s.b.actions.push(a); A.sel = { g: s.g, b: s.b, a }; changed(); draw(); }));
+      else form.append(runnable(s.b), el("h3", { textContent: "More than one command?" }), btn("Turn into a category", () => { const a = { label: s.b.label }; ["command", "inputs", "confirm", "timeout", "pty"].forEach(k => { if (k in s.b) { a[k] = s.b[k]; delete s.b[k]; } }); s.b.actions = [a]; changed(); draw(); }));
+      form.append(tools(list, s.b, s.b.label, () => { const c = clone(s.b); c.label = uniq("Copy of " + s.b.label, list.map(x => x.label)); list.splice(list.indexOf(s.b) + 1, 0, c); A.sel = { g: s.g, b: c }; changed(); draw(); }));
+    } else {
+      const list = A.draft.groups;
+      form.append(el("h2", { textContent: "Group: " + (s.g.name || "") }), el("div", { className: "sc-form" }, text(s.g, "name", "Name", { keep: true, after: treeSoon })),
+        btn("+ Add a button", () => { const b = { label: uniq("New button", s.g.buttons.map(x => x.label)), command: "echo hello", role: "lead" }; s.g.buttons.push(b); A.sel = { g: s.g, b }; changed(); draw(); }), tools(list, s.g, s.g.name));
+    }
+  }
+
+  /* ---- Fix steps (Troubleshoot tab) ---- */
+  function drawSteps() {
+    tree = null; const f = el("div", { className: "sa-form" }); body.append(f);
+    const t = A.draft.troubleshooting = A.draft.troubleshooting || {}; t.tests = t.tests || [];
+    if (!t.actions || typeof t.actions !== "object") t.actions = { software: [], hardware: [] };
+    f.append(el("h2", { textContent: "Fix steps" }), el("p", { className: "sc-desc", textContent: "What technicians can tick in the Troubleshoot tab after a failed test. Renaming a step also renames it in past rounds, so add a new step for something different." }));
+    [["software", "Software steps"], ["hardware", "Hardware steps"]].forEach(([kind, title]) => {
+      const list = t.actions[kind] = t.actions[kind] || [], part = el("div");
+      const draw1 = focus => {
+        part.innerHTML = "";
+        list.forEach((x, n) => {
+          const c = el("input", { value: typeof x === "object" ? x.label : x, ariaLabel: title + " " + (n + 1), spellcheck: false });
+          // keep the id, so past rounds still know which step this was
+          c.oninput = () => { const now = list[n]; list[n] = typeof now === "object" ? Object.assign({}, now, { label: c.value }) : now ? { id: SC.tsActions({ actions: { software: [now] } }).software[0].id, label: c.value } : c.value; changed(); };
+          c.onkeydown = e => { if (e.key === "Enter") { list.splice(n + 1, 0, ""); changed(); draw1(n + 1); } };
+          part.append(el("div", { className: "sa-row" }, c, btn("↑", () => { if (n) { list.splice(n - 1, 0, list.splice(n, 1)[0]); changed(); draw1(); } }, { ariaLabel: "Move up", disabled: !n }), btn("Remove", () => { list.splice(n, 1); changed(); draw1(); })));
+          if (focus === n) c.focus();
+        });
+        part.append(btn("+ Add a step", () => { list.push(""); draw1(list.length - 1); }));
+      };
+      draw1(); f.append(el("h3", { textContent: title }), part);
+    });
+    f.append(el("h3", { textContent: "Tests" }));
+    t.tests.forEach(x => {
+      x.target = x.target || {};
+      f.append(el("details", { className: "sa-box", open: x === drawSteps.open }, el("summary", { textContent: x.label || x.id || "New test" }),
+        el("div", { className: "sc-form" }, text(x, "label", "Name", { keep: true }), text(x.target, "label", "What is tested", { placeholder: "Rack" }), text(x, "timeout", "Stop after (seconds)", { number: true }), text(x, "description", "Explanation for the technician", { area: 2 }), options(x.target, "Units to pick from", "One per line, e.g. rack01"),
+          text(x, "test_command", "Test command", { area: 2, mono: true, keep: true, hint: "{target} = the unit. Exit code 0 means passed." }), text(x, "log_command", "Log command", { area: 2, mono: true, hint: "Prints the log of the latest run only: the outcome comes from comparing it with the log before." })), el("div", { className: "sa-row" }, btn("Delete this test", () => remove(t.tests, x, x.label)))));
+    });
+    f.append(btn("+ Add a test", () => { const x = { id: uniq("test", t.tests.map(y => y.id)).replace(" ", "-"), label: "New test", target: { label: "Rack", options: ["rack01"] }, test_command: "false", log_command: "" }; t.tests.push(x); drawSteps.open = x; changed(); draw(); }));
+    const fb = t.feedback = t.feedback || {}, sg = t.signature && typeof t.signature === "object" ? t.signature : {}, eng = { v: (t.engineers || []).join("\n") };
+    const sig = o => Object.assign({ mono: true, wide: true, after: () => { if (Object.keys(sg).length) t.signature = sg; else delete t.signature; } }, o);
+    f.append(el("h3", { textContent: "Rules" }), el("div", { className: "sc-form" }, text(t, "max_rounds", "Rounds before an engineer is needed", { number: true, hint: "0 = never" }), text(fb, "min_length", "Shortest feedback (characters)", { number: true }),
+      text(eng, "v", "Engineers who can close an escalated case", { area: 3, hint: "Usernames, one per line. Leads and admins always can.", after: () => { t.engineers = (eng.v || "").split(/[\n,]/).map(x => x.trim()).filter(Boolean); } }),
+      text(fb, "prompt", "Text in the empty feedback box", { area: 2 }),
+      text(sg, "pattern", "Lines in a log that count as failures (regular expression)", sig({ hint: "Empty = lines with error, fail, critical, timeout and similar words. Two logs are “the same failure” when these lines are the same." })),
+      text(sg, "ignore", "Parts to ignore when comparing (regular expression)", sig({ hint: "For example a run number that is different every time." }))));
+  }
+
+  /* ---- People ---- */
+  const ROLE = { technician: "Technician", lead: "Lead", admin: "Admin" }, admin = () => A.role === "admin";
+  function table(heads, rows) { return el("div", { className: "sc-htable sa-table" }, el("table", null, el("thead", null, el("tr", null, heads.map(h => el("th", { textContent: h })))), el("tbody", null, rows.map(r => el("tr", null, r.map(c => el("td", null, c))))))); }
+  async function drawPeople() {
+    const r = await api("/api/admin/people"); if (A.tab !== "people") return; body.innerHTML = "";
+    const act = fn => async () => { try { await fn(); } catch (e) { hooks.toast(e.message); } hooks.saved(); if (A.tab === "people") drawPeople().catch(fail); };
+    const set = (username, role) => api("/api/admin/people", { username, role });
+    const name = el("input", { id: "sa-newuser", placeholder: "e.g. jsmith", autocomplete: "off", spellcheck: false }), role = el("select", { id: "sa-newrole" }, Object.keys(ROLE).filter(k => k === "technician" || admin()).map(k => el("option", { value: k, textContent: ROLE[k] })));
+    const add = act(() => set(name.value, role.value)); name.onkeydown = e => { if (e.key === "Enter") add(); };
+    const rows = r.people.map(p => {
+      const mine = p.username === r.user, can = !p.locked && (admin() || p.role === "technician");
+      let sel = ROLE[p.role] + (p.locked ? " (config.json)" : "");
+      if (can && admin()) { sel = el("select", { ariaLabel: "Role of " + p.username }, Object.keys(ROLE).map(k => el("option", { value: k, textContent: ROLE[k] }))); sel.value = p.role; const box_ = sel; sel.onchange = act(async () => { if (mine || box_.value === "admin") { const q = await hooks.modal({ title: mine ? "Change your own role?" : "Make " + p.username + " an admin?", text: mine ? "You may lose the Admin page. Another admin has to give it back." : "Admins can change every command, give roles and decide who may sign in.", okText: "Yes", danger: true }); if (!q.ok) return; } await set(p.username, box_.value); }); }
+      const off = async (title, text) => (await hooks.modal({ title, text, okText: "Yes", danger: true })).ok;
+      return [p.username + (mine ? " (you)" : ""), sel, p.signed_in.length ? "● " + p.signed_in.join(", ") : "—", p.in_file ? "config.json" : p.listed ? p.added.slice(0, 10) + " by " + p.added_by : "Not on the list",
+        el("div", { className: "sa-row" }, !p.listed && can ? btn("Add to the list", act(() => set(p.username, "technician"))) : null,
+          p.removable && can ? btn("Remove", act(async () => { if (await off("Remove " + p.username + "?", r.list_only ? "They are signed out now, which stops what they are running, and can't sign in again." : "Everyone with a login on the server may sign in, so they can still come back as a technician.")) await set(p.username, null); })) : null,
+          admin() && p.signed_in.length && !mine ? btn("Sign out", act(async () => { if (await off("Sign " + p.username + " out?", "This stops what they are running. They can sign in again unless you remove them.")) await api("/api/admin/signout", { username: p.username }); })) : null)];
+    });
+    const access = el("select", { id: "sa-access", disabled: !admin() || r.list_in_file }, el("option", { value: "all", textContent: "Everyone who can log in to the server" }), el("option", { value: "list", textContent: "Only people on this list" })); access.value = r.list_only ? "list" : "all";
+    access.onchange = act(async () => {
+      const list = access.value === "list", gone = r.people.filter(p => !p.listed).map(p => p.username);
+      const q = await hooks.modal({ title: list ? "Only people on the list?" : "Let everyone in?", text: list ? (gone.length ? "Signed out now, because they are not on the list: " + gone.join(", ") + ". This stops what they are running." : "Everyone who is signed in now is on the list.") : "Everyone with a login on the server can sign in as a technician.", okText: "Yes", danger: true });
+      if (q.ok) await api("/api/admin/access", { list_only: list });
+    });
+    body.append(el("div", { className: "sc-hist", style: "padding:0" }, el("div", { className: "sc-hfilters" }, el("label", { htmlFor: "sa-access" }, "Who may sign in", access), el("span", { className: "sc-grow" }), el("label", { htmlFor: "sa-newuser" }, "Username", name), el("label", { htmlFor: "sa-newrole" }, "Role", role), el("button", { className: "primary", textContent: "Add person", onclick: add })),
+      el("div", { className: "sc-hint", textContent: (r.list_in_file ? "The list is switched on in config.json (allowed_users). " : "") + "Technician: runs the buttons. Lead: also changes buttons and fix steps, adds technicians, closes escalated cases. Admin: also gives roles, decides who may sign in, sees the audit log. Everyone signs in with their own SSH login; there are no passwords to manage here." }),
+      table(["Username", "Role", "Signed in from", "On the list since", ""], rows)));
+  }
+
+  /* ---- Saved changes, audit log ---- */
+  async function drawChanges() {
+    const r = await api("/api/admin/versions"); if (A.tab !== "changes") return; body.innerHTML = "";
+    const back = v => btn("Go back to this", async () => {
+      try {
+        if (dirty()) return hooks.toast("Save or discard your own changes first");
+        const send = { version: v, base: r.current }, d = await api("/api/admin/restore", Object.assign({ dry: true }, send));
+        const q = await hooks.modal({ title: v ? "Go back to version " + v + "?" : "Go back to the buttons in config.json?", text: "Everyone gets these buttons right away. The version in use now is kept, so you can return to it.", cmd: d.changes.join("\n"), okText: "Go back", danger: true });
+        if (!q.ok) return;
+        await api("/api/admin/restore", send); await load(true); hooks.saved(); draw();
+      } catch (e) { hooks.toast(e.message); }
+    });
+    const rows = r.versions.map(v => [String(v.id) + (v.id === r.current ? " (in use)" : ""), v.saved, v.saved_by, el("div", null, v.note ? el("div", { textContent: v.note }) : null, el("pre", { className: "sa-pre", textContent: v.changes.join("\n") })), v.id === r.current ? "" : back(v.id)]);
+    rows.push([r.current ? "0" : "0 (in use)", "", "", "The buttons in config.json", r.current ? back(0) : ""]);
+    body.append(table(["Version", "Saved", "By", "What changed", ""], rows));
+  }
+  async function drawAudit(q) {
+    const r = await api("/api/admin/audit?" + new URLSearchParams({ q: q || "" })); if (A.tab !== "audit") return; body.innerHTML = "";
+    const f = el("input", { id: "sa-q", value: q || "", placeholder: "name, button, command, SIGN_IN…", style: "width:320px" }), go = () => drawAudit(f.value).catch(fail); f.onkeydown = e => { if (e.key === "Enter") go(); };
+    body.append(el("div", { className: "sc-hist", style: "padding:0" }, el("div", { className: "sc-hfilters" }, el("label", { htmlFor: "sa-q" }, "Contains", f), el("button", { className: "primary", textContent: "Search", onclick: go }), el("span", { className: "sc-hint", textContent: "Newest first" + (r.total > r.lines.length ? ", " + r.lines.length + " of " + r.total + " lines" : ", " + r.total + " lines") + (r.older ? ". Older lines are in data\\audit.log on the server." : "") })),
+      el("pre", { className: "sc-out", textContent: r.lines.join("\n") || "Nothing found." })));
+  }
+
+  /* ---- page ---- */
+  const fail = e => { body.innerHTML = ""; body.append(el("div", { className: "sc-empty", textContent: "Could not load this: " + (e.message || e) })); };
+  function draw() {
+    nav.innerHTML = ""; TABS.forEach(([id, name, need]) => { if (!need || A.role === need) nav.append(el("button", { type: "button", className: id === A.tab ? "on" : "", textContent: name, onclick: () => { A.tab = id; draw(); } })); });
+    const old = body.querySelector(".sa-tree"), top = old ? old.scrollTop : 0;
+    body.innerHTML = ""; tree = null; bar();
+    if (A.tab === "buttons") { drawButtons(); body.querySelector(".sa-tree").scrollTop = top; }
+    else if (A.tab === "steps") { const o = dirty(); drawSteps(); if (!o) A.orig = JSON.stringify(A.draft); }      // empty lists added for the form are not a change
+    else (A.tab === "people" ? drawPeople() : A.tab === "changes" ? drawChanges() : drawAudit()).catch(fail);
+  }
+  return {
+    role(role, user) { const lost = A.role === "admin" && role !== "admin" && A.tab === "audit"; A.role = role; A.user = user; if (lost) { A.tab = "buttons"; } if (!box.hidden && A.draft) { const f = document.activeElement; if (!box.contains(f) || f.tagName === "BUTTON" || lost) draw(); } },
+    dirty, async show() { try { if (!dirty()) await load(); draw(); } catch (e) { fail(e); } }, state: A
+  };
+}
+</script>
