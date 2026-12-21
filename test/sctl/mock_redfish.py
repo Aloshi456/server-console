@@ -1,8 +1,9 @@
-"""Tiny mock Redfish BMC for testing sctl. HTTPS on 127.0.0.1:<port>, basic auth root/secret."""
+"""Tiny mock Redfish BMC for testing sctl. HTTPS on 127.0.0.1:<port> or each port of <first>-<last>, basic auth root/secret.
+Every port is the same BMC: the ports only give each test server its own BMC address."""
 import base64, json, ssl, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-PORT = int(sys.argv[1]); CERT = sys.argv[2]; KEY = sys.argv[3]
+P = [int(x) for x in sys.argv[1].split("-")]; PORTS = range(P[0], P[-1] + 1); CERT = sys.argv[2]; KEY = sys.argv[3]
 R = "/redfish/v1"
 DB = {
     R: {"RedfishVersion": "1.17.0", "Vendor": "Mock", "Product": "MockBMC", "UUID": "u-1",
@@ -62,6 +63,7 @@ OK_AUTH = "Basic " + base64.b64encode(b"root:secret").decode()
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
+    def log_request(self, *a): print(self.command, self.path, flush=True)      # run.sh counts these
 
     def _send(self, code, obj=None, raw=None, headers=None):
         b = raw if raw is not None else (json.dumps(obj).encode() if obj is not None else b"")
@@ -112,8 +114,10 @@ class H(BaseHTTPRequestHandler):
         self._send(405, {"error": {"@Message.ExtendedInfo": [{"Message": "PATCH not allowed on " + p}]}})
 
 
-srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(CERT, KEY)
-srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
-print("mock redfish on", PORT, flush=True)
-srv.serve_forever()
+for port in PORTS:
+    srv = ThreadingHTTPServer(("127.0.0.1", port), H)
+    srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+print("mock redfish on", sys.argv[1], flush=True)
+threading.Event().wait()

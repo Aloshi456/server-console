@@ -15,7 +15,9 @@
 .sa-box>summary{color:var(--text) !important;margin:2px 0 !important;font-size:14px !important}
 .sa-check{display:flex;gap:8px;align-items:center;font-size:14px;color:var(--text)}.sa-check input{width:16px;height:16px;margin:0;accent-color:var(--accent)}
 .sa-problems{color:var(--err-text);background:var(--err-soft);border:1px solid rgba(239,68,68,.35);border-radius:8px;padding:10px 14px;white-space:pre-wrap;font-size:13px;max-height:130px;overflow:auto}
-.sa-problems[hidden]{display:none}.sa-warn{color:var(--warn-text);font-size:13px;margin-top:4px}.sa-warn:empty{display:none}
+.sa-problems[hidden]{display:none}
+.sa-news{max-height:none;flex:none;color:var(--warn-text);background:var(--warn-soft);border-color:rgba(245,158,11,.35)}.sa-news .sa-row{margin:8px 0 0;flex-wrap:wrap}
+.sa-warn{color:var(--warn-text);font-size:13px;margin-top:4px}.sa-warn:empty{display:none}
 .sa-table td{cursor:default}.sa-table tbody tr{cursor:default !important}.sa-table select{height:30px;padding:2px 8px}
 .sa-pre{margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.55 var(--mono);color:#d4d4d8;max-height:260px;overflow:auto}
 .sa-add{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap}
@@ -25,7 +27,7 @@
 /* The Admin page: buttons and commands, fix steps, people, saved changes, audit log. The app checks every right and every
    value again; what is hidden here is only hidden to keep the page simple. All texts go in with textContent. */
 function AdminUI(box, api, hooks) {
-  const A = { role: "", user: "", tab: "buttons", version: null, orig: "", draft: null, sel: null, errors: [] };
+  const A = { role: "", user: "", tab: "buttons", version: null, base: null, orig: "", draft: null, sel: null, errors: [], newer: null, clash: "", asking: null, busy: false };
   const TABS = [["buttons", "Buttons & commands"], ["steps", "Fix steps"], ["people", "People"], ["changes", "Saved changes"], ["audit", "Audit log", "admin"]];
   function el(tag, props, ...kids) {
     const e = document.createElement(tag);
@@ -34,59 +36,182 @@ function AdminUI(box, api, hooks) {
     return e;
   }
   const clone = x => JSON.parse(JSON.stringify(x));
-  const uniq = (base, taken) => { let n = base, i = 2; while (taken.includes(n)) n = base + " " + i++; return n; };
+  // the same data gives the same text, whatever the order in which its settings were made
+  const canon = x => JSON.stringify(x, (k, v) => v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map(n => [n, v[n]])) : v);
+  const free = (base, sep, taken) => { let n = base, i = 2; while (taken.includes(n)) n = base + sep + i++; return n; };   // a name nothing else has, written as it is stored
+  const uniq = (base, taken) => free(base, " ", taken);
+  const btn = (t, fn, o) => el("button", Object.assign({ type: "button", textContent: t, className: "sa-small", onclick: fn }, o || {}));
   let uid = 0;
 
   box.innerHTML = "";
   const nav = el("nav", { className: "sc-tabs", ariaLabel: "Admin sections" }), state = el("span", { className: "sa-state" });
   const discard = el("button", { textContent: "Discard", onclick: doDiscard }), save = el("button", { className: "primary", textContent: "Save…", onclick: doSave });
   const problems = el("div", { className: "sa-problems", role: "alert", hidden: true }), body = el("div", { className: "sa-split" });
-  box.append(el("div", { className: "sa-bar" }, nav, el("span", { className: "sc-grow" }), state, discard, save), problems, body);
+  const newsText = el("div"), news = el("div", { className: "sa-problems sa-news", role: "alert", hidden: true }, newsText,
+    el("div", { className: "sa-row" }, btn("Load it and keep my changes", putBack), btn("Copy my changes…", copyMine), btn("Discard my changes", doDiscard)));
+  box.append(el("div", { className: "sa-bar" }, nav, el("span", { className: "sc-grow" }), state, discard, save), news, problems, body);
 
   /* ---- draft: everything is edited in this browser first, and used by nobody until it is saved ---- */
-  const key = () => "sc.admin." + A.user, dirty = () => A.draft && JSON.stringify(A.draft) !== A.orig;
-  function keepDraft() { try { dirty() ? sessionStorage.setItem(key(), JSON.stringify({ version: A.version, draft: A.draft })) : sessionStorage.removeItem(key()); } catch (e) {} }
+  const key = () => "sc.admin." + A.user, dirty = () => !!A.draft && canon(out()) !== A.orig;
+  const KINDS = ["software", "hardware"], full = x => !!x && String(typeof x === "object" ? x.label || "" : x).trim() !== "", own = (o, k) => o && Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined;
+  // What is saved: the draft without steps left empty, and without empty lists that only the form needed. The draft itself stays as it is on screen.
+  function out() {
+    const c = clone(A.draft), t = c.troubleshooting, was = A.base.troubleshooting || {}, a = t && t.actions, none = x => !!x && typeof x === "object" && !Object.keys(x).length;
+    if (a && typeof a === "object") KINDS.forEach(k => { if (Array.isArray(a[k])) { a[k] = a[k].filter(full); if (!a[k].length && !(k in (was.actions || {}))) delete a[k]; } });
+    if (t) ["tests", "actions", "feedback"].forEach(k => { if (none(t[k]) && !(k in was)) delete t[k]; });
+    ["troubleshooting", "input_presets"].forEach(k => { if (none(c[k]) && !(k in A.base)) delete c[k]; });
+    return c;
+  }
+  function keepDraft() { try { dirty() ? sessionStorage.setItem(key(), JSON.stringify({ version: A.version, base: A.base, draft: A.draft })) : sessionStorage.removeItem(key()); } catch (e) {} }
+  // Work with this version from now on (draft = with these changes in it). What was selected stays selected if it is still there.
+  function take(r, draft) {
+    const old = A.draft; A.draft = draft || clone(r.content); A.sel = old ? twin(A.sel, old, A.draft) : null;
+    A.version = r.version; A.base = r.content; A.orig = canon(r.content); A.errors = r.errors || []; A.newer = null; A.clash = ""; keepDraft();
+  }
+  function twin(s, old, now) {
+    if (!s) return null;
+    if (s.p) return own(now.input_presets, s.p) ? { p: s.p } : null;
+    const at = (from, to, x, k) => { const l = to || [], y = l[(from || []).indexOf(x)]; return y && y[k] === x[k] ? y : l.find(z => z[k] === x[k]); };
+    const g = at(old.groups, now.groups, s.g, "name"), b = g && s.b && at(s.g.buttons, g.buttons, s.b, "label"), a = b && s.a && at(s.b.actions, b.actions, s.a, "label");
+    return s.a ? (a ? { g, b, a } : null) : s.b ? (b ? { g, b } : null) : g ? { g } : null;
+  }
   async function load(fresh) {
     const r = await api("/api/admin/content");
     let kept = null; try { kept = fresh ? null : JSON.parse(sessionStorage.getItem(key()) || "null"); } catch (e) {}
-    A.version = r.version; A.orig = JSON.stringify(r.content); A.errors = r.errors; A.draft = clone(r.content); A.sel = null;
-    if (kept && kept.version === r.version) { A.draft = kept.draft; hooks.toast("Your unsaved changes are still here"); }
-    else if (kept) hooks.toast("Someone saved a newer version, so your old unsaved changes were dropped");
+    take(r); if (!kept || !kept.draft) return;
+    const base = kept.base || (kept.version === r.version ? r.content : null);
+    if (!base) return hooks.toast("Someone saved a newer version, so your old unsaved changes were dropped");
+    A.draft = kept.draft; A.base = base; A.sel = null;
+    if (canon(base) === A.orig) hooks.toast("Your unsaved changes are still here");
+    else { A.orig = canon(base); A.version = kept.version === r.version ? null : kept.version; A.newer = r; }      // null = config.json was edited, so this is no version any more
     keepDraft();
   }
+
+  /* ---- somebody else saved in the meantime ---- */
+  // Nothing is redrawn while somebody types, answers a question or saves.
+  const typing = () => { const f = document.activeElement; return !!f && body.contains(f) && ["INPUT", "TEXTAREA", "SELECT"].includes(f.tagName); };
+  const idle = () => !A.busy && !A.asking && !typing(), editing = () => A.tab === "buttons" || A.tab === "steps", vname = r => r.version ? "version " + r.version : "the buttons from config.json";
+  async function ask(o) { const me = A.asking = {}; try { return await hooks.modal(o); } finally { if (A.asking === me) A.asking = null; setTimeout(catchUp, 300); } }
+  async function sync() {
+    if (!A.draft) return;
+    const at = A.version, r = await api("/api/admin/content"); if (A.version !== at) return;       // saved or loaded here in the meantime
+    if (r.version === at) { if (A.newer) { A.newer = null; bar(); } return; }
+    if (!A.newer || A.newer.version !== r.version) { A.newer = r; A.clash = ""; }
+    catchUp(); if (A.newer) bar();
+  }
+  function catchUp() {
+    if (!A.newer || dirty() || !idle()) return;
+    const n = vname(A.newer); take(A.newer); if (box.hidden) return;
+    if (editing()) { draw(); hooks.toast("Someone saved a change: " + n + " is loaded"); } else bar();
+  }
+  box.addEventListener("focusout", () => { if (A.newer) setTimeout(catchUp, 300); });      // later, so that the click that ended the typing still reaches its button
+
+  // {name: settings} for everything a person would call one thing
+  function items(c) {
+    const m = new Map(), add = (n, v) => { while (m.has(n)) n += " (2)"; m.set(n, v); }, names = (l, k) => (l || []).map(x => x[k]), list = x => Array.isArray(x) ? x : [];
+    list(c.groups).forEach(g => {
+      add("Group “" + g.name + "”", Object.assign({}, g, { buttons: names(g.buttons, "label") }));
+      list(g.buttons).forEach(b => { const n = g.name + " › " + b.label, cat = Array.isArray(b.actions); add(n, cat ? Object.assign({}, b, { actions: names(b.actions, "label") }) : b); list(b.actions).forEach(a => add(n + " › " + a.label, a)); });
+    });
+    Object.entries(c.input_presets || {}).forEach(([k, v]) => add("Shared input “" + k + "”", v));
+    Object.entries(c.troubleshooting || {}).forEach(([k, v]) => { if (k === "tests") list(v).forEach(x => add("Test “" + x.label + "”", x)); else if (k === "actions") Object.entries(v || {}).forEach(([s, l]) => add("Fix steps, " + s, l)); else add("Fix steps, " + k.replace(/_/g, " "), v); });
+    return m;
+  }
+  const differ = (a, b) => [...new Set([...a.keys(), ...b.keys()])].filter(n => canon(a.get(n)) !== canon(b.get(n)));
+  function mineText() {
+    const a = items(A.base), b = items(out());
+    return differ(a, b).map(n => b.has(n) ? (a.has(n) ? "Changed: " : "Added: ") + n + "\n" + JSON.stringify(b.get(n), null, 2) : "Removed: " + n).join("\n\n");
+  }
+  async function copyMine() {
+    const cmd = mineText(), r = await ask({ title: "Your changes that are not saved", text: "Everything you changed, as it is now.", cmd, okText: "Copy" }); if (!r.ok) return;
+    try { await navigator.clipboard.writeText(cmd); hooks.toast("Copied"); } catch (e) { hooks.toast("Copying did not work. Open it again, mark the text and press Ctrl+C."); }
+  }
+  // Two sets of changes to the same version, put together. One thing (an action, a shared input, a test, a step, a setting) comes from one person
+  // as a whole. When both changed it, or it is not clear in which order things belong, nothing is put together at all.
+  const isObj = x => !!x && typeof x === "object" && !Array.isArray(x), clash = what => { throw new Error(what || "the groups"); };
+  function both(base, mine, theirs, how, what) {
+    const b = canon(base), m = canon(mine), t = canon(theirs);
+    if (m === b || m === t) return theirs; if (t === b) return mine;
+    return how ? how(base, mine, theirs, what) : clash(what);
+  }
+  const bothSet = (how, name) => (b, m, t, what) => {
+    if (![b, m, t].every(isObj)) clash(what);
+    return Object.fromEntries([...new Set([...Object.keys(t), ...Object.keys(m)])].map(k => [k, both(own(b, k), own(m, k), own(t, k), how(k), name(k))]).filter(x => x[1] !== undefined));
+  };
+  const bothList = (id, how, name) => (b, m, t, what) => {
+    if (![b, m, t].every(Array.isArray)) clash(what);
+    const [B, M, T] = [b, m, t].map(l => { const x = new Map(l.map(y => [id(y), y])); if (x.size !== l.length || [...x.keys()].some(k => !k)) clash(what); return x; });      // the same name twice: not clear which is which
+    const got = new Map([...new Set([...T.keys(), ...M.keys()])].map(k => [k, both(B.get(k), M.get(k), T.get(k), how, name(what, k))]).filter(x => x[1] !== undefined));
+    const order = x => canon([...x.keys()].filter(k => B.has(k) && M.has(k) && T.has(k))), lead = order(M) === order(B) || order(M) === order(T) ? T : order(T) === order(B) ? M : clash("the order in " + (what || "the list of groups"));
+    const keys = [...lead.keys()].filter(k => got.has(k)), more = [...(lead === T ? M : T).keys()];
+    more.forEach((k, i) => { if (!got.has(k) || keys.includes(k)) return; let j = i - 1; while (j >= 0 && !keys.includes(more[j])) j--; keys.splice(j < 0 ? 0 : keys.indexOf(more[j]) + 1, 0, k); });     // a new thing goes behind the one it was added after
+    return keys.map(k => got.get(k));
+  };
+  const bothWith = (k, how) => (b, m, t, what) => {      // a thing with a list of things in it
+    if (![b, m, t].every(x => isObj(x) && Array.isArray(x[k]))) clash(what);
+    const rest = x => { const c = Object.assign({}, x); delete c[k]; return c; };
+    return Object.assign({}, both(rest(b), rest(m), rest(t), null, what), { [k]: both(b[k], m[k], t[k], how, what) });
+  };
+  const inside = (what, k) => (what ? what + " › " : "") + k, byLabel = how => bothList(x => x.label, how, inside);
+  const GROUPS = bothList(g => g.name, bothWith("buttons", byLabel(bothWith("actions", byLabel(null)))), inside);
+  const TESTS = bothList(x => x.id, null, (w, x) => "the test “" + x + "”"), STEPS = bothSet(() => bothList(idOf, null, (w, x) => "the fix step “" + x + "”"), k => "the " + k + " steps");
+  const FIX = bothSet(k => k === "tests" ? TESTS : k === "actions" ? STEPS : null, k => "the fix step settings (" + k.replace(/_/g, " ") + ")");
+  const ALL = bothSet(k => k === "groups" ? GROUPS : k === "input_presets" ? bothSet(() => null, p => "the shared input “" + p + "”") : FIX, k => k === "groups" ? "" : k === "input_presets" ? "the shared inputs" : "the fix steps");
+  function together(base, mine, theirs) {
+    const all = both(base, mine, theirs, ALL, "everything"), [b, m, t] = [base, mine, theirs].map(items), shared = (c, p) => canon(own(c.input_presets, p));
+    // a command and the shared inputs it uses belong together, too
+    [[m, theirs], [t, mine]].forEach(([x, other]) => differ(b, x).forEach(n => ((x.get(n) || {}).inputs || []).map(refOf).forEach(p => { if (p !== null && shared(base, p) !== shared(other, p)) clash("the shared input “" + p + "” and “" + n + "”, which uses it"); })));
+    const errs = check(all); if (errs.length && !check(mine).length) clash("things that do not work together (" + errs[0] + ")");
+    return clone(all);
+  }
+  function putBack() {
+    if (!A.newer || A.busy) return;
+    let all; try { all = together(A.base, out(), A.newer.content); } catch (e) { A.clash = e.message; return bar(); }
+    const n = vname(A.newer); take(A.newer, all); draw(); hooks.toast(dirty() ? "Your changes are now on top of " + n + ". Press Save when they are right." : "All your changes are already in " + n);
+  }
+
   let later = 0;
-  function changed() { clearTimeout(later); later = setTimeout(() => { keepDraft(); bar(); }, 150); }
-  function check() {
-    try { return SC.validateConfig(Object.assign({ server: { host: "x", username: "x" } }, A.draft)); } catch (e) { return ["Something has the wrong form: " + e.message]; }
+  function changed() { clearTimeout(later); later = setTimeout(() => { keepDraft(); bar(); catchUp(); }, 150); }
+  function check(c) {
+    try { const all = Object.assign({ server: { host: "x", username: "x" } }, c); return SC.validateConfig(all).concat(SC.plainValues(all)); } catch (e) { return ["Something has the wrong form: " + e.message]; }
   }
   function bar(message) {
-    const edit = A.tab === "buttons" || A.tab === "steps", d = edit && dirty(), errs = d ? check() : edit ? A.errors : [];
-    state.textContent = !edit ? "" : d ? "Not saved yet" : A.version ? "Version " + A.version + " is in use" : "The buttons from config.json are in use";
-    state.className = "sa-state" + (d ? " dirty" : ""); save.hidden = discard.hidden = !edit; save.disabled = !d || errs.length > 0; discard.disabled = !d;
+    const edit = editing(), mine = dirty(), d = edit && mine, errs = d ? check(out()) : edit ? A.errors : [];
+    state.textContent = !edit ? "" : d ? "Not saved yet" : A.newer ? "Someone saved " + vname(A.newer) + ". It is loaded when you leave this box." : A.version ? "Version " + A.version + " is in use" : "The buttons from config.json are in use";
+    state.className = "sa-state" + (d ? " dirty" : ""); save.hidden = discard.hidden = !edit; save.disabled = !d || errs.length > 0 || !!A.newer || A.busy; discard.disabled = !d || A.busy;
     const text = message || (errs.length ? (d ? "Fix this before you save:\n• " : "The version in use has problems, so nothing can be run:\n• ") + errs.slice(0, 8).join("\n• ") + (errs.length > 8 ? "\n… and " + (errs.length - 8) + " more" : "") : "");
     problems.textContent = text; problems.hidden = !text;
+    const told = !mine || !A.newer ? "" : "Someone else saved " + vname(A.newer) + " while you were changing things here. Your changes can't be saved on top of it like this, but they are still in this page.\n"
+      + (A.clash ? "They can't be put together automatically, because both of you changed: " + A.clash + ".\nCopy your changes, discard them here, and make them again." : "“Load it and keep my changes” puts your changes on top of " + vname(A.newer) + ", if you did not both change the same thing. Nothing is saved by it.");
+    if (newsText.textContent !== told) newsText.textContent = told;
+    news.hidden = !told;
   }
   async function doDiscard() {
-    const r = await hooks.modal({ title: "Discard your changes?", text: "Everything you changed since the last save is lost.", okText: "Discard", danger: true });
-    if (r.ok) { await load(true); draw(); }
+    const r = await ask({ title: "Discard your changes?", text: "Everything you changed since the last save is lost.", okText: "Discard", danger: true });
+    if (r.ok) { try { await load(true); draw(); } catch (e) { bar(e.message); } }
   }
   async function doSave() {
-    clearTimeout(later); save.disabled = true;
-    const acts = (A.draft.troubleshooting || {}).actions || {}, full = x => String(x && typeof x === "object" ? x.label || "" : x).trim();
-    ["software", "hardware"].forEach(k => { if (Array.isArray(acts[k])) acts[k] = acts[k].filter(full); });      // rows left empty
-    keepDraft();
+    if (A.busy || A.newer) return;
+    clearTimeout(later); keepDraft(); A.busy = true; save.disabled = discard.disabled = true;
+    const send = { content: out(), base: A.version }; let said = "";      // what the question shows is what is saved, not what is typed meanwhile
     try {
-      const send = { content: A.draft, base: A.version };
       const d = await api("/api/admin/content", Object.assign({ dry: true }, send));
-      const r = await hooks.modal({ title: "Save " + d.changes.length + (d.changes.length === 1 ? " change?" : " changes?"), text: "Everyone gets the new buttons right away. Commands run with the login of whoever presses them.",
+      const r = await ask({ title: "Save " + d.changes.length + (d.changes.length === 1 ? " change?" : " changes?"), text: "Everyone gets the new buttons right away. Commands run with the login of whoever presses them.",
         cmd: d.changes.join("\n"), input: { type: "text", placeholder: "Why? (optional, kept with the change)" }, okText: "Save for everyone" });
-      if (!r.ok) return bar();
-      const s = await api("/api/admin/content", Object.assign({ note: r.value }, send));
-      const at = A.sel; A.version = s.version; A.orig = JSON.stringify(A.draft); A.errors = []; A.sel = at; keepDraft(); bar();
-      hooks.toast("Saved as version " + s.version); hooks.saved();
-    } catch (e) { bar(e.message + (e.state === "changed" ? "\nYour changes are still in this page, so you can copy what you need. Then press Discard." : "")); }
+      if (r.ok) {
+        const s = await api("/api/admin/content", Object.assign({ note: r.value }, send));
+        A.version = s.version; A.base = send.content; A.orig = canon(A.base); A.errors = []; if (A.newer && A.newer.version <= s.version) A.newer = null;
+        keepDraft(); tidy(); hooks.toast("Saved as version " + s.version); hooks.saved();
+      }
+    } catch (e) { said = e.message; if (e.state === "changed") { try { await sync(); } catch (x) {} if (A.newer) said = ""; } }
+    A.busy = false; bar(said); catchUp();
   }
-  addEventListener("beforeunload", e => { if (dirty() && !window.leaving) e.preventDefault(); });
+  function tidy() {      // steps left empty were not saved, so take them off the page as well
+    const a = (A.draft.troubleshooting || {}).actions || {}; let cut = false; if (typing()) return;
+    KINDS.forEach(k => { for (let i = (a[k] || []).length; i--;) if (!full(a[k][i])) { a[k].splice(i, 1); cut = true; } });
+    if (cut && A.tab === "steps") draw();
+  }
+  addEventListener("beforeunload", e => { if (dirty() && !window.leaving) { keepDraft(); e.preventDefault(); } });
 
   /* ---- form parts ---- */
   function field(label, control, hint, wide) {
@@ -110,19 +235,20 @@ function AdminUI(box, api, hooks) {
     const c = el("input", { type: "checkbox", checked: !!value }); c.onchange = () => { set(c.checked); changed(); };
     return el("label", { className: "sa-check" }, c, label);
   }
-  const btn = (t, fn, o) => el("button", Object.assign({ type: "button", textContent: t, className: "sa-small", onclick: fn }, o || {}));
   // Pick-list options as lines: "value" or "Text people see = value"
-  const optLines = opts => (opts || []).map(o => typeof o === "object" && o ? (String(o.label ?? o.value) === String(o.value) ? String(o.value) : o.label + " = " + o.value) : String(o)).join("\n");
-  const optParse = t => t.split("\n").map(x => x.trim()).filter(Boolean).map(x => { const i = x.lastIndexOf(" = "); return i < 0 ? x : { label: x.slice(0, i).trim(), value: x.slice(i + 3).trim() }; });
+  const optLine = o => typeof o === "object" && o ? (String(o.label ?? o.value) === String(o.value) ? String(o.value) : o.label + " = " + o.value) : String(o), optLines = opts => (opts || []).map(optLine).join("\n");
+  // was = the options before: a line nobody changed stays what it was, also when its value has " = " in it
+  const optParse = (t, was) => t.split("\n").map(x => x.trim()).filter(Boolean).map(x => { const o = was.get(x), i = x.lastIndexOf(" = "); return o !== undefined ? o : i < 0 ? x : { label: x.slice(0, i).trim(), value: x.slice(i + 3).trim() }; });
+  const PLAIN = "One per line. A value can only have letters, numbers and . _ : @ , + = / - . For a name with spaces write the text people see and the value:  Rack 01 = rack01";
   function options(obj, label, hint) {
-    const c = el("textarea", { value: optLines(obj.options), rows: 5, spellcheck: false });
-    c.oninput = () => { obj.options = optParse(c.value); changed(); };
-    return field(label, c, hint || "One per line. To show a different text:  Text people see = value", true);
+    const c = el("textarea", { value: optLines(obj.options), rows: 5, spellcheck: false }), was = new Map((obj.options || []).map(o => [optLine(o).trim(), o]));
+    c.oninput = () => { obj.options = optParse(c.value, was); changed(); };
+    return field(label, c, hint || PLAIN, true);
   }
-  function move(list, item, step) { const i = list.indexOf(item), j = i + step; if (j < 0 || j >= list.length) return; list.splice(i, 1); list.splice(j, 0, item); changed(); draw(); }
+  function move(list, item, step) { const i = list.indexOf(item), j = i + step; if (i < 0 || j < 0 || j >= list.length) return; list.splice(i, 1); list.splice(j, 0, item); changed(); draw(); }
   async function remove(list, item, name) {
-    const r = await hooks.modal({ title: "Delete “" + name + "”?", text: "It disappears for everyone when you save. You can go back to an earlier version later.", okText: "Delete", danger: true });
-    if (r.ok) { list.splice(list.indexOf(item), 1); A.sel = null; changed(); draw(); }
+    const r = await ask({ title: "Delete “" + (name || "no name") + "”?", text: "It disappears for everyone when you save. You can go back to an earlier version later.", okText: "Delete", danger: true });
+    if (r.ok && list.includes(item)) { list.splice(list.indexOf(item), 1); A.sel = null; changed(); draw(); }
   }
   function tools(list, item, name, copy) {
     return el("div", { className: "sc-actions" }, btn("↑ Up", () => move(list, item, -1), { disabled: list.indexOf(item) === 0 }), btn("↓ Down", () => move(list, item, 1), { disabled: list.indexOf(item) === list.length - 1 }),
@@ -130,12 +256,13 @@ function AdminUI(box, api, hooks) {
   }
 
   /* ---- one question a technician answers before running ("input") ---- */
-  function inputFields(i, fixedName, redraw) {
+  function inputFields(i, fixedName, redraw, named) {      // named: the label or the name was changed
     const type = i.type || "text", f = el("div", { className: "sc-form" });
-    f.append(text(i, "label", "Question / label"));
-    if (!fixedName) f.append(text(i, "name", "Name in the command", { keep: true, hint: "Letters, numbers and _ . In the command: {" + (i.name || "name") + "}" }));
-    f.append(pick("Kind", type, [["text", "Text box"], ["select", "Pick from a list"], ["list", "Several values (scan or paste)"]], v => { i.type = v; if (v === "select" && !Array.isArray(i.options)) i.options = ["first choice"]; if (v !== "select") delete i.options; delete i.default; redraw(); }));
-    if (type === "select") f.append(options(i, "Choices"), text(i, "default", "Picked at the start", { hint: "Must be one of the values." }));
+    f.append(text(i, "label", "Question / label", { after: named }));
+    if (!fixedName) f.append(text(i, "name", "Name in the command", { keep: true, hint: "Letters, numbers and _ . In the command it stands between { and }.", after: named }));
+    f.append(pick("Kind", type, [["text", "Text box"], ["select", "Pick from a list"], ["list", "Several values (scan or paste)"]], v => { i.type = v; if (v === "select" && !Array.isArray(i.options)) i.options = ["first"]; if (v !== "select") { delete i.options; delete i.raw; } delete i.default; redraw(); }));
+    if (type === "select") f.append(options(i, "Choices"), text(i, "default", "Picked at the start", { hint: "Must be one of the values." }),
+      tick("Put the values into the command exactly as written (for patterns like *rack*)", i.raw === true, v => { if (v) i.raw = true; else delete i.raw; }));
     else {
       f.append(text(i, "placeholder", "Example in the empty box", type === "list" ? { area: 3 } : {}), text(i, "pattern", "Allowed format (regular expression)", { hint: "Optional. The whole value has to match." }), text(i, "max_length", "Longest value", { number: true, hint: "Characters. Empty = 64" }));
       if (type === "list") f.append(text(i, "max_items", "Most values at once", { number: true, hint: "Empty = 64" }));
@@ -151,7 +278,7 @@ function AdminUI(box, api, hooks) {
   /* ---- what a button or an action does ---- */
   function runnable(b) {
     const out = el("div"), warn = el("div", { className: "sa-warn" });
-    const cmd = text(b, "command", "Command", { area: 3, mono: true, keep: true, hint: "Sent to the server as it is written here. {name} is replaced by what was picked or typed below, safely quoted.", after: tell });
+    const cmd = text(b, "command", "Command", { area: 3, mono: true, keep: true, hint: "Sent to the server as it is written here. {name} is replaced by what was picked or typed below. What people type is checked and quoted. A value picked from a list goes in as it is, so it can only have letters, numbers and . _ : @ , + = / - , unless “exactly as written” is ticked for that list.", after: tell });
     function tell() {
       const names = (b.inputs || []).map(nameOf), used = [...new Set([...String(b.command || "").matchAll(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g)].map(m => m[1]))].filter(n => !names.includes(n));
       warn.textContent = used.length ? "{" + used.join("}, {") + "} in the command has no input with that name, so it is sent exactly like that." : "";
@@ -163,11 +290,11 @@ function AdminUI(box, api, hooks) {
       list.forEach((i, n) => {
         const ref = refOf(i), row = [btn("↑", () => { if (n) { list.splice(n, 1); list.splice(n - 1, 0, i); changed(); drawInputs(); } }, { ariaLabel: "Move up", disabled: !n }), btn("Remove", () => { list.splice(n, 1); if (!list.length) delete b.inputs; changed(); drawInputs(); })];
         if (ref !== null) ins.append(el("div", { className: "sa-box sa-row" }, el("span", { className: "sc-grow", textContent: ((typeof i === "object" && i.label) || (presets()[ref] || {}).label || ref) + "  {" + nameOf(i) + "}  · shared input" }), row));
-        else { const d = el("details", { className: "sa-box", open: i === drawInputs.open }, el("summary", { textContent: (i.label || i.name || "New input") + "  {" + (i.name || "") + "}" }), inputFields(i, false, () => { drawInputs.open = i; drawInputs(); }), el("div", { className: "sa-row" }, row)); ins.append(d); }
+        else { const title = () => (i.label || i.name || "New input") + "  {" + (i.name || "") + "}", sum = el("summary", { textContent: title() }), d = el("details", { className: "sa-box", open: i === drawInputs.open }, sum, inputFields(i, false, () => { drawInputs.open = i; drawInputs(); }, () => { sum.textContent = title(); tell(); }), el("div", { className: "sa-row" }, row)); ins.append(d); }
       });
       const shared = el("select", { ariaLabel: "Add a shared input" }, el("option", { value: "", textContent: "Add a shared input…" }), Object.keys(presets()).filter(k => !list.some(i => refOf(i) === k)).map(k => el("option", { value: k, textContent: presets()[k].label || k })));
       shared.onchange = () => shared.value && add(shared.value);
-      ins.append(el("div", { className: "sa-row" }, shared, btn("Add another input", () => { const i = { name: uniq("value", list.map(nameOf)).replace(" ", ""), label: "", type: "text" }; drawInputs.open = i; add(i); })));
+      ins.append(el("div", { className: "sa-row" }, shared, btn("Add another input", () => { const i = { name: free("value", "", list.map(nameOf)), label: "", type: "text" }; drawInputs.open = i; add(i); })));
     }
     drawInputs();
     const ask = el("div"), drawAsk = () => {
@@ -198,7 +325,7 @@ function AdminUI(box, api, hooks) {
     tree.append(btn("+ Add a group", () => { const g = { name: uniq("New group", A.draft.groups.map(x => x.name)), buttons: [{ label: "New button", command: "echo hello", role: "lead" }] }; A.draft.groups.push(g); A.sel = { g }; changed(); draw(); }, { style: "margin:12px 0 0 8px" }));
     tree.append(el("div", { className: "sc-gname", textContent: "Shared inputs", style: "margin-top:18px" }));
     Object.keys(presets()).forEach(p => item(presets()[p].label || p, { p }, "sc-btn"));
-    tree.append(btn("+ Add a shared input", () => { A.draft.input_presets = presets(); const p = uniq("input", Object.keys(presets())).replace(" ", ""); presets()[p] = { label: "New input", type: "text" }; A.sel = { p }; changed(); draw(); }, { style: "margin:6px 0 8px 8px" }));
+    tree.append(btn("+ Add a shared input", () => { A.draft.input_presets = presets(); const p = free("input", "", Object.keys(presets())); presets()[p] = { label: "New input", type: "text" }; A.sel = { p }; changed(); draw(); }, { style: "margin:6px 0 8px 8px" }));
     tree.scrollTop = top;
   }
   function drawButtons() {
@@ -208,8 +335,8 @@ function AdminUI(box, api, hooks) {
     const label = (o, t) => text(o, "label", t, { keep: true, after: treeSoon });
     if (s.p) {
       const list = A.draft.input_presets, uses = A.draft.groups.flatMap(g => g.buttons || []).flatMap(b => b.actions || [b]).filter(b => (b.inputs || []).some(i => refOf(i) === s.p)).length;
-      form.append(el("h2", { textContent: "Shared input: " + s.p }), el("p", { className: "sc-desc", textContent: "A change here counts for every action that uses it (" + uses + " now)." }), inputFields(list[s.p], true, draw),
-        el("div", { className: "sc-actions" }, btn("Delete", async () => { const r = await hooks.modal({ title: "Delete “" + s.p + "”?", text: "Remove it from every action first, or saving is refused.", okText: "Delete", danger: true }); if (r.ok) { delete list[s.p]; A.sel = null; changed(); draw(); } })));
+      form.append(el("h2", { textContent: "Shared input: " + s.p }), el("p", { className: "sc-desc", textContent: "A change here counts for every action that uses it (" + uses + " now)." }), inputFields(list[s.p], true, draw, treeSoon),
+        el("div", { className: "sc-actions" }, btn("Delete", async () => { const r = await ask({ title: "Delete “" + s.p + "”?", text: "Remove it from every action first, or saving is refused.", okText: "Delete", danger: true }); if (r.ok) { delete list[s.p]; A.sel = null; changed(); draw(); } })));
     } else if (s.a) {
       const list = s.b.actions;
       form.append(el("h2", { textContent: s.a.label || "Action" }), el("p", { className: "sc-desc", textContent: "Action in “" + s.b.label + "”" }), el("div", { className: "sc-form" }, label(s.a, "Name"), who(s.a), text(s.a, "menu", "Old menu number", { hint: "Optional. People can still search for it." }), text(s.a, "description", "Explanation for the technician", { area: 2 })), runnable(s.a),
@@ -229,21 +356,38 @@ function AdminUI(box, api, hooks) {
   }
 
   /* ---- Fix steps (Troubleshoot tab) ---- */
+  // Past cases know a step by its id. A step that is only text gets its id from the text; {id, label} keeps it when the text changes.
+  function slugOf(s) { return String(s).trim() ? SC.tsActions({ actions: { software: [String(s)] } }).software[0].id : ""; }
+  function idOf(x) { return !x ? "" : typeof x === "object" ? String(x.id || slugOf(x.label || "")) : slugOf(x); }
+  const labelOf = x => x && typeof x === "object" ? x.label : x;
+  const savedSteps = () => { const a = (A.base.troubleshooting || {}).actions || {}; return new Map(KINDS.flatMap(k => Array.isArray(a[k]) ? a[k].filter(full) : []).map(x => [idOf(x), x])); };
   function drawSteps() {
     tree = null; const f = el("div", { className: "sa-form" }); body.append(f);
     const t = A.draft.troubleshooting = A.draft.troubleshooting || {}; t.tests = t.tests || [];
     if (!t.actions || typeof t.actions !== "object") t.actions = { software: [], hardware: [] };
+    KINDS.forEach(k => { t.actions[k] = t.actions[k] || []; });
     f.append(el("h2", { textContent: "Fix steps" }), el("p", { className: "sc-desc", textContent: "What technicians can tick in the Troubleshoot tab after a failed test. Renaming a step also renames it in past rounds, so add a new step for something different." }));
+    const rules = Array.isArray(t.failure_rules) ? t.failure_rules : [], ticks = [], stepsChanged = () => { ticks.forEach(fn => fn()); changed(); };
+    const relink = (id, to) => rules.forEach(r => { if (Array.isArray(r.steps) && r.steps.includes(id)) r.steps = r.steps.flatMap(x => x !== id ? [x] : to ? [to] : []); });
     [["software", "Software steps"], ["hardware", "Hardware steps"]].forEach(([kind, title]) => {
-      const list = t.actions[kind] = t.actions[kind] || [], part = el("div");
+      const list = t.actions[kind], part = el("div");
       const draw1 = focus => {
         part.innerHTML = "";
         list.forEach((x, n) => {
-          const c = el("input", { value: typeof x === "object" ? x.label : x, ariaLabel: title + " " + (n + 1), spellcheck: false });
-          // keep the id, so past rounds still know which step this was
-          c.oninput = () => { const now = list[n]; list[n] = typeof now === "object" ? Object.assign({}, now, { label: c.value }) : now ? { id: SC.tsActions({ actions: { software: [now] } }).software[0].id, label: c.value } : c.value; changed(); };
+          const c = el("input", { value: labelOf(x) || "", ariaLabel: title + " " + (n + 1), spellcheck: false });
+          let of = null, id = "", old = false; const know = () => { if (of !== A.base) { of = A.base; id = idOf(list[n]) || id; old = savedSteps().has(id); } }; know();      // again after a save: then a new step is a saved one
+          c.oninput = () => {
+            know(); const v = c.value, saved = savedSteps(), was = saved.get(id);
+            if (old) list[n] = v === labelOf(was) ? clone(was) : Object.assign({}, typeof was === "object" ? was : {}, { id, label: v });
+            else if (!v.trim()) list[n] = "";
+            else {      // a new step stays plain text, unless its id is taken
+              const others = KINDS.flatMap(k => t.actions[k].filter((y, i) => k !== kind || i !== n).map(idOf)), want = slugOf(v), got = others.includes(want) ? free(want, "-", [...others, ...saved.keys()]) : want;
+              list[n] = got === want ? v : { id: got, label: v }; if (id && id !== got) relink(id, got); id = got;
+            }
+            stepsChanged();
+          };
           c.onkeydown = e => { if (e.key === "Enter") { list.splice(n + 1, 0, ""); changed(); draw1(n + 1); } };
-          part.append(el("div", { className: "sa-row" }, c, btn("↑", () => { if (n) { list.splice(n - 1, 0, list.splice(n, 1)[0]); changed(); draw1(); } }, { ariaLabel: "Move up", disabled: !n }), btn("Remove", () => { const id = (SC.tsActions({ actions: { software: [list[n]] } }).software[0] || {}).id; list.splice(n, 1); (Array.isArray(t.failure_rules) ? t.failure_rules : []).forEach(r => { if (Array.isArray(r.steps)) r.steps = r.steps.filter(x => x !== id); }); changed(); draw(); })));
+          part.append(el("div", { className: "sa-row" }, c, btn("↑", () => { if (n) { list.splice(n - 1, 0, list.splice(n, 1)[0]); stepsChanged(); draw1(); } }, { ariaLabel: "Move up", disabled: !n }), btn("Remove", () => { know(); list.splice(n, 1); relink(id); changed(); draw(); })));
           if (focus === n) c.focus();
         });
         part.append(btn("+ Add a step", () => { list.push(""); draw1(list.length - 1); }));
@@ -251,23 +395,28 @@ function AdminUI(box, api, hooks) {
       draw1(); f.append(el("h3", { textContent: title }), part);
     });
     f.append(el("h3", { textContent: "Failure types and suggested steps" }), el("p", { className: "sc-desc", textContent: "When a check fails, the first type with one of its words in the name of the check is shown, with its steps marked “suggested”. Nothing is ticked for the technician." }));
-    const rules = Array.isArray(t.failure_rules) ? t.failure_rules : [], stepId = x => (SC.tsActions({ actions: { software: [x] } }).software[0] || {}).id;
     rules.forEach(r => {
-      const w = { v: (r.words || []).join(", ") }, steps = [...t.actions.software, ...t.actions.hardware].map(x => [stepId(x), typeof x === "object" ? x.label : x]).filter(x => x[0]), sum = el("summary", { textContent: r.area || "New type" });
+      const w = { v: (r.words || []).join(", ") }, sugg = el("div", { className: "sc-form" }), sum = el("summary", { textContent: r.area || "New type" });
+      const draw2 = () => {
+        const steps = [...t.actions.software, ...t.actions.hardware].filter(full).map(x => [idOf(x), labelOf(x)]), has = Array.isArray(r.steps) ? r.steps : [];
+        has.forEach(id => { if (!steps.some(s => s[0] === id)) steps.push([id, id + " (there is no such step)"]); });
+        sugg.innerHTML = ""; sugg.append(...steps.map(([id, name]) => tick(name, has.includes(id), v => { r.steps = (r.steps || []).filter(x => x !== id); if (v) r.steps.push(id); })));
+      };
+      draw2(); ticks.push(draw2);
       f.append(el("details", { className: "sa-box", open: r === drawSteps.rule }, sum,
         el("div", { className: "sc-form" }, text(r, "area", "Kind of failure", { keep: true, after: c => { sum.textContent = c.value || "New type"; } }), text(w, "v", "Words in the name of the check", { wide: true, hint: "Separated by commas. Capitals do not matter.", after: () => { r.words = (w.v || "").split(",").map(x => x.trim()).filter(Boolean); } })),
-        el("div", { className: "sc-hint", textContent: "Suggested steps" }), el("div", { className: "sc-form" }, steps.map(([id, name]) => tick(name, (r.steps || []).includes(id), v => { r.steps = (r.steps || []).filter(x => x !== id); if (v) r.steps.push(id); }))),
+        el("div", { className: "sc-hint", textContent: "Suggested steps" }), sugg,
         el("div", { className: "sa-row" }, btn("↑ Up", () => { drawSteps.rule = r; move(rules, r, -1); }, { disabled: rules.indexOf(r) === 0 }), btn("Delete", () => remove(rules, r, r.area)))));
     });
     f.append(btn("+ Add a failure type", () => { const r = { area: uniq("New type", rules.map(x => x.area)), words: ["part of the check name"], steps: [] }; rules.push(r); t.failure_rules = rules; drawSteps.rule = r; changed(); draw(); }));
     f.append(el("h3", { textContent: "Tests" }));
     t.tests.forEach(x => {
-      x.target = x.target || {};
-      f.append(el("details", { className: "sa-box", open: x === drawSteps.open }, el("summary", { textContent: x.label || x.id || "New test" }),
-        el("div", { className: "sc-form" }, text(x, "label", "Name", { keep: true }), text(x.target, "label", "What is tested", { placeholder: "Rack" }), text(x, "timeout", "Stop after (seconds)", { number: true }), text(x, "description", "Explanation for the technician", { area: 2 }), options(x.target, "Units to pick from", "One per line, e.g. rack01"),
+      x.target = x.target || {}; const sum = el("summary", { textContent: x.label || x.id || "New test" });
+      f.append(el("details", { className: "sa-box", open: x === drawSteps.open }, sum,
+        el("div", { className: "sc-form" }, text(x, "label", "Name", { keep: true, after: c => { sum.textContent = c.value || x.id || "New test"; } }), text(x.target, "label", "What is tested", { placeholder: "Rack" }), text(x, "timeout", "Stop after (seconds)", { number: true }), text(x, "description", "Explanation for the technician", { area: 2 }), options(x.target, "Units to pick from"),
           text(x, "test_command", "Test command", { area: 2, mono: true, keep: true, hint: "{target} = the unit. Exit code 0 means passed." }), text(x, "log_command", "Log command", { area: 2, mono: true, hint: "Prints the log of the latest run only: the outcome comes from comparing it with the log before." })), el("div", { className: "sa-row" }, btn("Delete this test", () => remove(t.tests, x, x.label)))));
     });
-    f.append(btn("+ Add a test", () => { const x = { id: uniq("test", t.tests.map(y => y.id)).replace(" ", "-"), label: "New test", target: { label: "Rack", options: ["rack01"] }, test_command: "false", log_command: "" }; t.tests.push(x); drawSteps.open = x; changed(); draw(); }));
+    f.append(btn("+ Add a test", () => { const x = { id: free("test", "-", [...t.tests, ...((A.base.troubleshooting || {}).tests || [])].map(y => y.id)), label: "New test", target: { label: "Rack", options: ["rack01"] }, test_command: "false", log_command: "" }; t.tests.push(x); drawSteps.open = x; changed(); draw(); }));
     const fb = t.feedback = t.feedback || {}, sg = t.signature && typeof t.signature === "object" ? t.signature : {}, eng = { v: (t.engineers || []).join("\n") };
     const sig = o => Object.assign({ mono: true, wide: true, after: () => { if (Object.keys(sg).length) t.signature = sg; else delete t.signature; } }, o);
     f.append(el("h3", { textContent: "Rules" }), el("div", { className: "sc-form" }, text(t, "max_rounds", "Rounds before an engineer is needed", { number: true, hint: "0 = never" }), text(fb, "min_length", "Shortest feedback (characters)", { number: true }),
@@ -280,17 +429,25 @@ function AdminUI(box, api, hooks) {
   /* ---- People ---- */
   const ROLE = { technician: "Technician", lead: "Lead", admin: "Admin" }, admin = () => A.role === "admin";
   function table(heads, rows) { return el("div", { className: "sc-htable sa-table" }, el("table", null, el("thead", null, el("tr", null, heads.map(h => el("th", { textContent: h })))), el("tbody", null, rows.map(r => el("tr", null, r.map(c => el("td", null, c))))))); }
-  async function drawPeople() {
-    const r = await api("/api/admin/people"); if (A.tab !== "people") return; body.innerHTML = "";
-    const act = fn => async () => { try { await fn(); } catch (e) { hooks.toast(e.message); } hooks.saved(); if (A.tab === "people") drawPeople().catch(fail); };
+  // quiet = nobody asked for it, so it does not happen while somebody types or answers a question
+  async function drawPeople(quiet) {
+    const r = await api("/api/admin/people"); if (A.tab !== "people" || quiet && !idle()) return;
+    const had = ["#sa-newuser", "#sa-newrole"].map(x => (body.querySelector(x) || {}).value); body.innerHTML = "";      // a name typed but not added yet stays
+    const act = fn => async () => { try { await fn(); } catch (e) { hooks.toast(e.message); } hooks.saved(); if (A.tab === "people") drawPeople().catch(failed("people")); };
     const set = (username, role) => api("/api/admin/people", { username, role });
     const name = el("input", { id: "sa-newuser", placeholder: "e.g. jsmith", autocomplete: "off", spellcheck: false }), role = el("select", { id: "sa-newrole" }, Object.keys(ROLE).filter(k => k === "technician" || admin()).map(k => el("option", { value: k, textContent: ROLE[k] })));
-    const add = act(() => set(name.value, role.value)); name.onkeydown = e => { if (e.key === "Enter") add(); };
+    if (had[0]) name.value = had[0]; if (had[1] && (had[1] === "technician" || admin())) role.value = had[1];
+    const off = async (title, text) => (await ask({ title, text, okText: "Yes", danger: true })).ok, ADMINS = "Admins can change every command, give roles and decide who may sign in.";
+    const add = act(async () => {      // for somebody who is on the list already this changes the role, so ask as the role box does
+      const who = name.value.trim().toLowerCase(), have = r.people.find(p => p.username === who && p.listed && p.role !== role.value);
+      if (have && !(await off("Change " + who + " to " + ROLE[role.value] + "?", who + " is on the list already, as " + ROLE[have.role] + "." + (role.value === "admin" ? " " + ADMINS : "")))) return;
+      if (who && !have && role.value === "admin" && !(await off("Make " + who + " an admin?", ADMINS))) return;
+      await set(name.value, role.value); name.value = "";
+    }); name.onkeydown = e => { if (e.key === "Enter") add(); };
     const rows = r.people.map(p => {
       const mine = p.username === r.user, can = !p.locked && (admin() || p.role === "technician");
       let sel = ROLE[p.role] + (p.locked ? " (config.json)" : "");
-      if (can && admin()) { sel = el("select", { ariaLabel: "Role of " + p.username }, Object.keys(ROLE).map(k => el("option", { value: k, textContent: ROLE[k] }))); sel.value = p.role; const box_ = sel; sel.onchange = act(async () => { if (mine || box_.value === "admin") { const q = await hooks.modal({ title: mine ? "Change your own role?" : "Make " + p.username + " an admin?", text: mine ? "You may lose the Admin page. Another admin has to give it back." : "Admins can change every command, give roles and decide who may sign in.", okText: "Yes", danger: true }); if (!q.ok) return; } await set(p.username, box_.value); }); }
-      const off = async (title, text) => (await hooks.modal({ title, text, okText: "Yes", danger: true })).ok;
+      if (can && admin()) { sel = el("select", { ariaLabel: "Role of " + p.username }, Object.keys(ROLE).map(k => el("option", { value: k, textContent: ROLE[k] }))); sel.value = p.role; const box_ = sel; sel.onchange = act(async () => { if (mine || box_.value === "admin") { if (!(await off(mine ? "Change your own role?" : "Make " + p.username + " an admin?", mine ? "You may lose the Admin page. Another admin has to give it back." : ADMINS))) return; } await set(p.username, box_.value); }); }
       return [p.username + (mine ? " (you)" : ""), sel, p.signed_in.length ? "● " + p.signed_in.join(", ") : "—", p.in_file ? "config.json" : p.listed ? p.added.slice(0, 10) + " by " + p.added_by : "Not on the list",
         el("div", { className: "sa-row" }, !p.listed && can ? btn("Add to the list", act(() => set(p.username, "technician"))) : null,
           p.removable && can ? btn("Remove", act(async () => { if (await off("Remove " + p.username + "?", r.list_only ? "They are signed out now, which stops what they are running, and can't sign in again." : "Everyone with a login on the server may sign in, so they can still come back as a technician.")) await set(p.username, null); })) : null,
@@ -299,7 +456,7 @@ function AdminUI(box, api, hooks) {
     const access = el("select", { id: "sa-access", disabled: !admin() || r.list_in_file }, el("option", { value: "all", textContent: "Everyone who can log in to the server" }), el("option", { value: "list", textContent: "Only people on this list" })); access.value = r.list_only ? "list" : "all";
     access.onchange = act(async () => {
       const list = access.value === "list", gone = r.people.filter(p => !p.listed).map(p => p.username);
-      const q = await hooks.modal({ title: list ? "Only people on the list?" : "Let everyone in?", text: list ? (gone.length ? "Signed out now, because they are not on the list: " + gone.join(", ") + ". This stops what they are running." : "Everyone who is signed in now is on the list.") : "Everyone with a login on the server can sign in as a technician.", okText: "Yes", danger: true });
+      const q = await ask({ title: list ? "Only people on the list?" : "Let everyone in?", text: list ? (gone.length ? "Signed out now, because they are not on the list: " + gone.join(", ") + ". This stops what they are running." : "Everyone who is signed in now is on the list.") : "Everyone with a login on the server can sign in as a technician.", okText: "Yes", danger: true });
       if (q.ok) await api("/api/admin/access", { list_only: list });
     });
     body.append(el("div", { className: "sc-hist", style: "padding:0" }, el("div", { className: "sc-hfilters" }, el("label", { htmlFor: "sa-access" }, "Who may sign in", access), el("span", { className: "sc-grow" }), el("label", { htmlFor: "sa-newuser" }, "Username", name), el("label", { htmlFor: "sa-newrole" }, "Role", role), el("button", { className: "primary", textContent: "Add person", onclick: add })),
@@ -308,16 +465,16 @@ function AdminUI(box, api, hooks) {
   }
 
   /* ---- Saved changes, audit log ---- */
-  async function drawChanges() {
-    const r = await api("/api/admin/versions"); if (A.tab !== "changes") return; body.innerHTML = "";
+  async function drawChanges(quiet) {
+    const r = await api("/api/admin/versions"); if (A.tab !== "changes" || quiet && !idle()) return; body.innerHTML = "";
     const back = v => btn("Go back to this", async () => {
       try {
         if (dirty()) return hooks.toast("Save or discard your own changes first");
         const send = { version: v, base: r.current }, d = await api("/api/admin/restore", Object.assign({ dry: true }, send));
-        const q = await hooks.modal({ title: v ? "Go back to version " + v + "?" : "Go back to the buttons in config.json?", text: "Everyone gets these buttons right away. The version in use now is kept, so you can return to it.", cmd: d.changes.join("\n"), okText: "Go back", danger: true });
+        const q = await ask({ title: v ? "Go back to version " + v + "?" : "Go back to the buttons in config.json?", text: "Everyone gets these buttons right away. The version in use now is kept, so you can return to it.", cmd: d.changes.join("\n"), okText: "Go back", danger: true });
         if (!q.ok) return;
         await api("/api/admin/restore", send); await load(true); hooks.saved(); draw();
-      } catch (e) { hooks.toast(e.message); }
+      } catch (e) { hooks.toast(e.message); if (e.state === "changed") refresh(); }
     });
     const rows = r.versions.map(v => [String(v.id) + (v.id === r.current ? " (in use)" : ""), v.saved, v.saved_by, el("div", null, v.note ? el("div", { textContent: v.note }) : null, el("pre", { className: "sa-pre", textContent: v.changes.join("\n") })), v.id === r.current ? "" : back(v.id)]);
     rows.push([r.current ? "0" : "0 (in use)", "", "", "The buttons in config.json", r.current ? back(0) : ""]);
@@ -325,24 +482,44 @@ function AdminUI(box, api, hooks) {
   }
   async function drawAudit(q) {
     const r = await api("/api/admin/audit?" + new URLSearchParams({ q: q || "" })); if (A.tab !== "audit") return; body.innerHTML = "";
-    const f = el("input", { id: "sa-q", value: q || "", placeholder: "name, button, command, SIGN_IN…", style: "width:320px" }), go = () => drawAudit(f.value).catch(fail); f.onkeydown = e => { if (e.key === "Enter") go(); };
+    const f = el("input", { id: "sa-q", value: q || "", placeholder: "name, button, command, SIGN_IN…", style: "width:320px" }), go = () => drawAudit(f.value).catch(failed("audit")); f.onkeydown = e => { if (e.key === "Enter") go(); };
     body.append(el("div", { className: "sc-hist", style: "padding:0" }, el("div", { className: "sc-hfilters" }, el("label", { htmlFor: "sa-q" }, "Contains", f), el("button", { className: "primary", textContent: "Search", onclick: go }), el("span", { className: "sc-hint", textContent: "Newest first" + (r.total > r.lines.length ? ", " + r.lines.length + " of " + r.total + " lines" : ", " + r.total + " lines") + (r.older ? ". Older lines are in data\\audit.log on the server." : "") })),
       el("pre", { className: "sc-out", textContent: r.lines.join("\n") || "Nothing found." })));
   }
 
   /* ---- page ---- */
   const fail = e => { body.innerHTML = ""; body.append(el("div", { className: "sc-empty", textContent: "Could not load this: " + (e.message || e) })); };
-  function draw() {
-    nav.innerHTML = ""; TABS.forEach(([id, name, need]) => { if (!need || A.role === need) nav.append(el("button", { type: "button", className: id === A.tab ? "on" : "", textContent: name, onclick: () => { A.tab = id; draw(); } })); });
-    const old = body.querySelector(".sa-tree"), top = old ? old.scrollTop : 0;
-    body.innerHTML = ""; tree = null; bar();
-    if (A.tab === "buttons") { drawButtons(); body.querySelector(".sa-tree").scrollTop = top; }
-    else if (A.tab === "steps") { const o = dirty(); drawSteps(); if (!o) A.orig = JSON.stringify(A.draft); }      // empty lists added for the form are not a change
-    else (A.tab === "people" ? drawPeople() : A.tab === "changes" ? drawChanges() : drawAudit()).catch(fail);
+  const failed = tab => e => { if (A.tab === tab) fail(e); };
+  function drawNav() {
+    nav.innerHTML = ""; TABS.forEach(([id, name, need]) => { if (!need || A.role === need) nav.append(el("button", { type: "button", className: id === A.tab ? "on" : "", textContent: name, onclick: () => { A.tab = id; draw(); if (editing()) sync().catch(() => {}); } })); });
   }
+  function draw() {
+    drawNav();
+    // the same page again: it stays where it was scrolled to, and what was open stays open
+    const s = A.sel || {}, view = JSON.stringify([A.tab, A.tab === "buttons" && [s.p, (s.g || {}).name, (s.b || {}).label, (s.a || {}).label]]), again = draw.view === view, part = x => body.querySelector(x) || {};
+    const top = part(".sa-tree").scrollTop || 0, at = part(".sa-form").scrollTop || 0, open = [...body.querySelectorAll("details")].filter(d => d.open).map(d => d.firstChild.textContent); draw.view = view;
+    body.innerHTML = ""; tree = null; bar();
+    if (editing()) {
+      if (A.tab === "buttons") drawButtons(); else drawSteps();
+      if (again) { [...body.querySelectorAll("details")].forEach(d => { if (open.includes(d.firstChild.textContent)) d.open = true; }); part(".sa-form").scrollTop = at; }
+      if (tree) tree.scrollTop = top;
+    } else (A.tab === "people" ? drawPeople() : A.tab === "changes" ? drawChanges() : drawAudit()).catch(failed(A.tab));
+  }
+  // The buttons or roles were changed, here or by somebody else, or this person comes back to the window.
+  function refresh() {
+    if (box.hidden || !A.draft || !["lead", "admin"].includes(A.role)) return;
+    if (A.tab === "people") drawPeople(true).catch(() => {}); else if (A.tab === "changes") drawChanges(true).catch(() => {});
+    sync().catch(() => {});
+  }
+  addEventListener("focus", refresh);
   return {
-    role(role, user) { const lost = A.role === "admin" && role !== "admin" && A.tab === "audit"; A.role = role; A.user = user; if (lost) { A.tab = "buttons"; } if (!box.hidden && A.draft) { const f = document.activeElement; if (!box.contains(f) || f.tagName === "BUTTON" || lost) draw(); } },
-    dirty, async show() { try { if (!dirty()) await load(); draw(); } catch (e) { fail(e); } }, state: A
+    role(role, user) {
+      const was = A.role, lost = was === "admin" && role !== "admin" && A.tab === "audit"; A.role = role; A.user = user; if (lost) A.tab = "buttons";
+      if (box.hidden || !A.draft) return;
+      if (lost) draw(); else if (was !== role) drawNav();
+      refresh();
+    },
+    dirty, async show() { try { if (A.draft) await sync(); else await load(); draw(); } catch (e) { fail(e); } }, state: A
   };
 }
 </script>

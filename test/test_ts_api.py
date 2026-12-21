@@ -185,7 +185,7 @@ check(r["outcome"] == "same", r["outcome"])
 text, r = go(validation([EROT, MEM]), 1, **DO)
 check(r["outcome"] == "different" and "CAREFUL: nothing was fixed" in text, text[-500:])
 text, r = go(validation([MEM]), 0, **DO)
-check(r["passed"] is False and r["outcome"] == "different" and "its log says FAIL" in text, "exit code 0 hid a failure: %s" % text[-400:])
+check(r["passed"] is False and r["outcome"] == "different" and "its output says FAIL" in text, "exit code 0 hid a failure: %s" % text[-400:])
 sheet = c.get("/api/trouble/events.csv", headers=H).get_data(as_text=True)
 check("FAILED: " + MEM in sheet and len(sheet) < 200000, "CSV")
 for con_ in [sc._db()]:

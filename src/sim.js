@@ -900,7 +900,7 @@ class SimBackend {
     return { tests: this.tsTests().map(x => ({ id: x.id, label: x.label, description: x.description || "", target_label: (x.target || {}).label || "Unit", targets: SC.normOptions((x.target || {}).options) })),
       actions: SC.tsActions(this.tcfg), feedback: this.tsFeedback(), max_rounds: this.tsMax(),
       outcomes: { same: "Option 1 - Same fail log, no improvement", different: "Option 2 - Different log, partial improvement", resolved: "Option 3 - Failure mode resolved" },
-      engineers: (this.tcfg.engineers || []).map(String) };
+      engineers: (this.tcfg.engineers || []).map(String), failure_rules: this.tcfg.failure_rules || [] };
   }
   tsActive(testId, target) { return this.cases.filter(c => c.test_id === testId && c.target === target && (c.status === "open" || c.status === "escalated")).pop() || null; }
   tsView(test, target, c) {
@@ -933,9 +933,23 @@ class SimBackend {
     this.sim.applyFault(g.value);
     const started = this.now(), cmd = this.tsFill(t.test_command, g);
     const after = async (res, output, emit) => {
-      if (res.stopped || res.error || res.exit === null) { emit("\n[Test did not finish, so nothing was recorded. Your ticks and feedback are kept - run it again.]\n"); return {}; }
-      const passed = res.exit === 0; let log = "";
-      if (!passed && t.log_command) { emit(c0 ? "\n----- new log -----\n" : "\n----- fail log -----\n"); try { log = (await this.runSync(this.tsFill(t.log_command, g), 60)).out; } catch (e) { log = "(could not read the log: " + e.message + ")"; } emit(log.endsWith("\n") ? log : log + "\n"); }
+      if (res.stopped || res.error || res.exit === null) { emit("\n[The test did not finish. Nothing was recorded. Your ticks and feedback are kept.]\n"); return {}; }
+      if (res.exit === 126 || res.exit === 127) { emit("\n[The test did not start (exit code " + res.exit + "). Nothing was recorded. Your ticks and feedback are kept.]\n"); return { error: "The test did not start, so nothing was recorded" }; }
+      // mirrors after() in server_console.py: the log has the last word, and nothing is recorded when it can't be trusted
+      const no = (why, err) => { emit("\n[" + why + " Nothing was recorded. Your ticks and feedback are kept.]\n"); return err ? { error: err } : {}; };
+      const failed = r => !!(r && (r.verdict === "FAIL" || r.failed.length || r.parts.length || (r.total && r.total[2])));
+      let passed = res.exit === 0, log = "";
+      if (t.log_command) {
+        emit(passed ? "\n----- log -----\n" : c0 ? "\n----- new log -----\n" : "\n----- fail log -----\n");
+        let r; try { r = await this.runSync(this.tsFill(t.log_command, g), 60); } catch (e) { return no("Could not read the log (" + e.message + ").", "The log could not be read, so nothing was recorded"); }
+        log = r.out; emit(log.endsWith("\n") || !log ? log : log + "\n");
+        if (r.exit && !SC.tsReport(log)) { if (passed || SC.tsReport(output)) { emit("\n[There is no log to read (exit code " + r.exit + "), so the output of the test itself counts.]\n"); log = ""; } else return no("Could not read the log (exit code " + r.exit + ").", "The log could not be read, so nothing was recorded"); }
+        if (c0 && log && /\d\d:\d\d:\d\d/.test(log) && SC.tsTrim(this.tcfg, log) === c0.current_log) return no("This is exactly the log of the last run, with the same times: the test did not write a new one.", "The test did not write a new log, so nothing was recorded");
+      }
+      const rep = SC.tsReport(log || output);
+      if (passed && failed(SC.tsReport(output))) { passed = false; log = output; emit("\n[The command ended normally, but its output says FAIL. Counted as failed.]\n"); }
+      else if (passed && failed(rep)) return no("The test command says it passed, but the log says FAIL. Check that the log command reads the log of this run.", "The test and its log disagree, so nothing was recorded");
+      else if (passed && log && rep && rep.verdict === null && !rep.total) return no("The command ended normally, but its log stops before the final result.", "The log has no final result, so nothing was recorded");
       log = log || output;
       const c = this.tsActive(t.id, g.value);
       if (!c) {
@@ -958,12 +972,12 @@ class SimBackend {
     };
     return this.execStream("Troubleshoot: " + t.label, cmd, shown, tech, t.timeout ?? ((this.cfg.app || {}).default_timeout ?? 300), onData, after, started);
   }
-  async troubleClose(test, target, technician) {
-    const [t, g] = this.tsArgs(test, target), tech = this.tsTech(technician), c = this.tsActive(t.id, g.value);
-    if (!c || c.status !== "escalated") throw new Error("Only an escalated case can be closed.");
+  async troubleClose(test, target, technician, id) {
+    const tech = this.tsTech(technician), c = id === undefined ? this.tsActive(test, target) : this.cases.find(x => x.id === id && (x.status === "open" || x.status === "escalated"));
+    if (!c) throw new Error("This case is not open any more.");
     const engs = (this.tcfg.engineers || []).map(String); if (engs.length && !engs.includes(tech)) throw new Error("Only an engineer can close this case (" + engs.join(", ") + ").");
-    c.status = "closed"; c.closed = this.now(); c.closed_by = tech; this.log("CASE_CLOSED", { tech, label: t.label, note: "case #" + c.id + " by engineer" });
-    return this.tsView(t, g, null);
+    const was = c.status; c.status = "closed"; c.closed = this.now(); c.closed_by = tech; this.log("CASE_CLOSED", { tech, label: c.test_label, note: "case #" + c.id + " on " + c.target + ", was " + was });
+    const t = this.tsTest(test), g = t && this.tsTarget(t, String(target)); return g ? this.tsView(t, g, null) : null;
   }
   troubleCsvText() {
     const esc = v => { v = v === null || v === undefined ? "" : String(v); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };

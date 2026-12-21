@@ -75,4 +75,8 @@ Each of the 62 items from the old technician menu, the category button and actio
 | 61 | Help & setup | Help: list all actions | `sctl help` | lists actions | — |  |
 |  | Help & setup | Check the helper setup | `sctl selftest` | checks tools, logins, folders, empty settings | — |  |
 
-`{server}` = serial, BMC IP or OS IP (looked up in the rack scans). `{servers}` = one or more, or `rack:<SN>`. Exit codes: 0 OK · 1 a check found a problem · 2 bad input / not found · 3 BMC or host did not answer · 4 not configured.
+`{server}` = serial, BMC IP or OS IP (looked up in the rack scans). `{servers}` = one or more, or `rack:<SN>`. Exit codes: 0 OK · 1 a check found a problem · 2 bad input / not found · 3 BMC or host did not answer · 4 not configured. With many servers the exit code is the highest of them all.
+
+**How targets are found.** `{rack}` and `rack:<SN>` must be the full rack name: the file `rackscans/<SN>.csv` (upper/lower case does not matter). A partial name is refused and similar rack names are listed. A serial or IP that appears in more than one rack scan / the inventory with a different rack, serial, BMC IP or OS IP is refused — and so is a server whose BMC IP or OS IP is also listed for a different device (switch trays and power shelves too) — and the scans that disagree are listed with their dates: remove or refresh the outdated scan. Power, firmware and BIOS actions on several servers look up every server first and do **nothing** if one of them is unknown or unclear. Read-only tables still show the other servers and mark that one as skipped.
+
+**Unreachable is never OK.** When a BMC or OS does not answer, the action says *unreachable* and exits 3: no "0 found", no "Saved", no "All servers match.". Tables (status, IPs, trays, NVMe, firmware, drivers) say how many servers did not answer or were not checked.

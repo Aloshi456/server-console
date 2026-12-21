@@ -365,6 +365,8 @@ const SC = (() => {
           if (i.default !== undefined && !vals.includes(String(i.default))) errs.push(il + ": default must be one of the option values.");
         }
       }
+      if (i.raw !== undefined && (typeof i.raw !== "boolean" || t !== "select")) errs.push(il + ': "raw" is true or false, and only for a pick list.');
+      if (i.max_length !== undefined && !(Number.isInteger(i.max_length) && i.max_length > 0)) errs.push(il + ": max_length must be a whole number above 0.");
       if (t === "list" && i.max_items !== undefined && !(Number.isInteger(i.max_items) && i.max_items > 0)) errs.push(il + ": max_items must be a whole number above 0.");
       if (i.pattern !== undefined) { try { new RegExp("^(?:" + i.pattern + ")$"); } catch (e) { errs.push(il + ": pattern is not a valid regular expression."); } }
       if (!b.command.includes("{" + i.name + "}")) errs.push(il + ': command never uses {' + i.name + '}.');
@@ -408,6 +410,7 @@ const SC = (() => {
           if (!x.id || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(String(x.id).replace(/-/g, "_"))) errs.push(tl + ': "id" must be a short name like "rack-test".');
           else if (ids.has(x.id)) errs.push(tl + ': duplicate id "' + x.id + '".'); ids.add(x.id);
           ["label", "test_command"].forEach(k => { if (!x[k] || typeof x[k] !== "string") errs.push(tl + ': missing "' + k + '".'); });
+          if (x.timeout !== undefined && !(typeof x.timeout === "number" && x.timeout >= 0 && x.timeout < 1e7)) errs.push(tl + ": timeout must be a number of seconds (0 = no limit).");
           if (!x.target || typeof x.target !== "object" || !Array.isArray(x.target.options) || !x.target.options.length) errs.push(tl + ': "target" needs an "options" list (the units a technician can pick, e.g. racks).');
         });
         const acts = ts.actions;
@@ -427,6 +430,7 @@ const SC = (() => {
           else if (!isTexts(x.steps === undefined ? [] : x.steps)) errs.push(rl + ': "steps" must be a list of step ids.');
           else (x.steps || []).filter(y => !seen.has(y)).forEach(y => errs.push(rl + ': there is no fix step with the id "' + y + '".'));
         });
+        if (ts.engineers !== undefined && !(Array.isArray(ts.engineers) && ts.engineers.every(e => typeof e === "string"))) errs.push("troubleshooting.engineers must be a list of names.");
         if (ts.max_rounds !== undefined && !(Number.isInteger(ts.max_rounds) && ts.max_rounds >= 0)) errs.push("troubleshooting.max_rounds must be a whole number (0 = never escalate).");
         const fb = ts.feedback === undefined ? {} : ts.feedback;
         if (!fb || typeof fb !== "object" || Array.isArray(fb)) errs.push("troubleshooting.feedback must be an object.");
@@ -436,6 +440,7 @@ const SC = (() => {
       }
     }
     const ap = cfg.app || {};
+    [["port", 1, 65535], ["history_days", 0, 36500], ["default_timeout", 0, 1e7]].forEach(([k, lo, hi]) => { if (ap[k] !== undefined && !(Number.isInteger(ap[k]) && ap[k] >= lo && ap[k] <= hi)) errs.push("app." + k + " must be a whole number" + (lo ? " like 5000." : " (0 = " + (k === "history_days" ? "keep everything" : "no limit") + ").")); });
     if (ap.technicians !== undefined && !(Array.isArray(ap.technicians) && ap.technicians.every(t => typeof t === "string" && t.trim()))) errs.push('app.technicians must be a list of names, e.g. ["Ali", "Sam"] (or [] to use the Windows login).');
     const ps = cfg.input_presets;
     if (ps !== undefined) {
@@ -470,6 +475,18 @@ const SC = (() => {
       });
     });
     return errs;
+  }
+  // Pick-list values and units go into commands as written: plain, unless "raw": true. Required on the Admin page (mirrors plain_values).
+  function plainValues(cfg) {
+    const out = [], ts = cfg && cfg.troubleshooting && typeof cfg.troubleshooting === "object" ? cfg.troubleshooting : {};
+    ((cfg && Array.isArray(cfg.groups)) ? cfg.groups : []).forEach(g => (g && Array.isArray(g.buttons) ? g.buttons : []).forEach(b => (b && typeof b === "object" ? (Array.isArray(b.actions) ? b.actions : [b]) : []).forEach(a => {
+      if (!a || typeof a !== "object") return;
+      resolveInputs(cfg, a.inputs || []).forEach(i => { if (!i || i.type !== "select" || i.raw === true) return; const bad = normOptions(Array.isArray(i.options) ? i.options : []).map(o => o.value).find(v => !SAFE_RE.test(v));
+        if (bad !== undefined) out.push(g.name + " > " + b.label + " > " + (i.label || i.name) + ': the value "' + bad + '" has a space or a special character. Write  Text people see = value  with a plain value, or set "raw": true if it has to go into the command exactly like that.'); });
+    })));
+    (Array.isArray(ts.tests) ? ts.tests : []).forEach(x => { const tg = x && x.target; if (!tg || typeof tg !== "object") return; const bad = normOptions(Array.isArray(tg.options) ? tg.options : []).map(o => o.value).find(v => !v || !SAFE_RE.test(v));
+      if (bad !== undefined) out.push('Test "' + x.label + '": the unit "' + bad + '" has a space or a special character. Write  Text people see = value  with a plain value, e.g.  Rack 01 = rack01 .'); });
+    return out;
   }
   function checkItem(label, v, inp) {
     const max = inp.max_length || 64;
@@ -536,7 +553,7 @@ const SC = (() => {
   }
   const ANSI_RE = /\x1b\[[0-?]*[ -\/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)|\x1b[()][A-Za-z0-9]|\x1b[=>]/g;
   function clean(t) { return t.replace(ANSI_RE, "").replace(/\r\n/g, "\n").replace(/\r/g, "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, ""); }
-  return { gateways, SAFE_RE, quote, normOptions, resolveInputs, splitList, findRunnable, validateConfig, validateValues, build, publicConfig, clean, tsActions, tsReport, tsTrim, tsRule, tsSignature, tsClassify };
+  return { gateways, SAFE_RE, quote, normOptions, resolveInputs, splitList, findRunnable, validateConfig, plainValues, validateValues, build, publicConfig, clean, tsActions, tsReport, tsTrim, tsRule, tsSignature, tsClassify };
 })();
 
 /* ---------- The console UI. `backend` provides getConfig/getStatus/connect/reconnect/run/stop ---------- */
@@ -666,7 +683,8 @@ function ConsoleUI(root, backend, opts) {
     if (st.rev && S.cfg && S.cfg.rev && st.rev !== S.cfg.rev) freshButtons();
     R.stxt.textContent = st.message || st.state || ""; R.stxt.title = R.stxt.textContent;
     R.reconnect.textContent = st.state === "need_password" ? "Enter password" : "Reconnect";
-    R.reconnect.disabled = st.state === "connecting";
+    R.reconnect.disabled = st.state === "connecting" || (st.state === "connected" && !!(S.job || T.running));      // it would cut off the running command
+    R.reconnect.title = R.reconnect.disabled && st.state === "connected" ? "Not while a command is running" : "";
     if (st.state === "connected") S.pwDismissed = false;
     if (st.state === "need_password" && !S.pwOpen && !S.pwDismissed) askPassword(st);
   }
@@ -699,7 +717,7 @@ function ConsoleUI(root, backend, opts) {
   R.reconnect.onclick = async () => {
     if (S.status.state === "need_password") { S.pwDismissed = false; return askPassword(S.status); }
     renderStatus({ state: "connecting", message: "Reconnecting…" });
-    try { renderStatus(await backend.reconnect()); } catch (e) { renderStatus({ state: "error", message: String(e.message || e) }); }
+    try { renderStatus(await backend.reconnect()); } catch (e) { toast(String(e.message || e)); refreshStatus(); }
   };
 
   // hosted: signing out closes this technician's SSH connection, which also stops what they are running
@@ -740,7 +758,7 @@ function ConsoleUI(root, backend, opts) {
     f.oninput = draw; draw();
   }
   function select(b, clicked, actionId) {
-    if (S.sel && S.sel.id !== b.id) S.vals = currentValues();
+    S.vals = Object.assign({}, S.vals, currentValues());      // also when the same button is clicked again
     S.sel = b;
     if (b.actions) {
       let keep = null; try { keep = localStorage.getItem("sc.act." + b.label); } catch (e) {}
@@ -825,6 +843,7 @@ function ConsoleUI(root, backend, opts) {
   /* running */
   function setRunning(on) {
     const go = R.card.querySelector('[data-r2="run"]'); if (go) go.disabled = on;
+    renderStatus(S.status);
     R.stop.disabled = !on;
     clearInterval(S.timer);
     if (on) { S.startedAt = Date.now(); const tick = () => { R.runinfo.className = "sc-runinfo run"; R.runinfo.textContent = "Running " + S.job.label + " … " + Math.round((Date.now() - S.startedAt) / 1000) + "s"; }; tick(); S.timer = setInterval(tick, 1000); }
@@ -938,9 +957,10 @@ function ConsoleUI(root, backend, opts) {
     open.forEach(c => {
       const b = document.createElement("button"); b.className = "sc-chip " + c.status;
       b.textContent = "#" + c.id + " " + c.target_label + " · " + (c.status === "escalated" ? "engineer" : "round " + c.round + (r.max_rounds ? "/" + r.max_rounds : ""));
-      b.title = c.test_label; b.onclick = () => { R.tsTest.value = c.test_id; tsTargets(); R.tsTarget.value = c.target; T.lastOutcome = null; tsRefresh(); };
+      b.title = c.test_label; b.onclick = () => { const known = T.cfg.tests.find(t => t.id === c.test_id); if (!known || !known.targets.some(o => o.value === c.target)) return closeCase(c); R.tsTest.value = c.test_id; tsTargets(); R.tsTarget.value = c.target; T.lastOutcome = null; tsRefresh(); };
       R.tsOpen.appendChild(b);
     });
+    tsHold(!!T.running);
   }
   // The technician's ticks + text are kept per case (in this browser) until the round is recorded.
   const draftKey = v => "sc.tsdraft." + v.test + "." + v.target + "." + v.case_id;
@@ -950,6 +970,8 @@ function ConsoleUI(root, backend, opts) {
     return d;
   }
   function tsSaveDraft() { const v = T.view; if (v && v.status === "open") { try { localStorage.setItem(draftKey(v), JSON.stringify(tsDraft())); } catch (e) {} } tsGate(); }
+  // While a test runs, its unit stays selected: a result must never show up under another unit.
+  function tsHold(on) { [R.tsTest, R.tsTarget, ...R.tsOpen.querySelectorAll("button")].forEach(e => (e.disabled = on)); }
   function tsGate() {   // enable "Run test" only when the diagram's step 2 is complete
     const v = T.view; if (!v) return;
     let why = "";
@@ -961,7 +983,7 @@ function ConsoleUI(root, backend, opts) {
       else if (len > (fb.max_length || 2000)) why = "Feedback is too long.";
       R.tsFbCount.textContent = len + " / " + (fb.max_length || 2000);
     }
-    R.tsRun.disabled = !!why || !!T.running;
+    R.tsRun.disabled = !!why || !!T.running; tsHold(!!T.running);
     R.tsLock.textContent = why ? "🔒 " + why : v.status === "open" ? "Ready: run the test to get the new log." : "";
   }
   function tsFlow(stage) {   // 1 fail log · 2 actions + feedback · 3 new log · 4 outcome
@@ -988,7 +1010,10 @@ function ConsoleUI(root, backend, opts) {
     R.tsBadge.className = "sc-tsbadge " + v.status;
     R.tsBadge.textContent = v.status === "none" ? (v.last ? "No open case (last: #" + v.last.id + " " + v.last.status + ")" : "No open case")
       : v.status === "open" ? "Case #" + v.case_id + " · round " + v.round + (v.max_rounds ? " of " + v.max_rounds : "") : "Case #" + v.case_id + " · ESCALATED";
-    R.tsClose.hidden = v.status !== "escalated"; R.tsClose.textContent = "Engineer: close case";
+    const app = (S.cfg && S.cfg.app) || {}, engs = (T.cfg.engineers || []).filter(e => e !== "leads and admins");
+    const mayClose = app.hosted ? app.role !== "technician" || engs.some(e => e.toLowerCase() === S.tech) : !engs.length || engs.includes(S.tech);
+    R.tsClose.hidden = !(v.status === "escalated" || (v.status === "open" && mayClose)); R.tsClose.disabled = !!T.running;
+    R.tsClose.textContent = v.status === "escalated" ? "Engineer: close case" : "Close without a fix…"; R.tsClose.className = v.status === "escalated" ? "danger" : "";
     // 1. fail log
     R.tsLog.textContent = v.fail_log || (v.status === "none" ? "No fail log yet. Run the test on " + v.target_label + "." : "");
     // what failed, in words, with the fix steps the leads chose for this kind of failure. Only a hint: nothing is ticked.
@@ -1056,31 +1081,33 @@ function ConsoleUI(root, backend, opts) {
   R.tsFeedback.addEventListener("input", tsSaveDraft);
   R.tsRun.onclick = async () => {
     if (T.running || !(await needTech())) return;
-    const { test, target } = tsSel(); const label = (T.cfg.tests.find(t => t.id === test) || {}).label;
+    const { test, target } = tsSel(), tt = T.cfg.tests.find(t => t.id === test) || { targets: [] }, label = tt.label, unit = (tt.targets.find(o => o.value === target) || { label: target }).label;
     const v = T.view, d = v && v.status === "open" ? tsDraft() : { software: [], hardware: [], feedback: "" };
     T.running = { id: null }; T.lastOutcome = null; R.tsRun.disabled = true; R.tsStop.disabled = false; tsRender(v);
-    R.tsOut.textContent = ""; R.tsInfo.className = "sc-runinfo run"; R.tsInfo.textContent = "Running " + label + " on " + target + " …";
+    R.tsOut.textContent = ""; R.tsInfo.className = "sc-runinfo run"; R.tsInfo.textContent = "Running " + label + " on " + unit + " …"; renderStatus(S.status);
     let res;
     try { const job = await backend.troubleTest(test, target, t => { R.tsOut.appendChild(document.createTextNode(t)); R.tsOut.scrollTop = R.tsOut.scrollHeight; }, S.tech, Object.assign({}, d, { seen: v && v.case_id && v.status === "open" ? [v.case_id, v.round] : null })); T.running.id = job.jobId; res = await job.done; }
     catch (e) { res = { error: e.message }; }
-    T.running = null; R.tsStop.disabled = true;
+    T.running = null; R.tsStop.disabled = true; tsHold(false);
     if (res.outcome) { T.lastOutcome = res.outcome; try { localStorage.removeItem(draftKey(v)); } catch (e) {} }
     if (res.error && !res.case) { R.tsInfo.className = "sc-runinfo bad"; R.tsInfo.textContent = res.error; R.tsOut.appendChild(document.createTextNode("\n[" + res.error + "]\n")); }
-    else if (res.outcome) { R.tsInfo.className = "sc-runinfo " + (res.outcome === "resolved" ? "ok" : res.outcome === "different" ? "run" : "bad"); R.tsInfo.textContent = "Option " + OUT_NUM[res.outcome] + ": " + OUT_SHORT[res.outcome] + (res.case && res.case.status === "escalated" ? " · escalated to engineer" : ""); }
-    else if (res.passed) { R.tsInfo.className = "sc-runinfo ok"; R.tsInfo.textContent = "PASSED"; }
-    else if (res.case) { R.tsInfo.className = "sc-runinfo bad"; R.tsInfo.textContent = "FAILED - case #" + res.case.case_id + " opened"; }
-    else { R.tsInfo.className = "sc-runinfo"; R.tsInfo.textContent = "Test stopped (nothing recorded)"; }
+    else if (res.outcome) { R.tsInfo.className = "sc-runinfo " + (res.outcome === "resolved" ? "ok" : res.outcome === "different" ? "run" : "bad"); R.tsInfo.textContent = unit + " · Option " + OUT_NUM[res.outcome] + ": " + OUT_SHORT[res.outcome] + (res.case && res.case.status === "escalated" ? " · escalated to engineer" : ""); }
+    else if (res.passed) { R.tsInfo.className = "sc-runinfo ok"; R.tsInfo.textContent = unit + " · PASSED"; }
+    else if (res.case) { R.tsInfo.className = "sc-runinfo bad"; R.tsInfo.textContent = unit + " · FAILED - case #" + res.case.case_id + " opened"; }
+    else { R.tsInfo.className = "sc-runinfo"; R.tsInfo.textContent = unit + " · Test stopped (nothing recorded)"; }
     if (res.case) tsRender(res.case); else tsRefresh();
     tsCases(); refreshStatus();
   };
   R.tsStop.onclick = () => { if (T.running && T.running.id) { R.tsStop.disabled = true; backend.stop(T.running.id); } };
-  R.tsClose.onclick = async () => {
-    const v = T.view; if (!v || !(await needTech())) return;
-    const r = await modal({ title: "Close case #" + v.case_id + "?", text: "Only an engineer should do this, after reviewing every round and fixing the unit. It unlocks the test for " + v.target_label + ". Your name is recorded." + ((T.cfg.engineers || []).length ? "\nAllowed: " + T.cfg.engineers.join(", ") : ""), okText: "Close case", danger: true });
+  R.tsClose.onclick = () => { const v = T.view; if (v && v.case_id) closeCase({ id: v.case_id, test_id: v.test, target: v.target, target_label: v.target_label, status: v.status }); };
+  async function closeCase(c) {
+    if (!(await needTech())) return;
+    const gone = !T.cfg.tests.some(t => t.id === c.test_id && t.targets.some(o => o.value === c.target)), who = (T.cfg.engineers || []).length ? "\nAllowed: " + T.cfg.engineers.join(", ") : "";
+    const r = await modal({ title: "Close case #" + c.id + "?", text: (gone ? c.target_label + " is not in the list of units any more, so this case can't be tested again.\n" : c.status === "escalated" ? "Only an engineer should do this, after reviewing every round and fixing the unit. It unlocks the test for " + c.target_label + ".\n" : "The case ends without a fix. " + c.target_label + " has not passed the test.\n") + "Your name is recorded." + who, okText: "Close case", danger: true });
     if (!r.ok) return;
-    try { tsRender(await backend.troubleClose(v.test, v.target, S.tech)); } catch (e) { toast(e.message); }
+    try { const v = await backend.troubleClose(c.test_id, c.target, S.tech, c.id); if (v && T.view && v.target === T.view.target && v.test === T.view.test) tsRender(v); toast("Case #" + c.id + " is closed"); } catch (e) { toast(e.message); }
     tsCases();
-  };
+  }
   R.tsCsv.onclick = () => backend.troubleCsv();
 
   const ST_LABEL = { ok: "✓ OK", failed: "✗ Failed", stopped: "■ Stopped", timeout: "⏱ Time limit", rejected: "⛔ Blocked input", error: "⚠ Error" };

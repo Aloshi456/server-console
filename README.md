@@ -2,7 +2,7 @@
 
 A click-only web dashboard that lets technicians run predefined Linux test commands on a server by pressing buttons, instead of typing in MobaXterm or an SSH terminal.
 
-> **Status: prototype (v3.2).** One Flask + Paramiko app with two modes: single-user on a technician's Windows PC, or **hosted** on one Windows server where every technician signs in with their own SSH login. Not yet tested against real servers. The final product is a **centrally hosted website, run by the SBI team**, that technicians open in a browser, that the team controls remotely from an admin area, and that integrates with the company's other software systems (via API, export or embedding) so everyone gets central visibility of runs, failures and fixes. This repository holds the prototype that proves the workflow.
+> **Status: prototype (v3.3).** One Flask + Paramiko app with two modes: single-user on a technician's Windows PC, or **hosted** on one Windows server where every technician signs in with their own SSH login. Not yet tested against real servers. The final product is a **centrally hosted website, run by the SBI team**, that technicians open in a browser, that the team controls remotely from an admin area, and that integrates with the company's other software systems (via API, export or embedding) so everyone gets central visibility of runs, failures and fixes. This repository holds the prototype that proves the workflow.
 
 ## What it does
 
@@ -35,6 +35,9 @@ A click-only web dashboard that lets technicians run predefined Linux test comma
 | `gen.py` | Assembles `out/ServerConsole_Builder/` (one PC), `out/ServerConsole_Server/` (hosted) and `out/ServerConsole_TestLab.html` |
 | `pkg.sh` | Runs `gen.py` and zips the Windows package into `pkg/` |
 | `test/` | Playwright UI tests (`test_app.js` expects the app running against an sshd; `test_lab*.js` use the generated Test Lab) |
+| `test/test_results.py` | Honest results: what is recorded as passed, failed or not at all; Stop and Reconnect; settings with mistakes: `python test/test_results.py` |
+| `test/test_admin_ui.js` | The Admin page's editor in Node, without a browser: `node test/test_admin_ui.js` |
+| `test/test_packaging.py` | No private files in the release zips: `python test/test_packaging.py` |
 | `test/test_admin.py` | Roles and the Admin page: rights of every address, refused saves, outdated pages, versions, user list, restart: `python test/test_admin.py` |
 | `test/test_hosted.py` | Hosted mode over real HTTPS with several technicians at once, through real SSH servers it starts itself (`test/ssh_servers.py`): `python test/test_hosted.py` |
 | `test/test_gateway.py` | SSH gateway login against two real SSH servers it starts itself: `python test/test_gateway.py` (needs paramiko + flask) |

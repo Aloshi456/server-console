@@ -66,7 +66,7 @@ table.t td{border-bottom:1px solid var(--line);padding:6px 10px;vertical-align:t
   <div class="lab-panel" id="p-config" hidden>
     <div class="box">
       <h2>Button Config (config.json)</h2>
-      <p>Edit the buttons here, press <b>Check</b>, then <b>Apply</b> to try them in the Console tab. When happy, <b>Download config.json</b> and put it next to the real app (the password is always removed from the download).</p>
+      <p>Edit the buttons here, press <b>Check</b>, then <b>Apply</b> to try them in the Console tab. When happy, <b>Download config.json</b> and put it next to the real app (passwords are always removed from the download).</p>
       <div class="row">
         <button id="cfgCheck">Check</button><button class="primary" id="cfgApply">Apply</button>
         <button id="cfgUndo">Undo changes</button><button id="cfgReset">Reset to default</button>
@@ -194,8 +194,13 @@ function applyConfig(c) {
 $("cfgApply").onclick = () => { const c = parseCfg(); if (!c) return; applyConfig(c); cfgMsg(true, "Applied: " + countButtons(c) + " buttons are now in the Console tab."); };
 $("cfgUndo").onclick = () => { showCfg(); cfgMsg(true, "Back to the config that is currently applied."); };
 $("cfgReset").onclick = () => { applyConfig(clone(DEFAULT_CONFIG)); showCfg(); cfgMsg(true, "Reset to the default config."); };
-function exportConfig(c) { const x = clone(c); if (x.server) { x.server.password = ""; if ("key_passphrase" in x.server) x.server.key_passphrase = ""; } return JSON.stringify(x, null, 2) + "\n"; }
-$("cfgDownload").onclick = () => { const c = parseCfg(); if (!c) return; download("config.json", exportConfig(c), "application/json"); cfgMsg(true, "Downloaded config.json (password left empty on purpose)."); };
+// The download has no logins in it: empties every password / key_passphrase in the server section, gateways included.
+function clearSecrets(x) {
+  if (!x || typeof x !== "object") return;
+  for (const k of Object.keys(x)) { if (/pass(word|phrase)$/i.test(k)) x[k] = ""; else clearSecrets(x[k]); }
+}
+function exportConfig(c) { const x = clone(c); if (x.server) { x.server.password = ""; clearSecrets(x.server); } return JSON.stringify(x, null, 2) + "\n"; }
+$("cfgDownload").onclick = () => { const c = parseCfg(); if (!c) return; download("config.json", exportConfig(c), "application/json"); cfgMsg(true, "Downloaded config.json (passwords left empty on purpose)."); };
 $("cfgLoad").onclick = () => $("cfgFile").click();
 $("cfgFile").onchange = async e => { const f = e.target.files[0]; if (!f) return; cfgText.value = await f.text(); e.target.value = ""; const c = parseCfg(); if (c) cfgMsg(true, "Loaded " + f.name + ". Press Apply to use it."); };
 function refreshGroups() { $("abGroups").innerHTML = ""; lab.config.groups.forEach(g => { const o = document.createElement("option"); o.value = g.name; $("abGroups").appendChild(o); }); }
@@ -492,7 +497,15 @@ const TESTS = [
     const q = await env.be.history({ q: "load average" }); assert(q.total === 1 && q.runs[0].button === "Uptime", "search in output");
     const csv = env.be.csv({}); assert(csv.startsWith("﻿Run,Started") && csv.includes("Ben") && csv.includes("All racks"), "csv"); return "filters, search and CSV OK";
   }],
-  ["Downloaded config.json never contains the password", async () => { const c = clone(DEFAULT_CONFIG); c.server.password = "s3cret!"; const t = exportConfig(c); assert(!t.includes("s3cret!") && /"password": ""/.test(t), t.slice(0, 200)); return "password removed"; }],
+  ["Downloaded config.json never contains the password", async () => { const c = clone(DEFAULT_CONFIG); c.server.password = "s3cret!"; const t = exportConfig(c); assert(!t.includes("s3cret!") && /"password": ""/.test(t), t.slice(0, 200));
+    const gw = n => ({ host: "gw" + n + ".lab", port: 22, username: "jump", auth: n % 2 ? "password" : "key", password: "s3cret!gw" + n, key_file: "id" + n, key_passphrase: "s3cret!key" + n });
+    for (const gateway of [gw(1), [gw(1), gw(2), { host: "gw3.lab" }]]) {
+      c.server.key_passphrase = "s3cret!key"; c.server.gateway = gateway; const before = JSON.stringify(c), t = exportConfig(c), want = clone(c);
+      [want.server].concat(want.server.gateway).forEach(s => { if ("password" in s) s.password = s.key_passphrase = ""; });
+      assert(!t.includes("s3cret!"), "a gateway login is in the download"); assert(t === JSON.stringify(want, null, 2) + "\n", "something else changed: " + t.slice(0, 700));
+      assert(JSON.stringify(c) === before, "the config in use was changed");
+    }
+    return "removed from the server, a single gateway and a chain; everything else and the config in use unchanged"; }],
   ["Troubleshoot: a fail opens a case with the fail log; re-test needs actions + feedback", async () => {
     const env = await makeEnv(); await env.login(); env.s.settings.faults.rack02 = "always";
     const r = await tsRun(env, "rack02"); const c = r.res.case;

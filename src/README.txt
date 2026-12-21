@@ -1,5 +1,18 @@
-SERVER CONSOLE  (version 3.2)
+SERVER CONSOLE  (version 3.3)
 =============================
+
+NEW IN 3.3  (update: 3.2 has mistakes that can act on the wrong rack)
+  - sctl only accepts exact rack names, and stops when a server is in two rack scans with different
+    addresses. Copy the new jumphost/sctl to the jump host too.
+  - Checks on servers that do not answer say so. They used to look like a good result.
+  - Troubleshoot: a round is only recorded when the test really ran and wrote a new, readable log.
+    Failed checks in the log always count as failed, also when the test command says it was fine.
+  - Reconnect does not cut off a running command. A clicked button keeps what was typed.
+  - Any open case can be closed, also when its rack is no longer in the list.
+  - build.bat keeps config, history and logs also when a build fails. If it finds two versions of a
+    file, the older one is kept next to it with "_kept_" and the date in its name.
+  - Pick lists: a value with a space or special character needs "raw": true (used for *rack*).
+    Write  "label": "Rack 01", "value": "rack01"  for names with spaces.
 
 NEW IN 3.2
   - Troubleshoot reads the logs of the validation test: it lists the failed checks (found and
@@ -307,7 +320,8 @@ name, the options they picked, the exact command and the full output.
   line is filled in, that action prints NOT CONFIGURED (exit code 4) instead of guessing.
   "Check the helper setup" lists what is still empty. ACTIONS.md shows which action needs what.
 
-  Exit codes: 0 OK · 1 a check found a problem · 2 bad input / server not in a rack scan ·
+  Exit codes: 0 OK · 1 a check found a problem · 2 stopped before doing anything: bad input, unknown
+              rack or server, or rack scans that disagree about a server ·
               3 BMC or host did not answer · 4 not configured in sctl.env
 
 

@@ -1143,6 +1143,7 @@
               "name": "rack",
               "label": "Rack",
               "type": "select",
+              "raw": true,
               "default": "*rack*",
               "options": [
                 {
@@ -1170,6 +1171,7 @@
               "name": "rack",
               "label": "Rack",
               "type": "select",
+              "raw": true,
               "default": "*rack*",
               "options": [
                 {
@@ -1209,6 +1211,7 @@
               "name": "rack",
               "label": "Rack",
               "type": "select",
+              "raw": true,
               "default": "*rack*",
               "options": [
                 {

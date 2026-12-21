@@ -6,16 +6,38 @@ W="$H/work"; rm -rf "$W"; mkdir -p "$W/bin" "$W/sctl/rackscans" "$W/sctl/firmwar
 cp "$1/sctl" "$W/sctl/sctl"; chmod +x "$W/sctl/sctl"
 printf 'BMCIMAGE' > "$W/sctl/firmware/bmc/obmc-2.15.0.tar"
 printf 'PMCIMAGE' > "$W/sctl/firmware/pmc/pmc-1.1.bin"
-{ echo "slot,type,serial,bmc_ip,os_ip,bmc_mac"
-  for s in 1 2 3; do echo "$s,compute,ZT2541$s,127.0.0.1:8443,10.20.1.1$s,aa:bb:cc:00:00:0$s"; done
-  echo "19,switch,ZTSW01,127.0.0.1:8443,10.20.1.219,aa:bb:cc:00:01:01"
-  echo "21,pmc,ZTPMC01,127.0.0.1:8443,,aa:bb:cc:00:02:01"; } > "$W/sctl/rackscans/RK25A01.csv"
+# Two scan files that differ only by case: only possible on a case-sensitive file system (on Windows: switched on for this folder)
+cd "$W/sctl/rackscans" && { command -v fsutil.exe >/dev/null && fsutil.exe file setCaseSensitiveInfo "$(cygpath -w "$PWD")" enable
+  touch a A; [ "$(ls | wc -l)" -eq 2 ] && touch ../case_ok; rm -f a A; } >/dev/null 2>&1
+# Every device has its own BMC address: 127.0.0.1:8443-8465 are ports of the one mock Redfish BMC,
+# (8443-8470), 127.0.0.1:1-9 are BMCs that do not answer, OS 10.20.1.90-94 do not answer (see the stubs)
+rs() { local f="$W/sctl/rackscans/$1.csv"; shift; { echo "slot,type,serial,bmc_ip,os_ip,bmc_mac"; printf '%s,\n' "$@"; } > "$f"; }
+L=127.0.0.1:84; X=127.0.0.1:
+rs RK25A01  "1,compute,ZT25411,${L}43,10.20.1.11" "2,compute,ZT25412,${L}44,10.20.1.12" "3,compute,ZT25413,${L}45,10.20.1.13" \
+            "19,switch,ZTSW01,${L}46,10.20.1.219" "21,pmc,ZTPMC01,${L}47,"
+rs RK25A10  "1,compute,ZT30001,${L}48,10.20.1.31" "21,pmc,ZTPMC10,${L}49,"           # the rack that "RK25A1" must not hit
+rs RKDEAD   "1,compute,ZTDEAD1,${X}9,10.20.1.91" "2,compute,ZTDEAD2,${X}8,10.20.1.92" "19,switch,ZTSWDEAD,${X}7,10.20.1.94" "21,pmc,ZTPMCDEAD,${X}6,"
+rs RKMISC   "1,compute,ZTNOOS,${L}50,10.20.1.93" "2,compute,ZTVER,${L}51,10.20.1.95" "3,compute,ZTNODRV,${L}52,10.20.1.96" "4,compute,ZTNOBMC,,10.20.1.97"
+rs RKSWONLY "19,switch,ZTSW02,${L}53,10.20.1.229"
+rs RKNEW    "1,compute,ZTDUP,${L}54,10.20.1.41" "2,compute,ZTGOOD,${L}55,10.20.1.42" "3,compute,ZTSAME,${L}56,10.20.1.43" "4,switch,ZTINV,${L}57,10.20.1.44" \
+            "5,compute,ZTGOOD2,${L}59,10.20.1.45" "6,switch,ZTSW03,${L}60,10.20.1.46" "21,pmc,ZTPMCD,${L}58,"
+rs RKPMC    "21,pmc,ZTPMCX,${L}63,"
+# placeholders (N/A, -, 0.0.0.0, none) are not addresses: these servers do not clash with each other
+rs RKNA     "1,compute,ZTNA1,${L}64,N/A" "2,compute,ZTNA2,${L}65,-" "3,compute,ZTNA3,${L}66,0.0.0.0" "4,compute,ZTNA4,${L}67,N/A" \
+            "19,switch,N/A,${L}68,10.20.1.71" "20,switch,none,${L}69,10.20.1.72" "21,pmc,-,${L}70,"
+# outdated: ZTDUP and ZTPMCD have moved; the IPs of ZTGOOD (BMC), ZTGOOD2 (OS), ZTSW03 (BMC) and ZTPMCX (BMC) now belong to other devices
+rs RKOLD    "5,compute,ZTDUP,${X}4,10.20.1.41" "21,pmc,ZTPMCD,${X}3," "7,compute,ZTSTALE,${L}55,10.20.1.60" "8,compute,ZTOSOLD,${X}2,10.20.1.45" \
+            "9,switch,ZTSWOLD,${L}60,10.20.1.61" "22,pmc,ZTPMCY,${L}63," "10,compute,ZTNA5,127.0.0.1:8471,N/A"
+[ ! -e "$W/sctl/case_ok" ] || { rs RKCASE "1,compute,ZTCASE1,${L}61,10.20.1.51"; rs rkcase "1,compute,ZTCASE2,${L}62,10.20.1.52"; }
+{ echo "rack,slot,type,serial,bmc_ip,os_ip,bmc_mac"; echo "RKNEW,3,compute,ZTSAME,${L}56,10.20.1.43,"; echo "RKNEW,4,switch,ZTINV,${X}5,10.20.1.44,"; echo "RKX,1,compute,ZTNA6,127.0.0.1:8471,-,"; } > "$W/sctl/inv.csv"
+mkdir -p "$W/scan/assembly"; echo "scan of ZT254110" > "$W/scan/assembly/ZT254110.txt"; echo "scan of ZT25411" > "$W/scan/assembly/2026_zt25411_a.txt"
+touch -d '2020-01-01' "$W/scan/assembly/2026_zt25411_a.txt"                          # older than the file of the similar serial
 cat > "$W/sctl/sctl.env" <<EOF
 BMC_USER=root
 BMC_PASS=secret
 OS_PASS=ospw
 RACKSCAN_DIR="$W/sctl/rackscans"
-INVENTORY="$W/sctl/none.csv"
+INVENTORY="$W/sctl/inv.csv"
 FW_DIR="$W/sctl/firmware"
 COLLECT_DIR="$W/collect"
 MULTI_STAGGER=0
@@ -23,12 +45,24 @@ XGMI_HANG_CODES="0xB2"
 ZTSA701_ATTRS='{"SmtMode":"Disabled","XgmiSpeed":"32G"}'
 CPER_DECODE_CMD="cper-convert to-json {FILE}"
 EOF
-chmod 600 "$W/sctl/sctl.env"
-# ---- stubs
+cat > "$W/sctl/sctl2.env" <<EOF
+. "$W/sctl/sctl.env"
+CPLD_DUMP_CMD="cat /proc/cpld"
+EAM_LOG_CMD="eamtool logs"
+AMC_JOURNAL_CMD="ssh root@amc journalctl -n {N}"
+AUTORUN_CMD="/opt/autorun"
+INBAND_UPDATE_CMDS="update one; update two"
+SCAN_DIR="$W/scan"
+AINIC_EXPECTED=8
+NVME_EXPECTED=8
+EOF
+chmod 600 "$W/sctl/"*.env
+# ---- stubs. Each writes its arguments to $SCTL_CALLS, so a test can check what was really sent
 cat > "$W/bin/ipmitool" <<'EOF'
 #!/usr/bin/env bash
-a="$*"
-[ "$IPMI_PASSWORD" = secret ] || { echo "Error: Unable to establish IPMI v2 / RMCP+ session"; exit 1; }
+a="$*"; echo "ipmitool $a" >> "${SCTL_CALLS:-/dev/null}"
+case "$a" in *"-H 127.0.0.1:"[1-9]" "*) IPMI_PASSWORD="";; esac      # does not answer
+[ "$IPMI_PASSWORD" = secret ] || { echo "Error: Unable to establish IPMI v2 / RMCP+ session" >&2; exit 1; }
 case "$a" in
   *"chassis power status"*) echo "Chassis Power is on";;
   *"chassis status"*) printf 'System Power         : on\nPower Overload       : false\nLast Power Event     : \n';;
@@ -47,16 +81,23 @@ esac
 EOF
 cat > "$W/bin/ping" <<'EOF'
 #!/usr/bin/env bash
-for x in "$@"; do h="$x"; done
-[ "$h" = 10.9.9.9 ] && exit 1; exit 0
+for x in "$@"; do h="$x"; done; echo "ping $h" >> "${SCTL_CALLS:-/dev/null}"
+[ -z "$PING_DOWN" ] || exit 1
+case "$h" in 10.9.9.9|127.0.0.1:[1-9]|10.20.1.9[0-4]) exit 1;; esac; exit 0
 EOF
+printf '#!/usr/bin/env bash\nexit 0\n' > "$W/bin/sleep"      # no real waiting
 cat > "$W/bin/sshpass" <<'EOF'
 #!/usr/bin/env bash
 [ "$1" = -e ] && shift; exec "$@"
 EOF
 cat > "$W/bin/ssh" <<'EOF'
 #!/usr/bin/env bash
-for x in "$@"; do c="$x"; done
+for x in "$@"; do c="$x"; done; echo "ssh $*" >> "${SCTL_CALLS:-/dev/null}"
+case "$*" in
+  *@127.0.0.1:[1-9]\ *|*@10.20.1.9[0-4]\ *) echo "ssh: connect to host: No route to host" >&2; exit 255;;
+  *@10.20.1.95\ *"uname -r"*"modinfo"*"rocm"*) echo "6.8.0-45|6.9.9|6.4.1|25.1.0"; exit;;      # another amdgpu version
+  *@10.20.1.96\ *"uname -r"*"modinfo"*"rocm"*) echo "6.8.0-45|-|6.4.1|25.1.0"; exit;;          # no amdgpu driver
+esac
 case "$c" in
   *"uname -r"*"modinfo"*"rocm"*) echo "6.8.0-45|6.10.5|6.4.1|25.1.0";;
   *"lspci -nn -d 1dd8"*) printf 'PCI devices:\n41:00.0 Ethernet controller [0200]: Pensando Systems DSC Ethernet Controller [1dd8:1002]\nc1:00.0 Ethernet controller [0200]: Pensando Systems DSC Ethernet Controller [1dd8:1002]\n\nNetwork ports (ionic driver):\n  enp65s0np0   up     version: 25.1.0 firmware-version: 1.2.3\n';;

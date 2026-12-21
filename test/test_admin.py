@@ -379,6 +379,16 @@ def escalated():
 
 escalated()
 check(tom.open("POST", "/api/trouble/close", TS).status == 403 and lea.open("POST", "/api/trouble/close", TS).status == 200, "a lead closes cases")
+with sc._db_lock, sc._db() as con:                   # an open case, on a unit that is not in the list any more
+    old = con.execute("INSERT INTO ts_cases (test_id, test_label, target, target_label, status, round, opened) VALUES ('gone','x','r9','r9','open',1,'2026')").lastrowid
+check(tom.open("POST", "/api/trouble/close", {"case_id": old}).status == 403, "a technician closed a case without a fix")
+admins, sc.HOSTING["admins"] = sc.HOSTING["admins"], []
+sc.PEOPLE.pop("lea"); sc.CFG["troubleshooting"]["engineers"] = []
+r = tom.open("POST", "/api/trouble/close", {"case_id": old})               # nobody is admin, lead or engineer yet
+check(r.status == 403 and r.json["error"] == "Only an engineer, a lead or an admin can close a case.", "with nobody on any list, a technician could close cases: %s" % r.text)
+sc.HOSTING["admins"], sc.PEOPLE["lea"] = admins, "lead"
+r = lea.open("POST", "/api/trouble/close", {"case_id": old})
+check(r.status == 200 and r.json["case"] is None and lea.open("POST", "/api/trouble/close", {"case_id": old}).status == 409, r.text)
 lea.load()
 v, c = draft(lea)
 c["troubleshooting"]["engineers"] = ["Tom"]

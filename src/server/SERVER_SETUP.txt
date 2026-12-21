@@ -141,6 +141,8 @@ EVERY DAY
 
   UPDATE: end the task, replace every file except config.json, cert.pem, key.pem and data,
     then start the task. Coming from 3.0: also add  "admins": ["your username"]  to "hosting".
+    Coming from 3.2 or older: also replace /opt/sctl/sctl on the Linux server (keep sctl.env). If the
+    Admin page then lists problems with a pick list, see "raw" in Admin > the input > Choices.
     Coming from 3.1 with buttons saved on the Admin page: the suggestions are not there yet. Add them
     in Admin > Fix steps, and raise the time limit of the test if it is still 600 seconds.
   REMOVE:  powershell -ExecutionPolicy Bypass -File install_server.ps1 -Uninstall

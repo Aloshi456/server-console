@@ -19,8 +19,8 @@
 #  Every command it sends is printed first as a line starting with "$ " or "[redfish]",
 #  with passwords shown as ****, so History shows exactly what happened.
 #
-#  Exit codes: 0 ok · 1 check found a problem · 2 bad input / not found · 3 BMC/host error
-#              4 site setting not configured in sctl.env
+#  Exit codes: 0 ok · 1 check found a problem · 2 bad input / not found · 3 BMC/host did not answer
+#              4 site setting not configured in sctl.env.  Many servers: the highest code of them all.
 # =============================================================================================
 SCTL_VERSION="1.0.0"
 set -o pipefail
@@ -89,65 +89,145 @@ png()  { ping -c 2 -W 2 "$1" >/dev/null 2>&1 && echo up || echo DOWN; }
 notconf() { printf 'NOT CONFIGURED: %s\nSet %s in %s (ask the engineer who owns the old menu script for the exact command), then run "sctl selftest".\n' "$2" "$1" "$SCTL_ENV"; exit 4; }
 fill() { local s="$1"; s="${s//\{SN\}/$T_SN}"; s="${s//\{BMC\}/$T_BMC}"; s="${s//\{OS\}/$T_OS}"; s="${s//\{RACK\}/$T_RACK}"; s="${s//\{N\}/${2:-}}"; s="${s//\{FILE\}/${3:-}}"; printf '%s' "$s"; }
 num()  { [[ "$1" =~ ^[0-9]+$ ]] || die "'$1' is not a number."; }
+png_or() { if [ -n "$1" ]; then png "$1"; else echo -; fi; }
+worst() { [ "$1" -le "$rc" ] || rc="$1"; }   # keep the highest exit code in the caller's rc
+noans() { [ "$1" -ne 3 ] || rc=3; }          # same, but only "did not answer" counts
+has_bmc()  { [ -n "$T_BMC" ] || { echo "ERROR: No BMC IP known for $T_SN (add it to the rack scan)." >&2; return 1; }; }
+need_bmc() { [ -n "$BMC" ] || die "No BMC IP known for $T_SN (add it to the rack scan)."; }
 
 # ---------------------------------------------------------------- inventory / rack scans
 # Rows: rack,slot,type,serial,bmc_ip,os_ip,bmc_mac   (type = compute | switch | pmc)
-rack_csv() {  # rack_csv RACK -> slot,type,serial,bmc_ip,os_ip,bmc_mac
-  local r="$1" f
-  if [ -n "$RACKSCAN_CMD" ]; then eval "${RACKSCAN_CMD//\{RACK\}/$(printf %q "$r")}"; return; fi
-  f="$RACKSCAN_DIR/$r.csv"
-  [ -r "$f" ] || f="$(ls -t "$RACKSCAN_DIR"/*"$r"*.csv 2>/dev/null | head -n1)"
-  [ -n "$f" ] && [ -r "$f" ] || return 1
-  tr -d '\r' < "$f" | awk -F, 'tolower($1)!="slot" && NF>=5 && $0!~/^[[:space:]]*#/'
+rack_ok() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "'$1' is not a valid rack name."; }
+rack_file() { # rack_file RACK -> its scan file. Only the exact name counts (upper/lower case does not matter)
+  local r="${1,,}" f b x y hit=() like=""
+  rack_ok "$1"; x="${r//[0._-]/}"
+  for f in "$RACKSCAN_DIR"/*.csv; do
+    [ -e "$f" ] || continue
+    b="${f##*/}"; b="${b%.csv}"; y="${b,,}"; y="${y//[0._-]/}"      # RK25A1 ~ RK25A01 ~ RK25A10
+    if [ "${b,,}" = "$r" ]; then hit+=("$f"); elif [[ "$y" == *"$x"* || ( -n "$y" && "$x" == *"$y"* ) ]]; then like+="${like:+, }$b"; fi
+  done
+  [ "${#hit[@]}" -gt 0 ] || die "No rack scan for '$1' in $RACKSCAN_DIR.${like:+ Similar rack names: $like.} Type the full rack name, or add its rack scan."
+  [ "${#hit[@]}" -eq 1 ] || die "Rack '$1' has ${#hit[@]} scan files whose names differ only in upper/lower case: ${hit[*]##*/}. Remove the outdated one from $RACKSCAN_DIR."
+  [ -r "${hit[0]}" ] || die "Cannot read ${hit[0]} (file permissions)."
+  printf '%s' "${hit[0]}"
 }
-all_rows() {
-  local f
-  [ -r "$INVENTORY" ] && tr -d '\r' < "$INVENTORY" | awk -F, 'tolower($1)!="rack" && NF>=6 && $0!~/^[[:space:]]*#/'
-  if [ -d "$RACKSCAN_DIR" ]; then
-    for f in "$RACKSCAN_DIR"/*.csv; do [ -e "$f" ] || continue
-      tr -d '\r' < "$f" | awk -F, -v r="$(basename "$f" .csv)" 'tolower($1)!="slot" && NF>=5 && $0!~/^[[:space:]]*#/ {print r","$0}'
-    done
-  fi
+rack_csv() {  # rack_csv RACK -> slot,type,serial,bmc_ip,os_ip,bmc_mac. Unknown rack = exit 2, so call it as  x="$(rack_csv ..)" || exit 2
+  local r="$1" f o; rack_ok "$r"
+  if [ -n "$RACKSCAN_CMD" ]; then o="$(eval "${RACKSCAN_CMD//\{RACK\}/$(printf %q "$r")}")" || die "No rack scan for '$r': RACKSCAN_CMD failed."
+  else f="$(rack_file "$r")" || exit 2; o="$(cat "$f")" || die "Cannot read $f."; fi
+  o="$(tr -d '\r' <<<"$o" | awk -F, 'tolower($1)!="slot" && NF>=5 && $0!~/^[[:space:]]*#/')"
+  [ -n "$o" ] || die "No rack scan for '$r': the scan lists no servers."
+  printf '%s\n' "$o"
 }
-rack_rows() { rack_csv "$1" | awk -v r="$1" '{print r","$0}'; }
-# resolve ID [os]: ID = serial, BMC IP or OS IP. Sets T_RACK T_SLOT T_TYPE T_SN T_BMC T_OS and BMC.
-resolve() {
-  local id="$1" row
-  T_RACK=""; T_SLOT=""; T_TYPE=""; T_SN=""; T_BMC=""; T_OS=""
-  row="$(all_rows | awk -F, -v id="$id" 'BEGIN{l=tolower(id)} tolower($4)==l || $5==id || $6==id {print; exit}')"
-  if [ -n "$row" ]; then
-    IFS=, read -r T_RACK T_SLOT T_TYPE T_SN T_BMC T_OS _ <<<"$row"
+all_rows() {  # every known row as rack,slot,type,serial,bmc_ip,os_ip,...; a line "@FILE" comes before the rows of each file
+  local f l=()
+  for f in "$INVENTORY" "$RACKSCAN_DIR"/*.csv; do [ -e "$f" ] || continue; if [ -r "$f" ]; then l+=("$f"); else warn "cannot read $f - it is left out."; fi; done
+  [ "${#l[@]}" -gt 0 ] || return 0
+  awk -F, -v inv="$INVENTORY" 'FNR==1 {r=FILENAME; sub(/.*\//, "", r); sub(/\.csv$/, "", r); print "@" FILENAME}
+    {sub(/\r$/, "")} /^[[:space:]]*#/ {next}
+    FILENAME==inv {if (tolower($1)!="rack" && NF>=6) print; next}
+    tolower($1)!="slot" && NF>=5 {print r "," $0}' "${l[@]}"
+  return 0
+}
+rack_rows() { # rack_rows RACK -> rows with the rack name (as the file is named) in front
+  local r="$1" o; o="$(rack_csv "$r")" || exit 2
+  [ -n "$RACKSCAN_CMD" ] || r="$(basename "$(rack_file "$r")" .csv)"
+  awk -v r="$r" '{print r","$0}' <<<"$o"
+}
+# find_row ID -> rack,slot,type,serial,bmc_ip,os_ip. Exit 1 = unknown. Exit 2 = the rows that belong together disagree on
+# rack, serial, BMC IP or OS IP; then prints FILE|rack|slot|serial|bmc|os per row. Rows belong together when they match ID or
+# share a serial, BMC IP or OS IP with such a row (so an IP claimed by another device stops too). An empty field never counts,
+# and neither does a placeholder (N/A, -, none, TBD, 0.0.0.0 ...): only IPv4[:port] / host names count as addresses.
+find_row() { all_rows | awk -F, -v id="$1" '
+  function addr(v) {return (v ~ /^[0-9][0-9]?[0-9]?\.[0-9][0-9]?[0-9]?\.[0-9][0-9]?[0-9]?\.[0-9][0-9]?[0-9]?(:[0-9]+)?$/ && v !~ /^0\.0\.0\.0(:|$)/) ||
+    (v ~ /^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+(:[0-9]+)?$/ && v ~ /[A-Za-z]/ && tolower(v) !~ /^n\.a$/)}
+  function serial(v) {return tolower(v) !~ /^(n\/?a|n\.a\.?|none|null|nil|tbd|tba|unknown|-+|\?+|0+|x+)$/}
+  function take(i) {got[i]=1; if(V[i,4]!="") sn[tolower(V[i,4])]=1; if(V[i,5]!="") bm[V[i,5]]=1; if(V[i,6]!="") os[V[i,6]]=1}
+  function cmp(i,  k) {for(k=1;k<=6;k++) if(O[k]=="") O[k]=V[i,k]; else if(V[i,k]!="" && k!=2 && k!=3 && tolower(V[i,k])!=tolower(O[k])) bad=1}
+  /^@/ {file=substr($0,2); next}
+  {n++; F[n]=file; for(k=1;k<=6;k++) {v=$k; gsub(/^[ \t]+|[ \t]+$/, "", v); V[n,k]=v}
+   if(!serial(V[n,4])) V[n,4]=""; if(!addr(V[n,5])) V[n,5]=""; if(!addr(V[n,6])) V[n,6]=""}   # placeholders = empty
+  END {l=tolower(id)
+    for(i=1;i<=n;i++) if(tolower(V[i,4])==l || V[i,5]==id || V[i,6]==id) {hit[i]=1; take(i)}
+    for(more=1; more;) {more=0
+      for(i=1;i<=n;i++) if(!(i in got) && ((V[i,4]!="" && tolower(V[i,4]) in sn) || (V[i,5]!="" && V[i,5] in bm) || (V[i,6]!="" && V[i,6] in os))) {take(i); more=1}}
+    for(i=1;i<=n;i++) if(i in hit) cmp(i)                    # the rows that match come first (slot, type)
+    for(i=1;i<=n;i++) if((i in got) && !(i in hit)) cmp(i)
+    for(i=1;i<=n;i++) if(i in got) I[++m]=i
+    if(!m) exit 1
+    if(bad) {for(j=1;j<=m;j++) {i=I[j]; print F[i]"|"V[i,1]"|"V[i,2]"|"V[i,4]"|"V[i,5]"|"V[i,6]}; exit 2}
+    print O[1]","O[2]","O[3]","O[4]","O[5]","O[6]}'; }
+# lookup ID [os]: ID = serial, BMC IP or OS IP. Sets T_RACK T_SLOT T_TYPE T_SN T_BMC T_OS and BMC.
+# Returns 1 = not found, 2 = the rack scans disagree (both with a message).
+lookup() {
+  local id="$1" row rc f r s n b o
+  T_RACK=""; T_SLOT=""; T_TYPE=""; T_SN=""; T_BMC=""; T_OS=""; BMC=""
+  [ -n "$id" ] || { echo "ERROR: No server given." >&2; return 1; }
+  row="$(find_row "$id")"; rc=$?
+  if [ "$rc" -eq 0 ]; then
+    IFS=, read -r T_RACK T_SLOT T_TYPE T_SN T_BMC T_OS _ <<<"$row"; T_SN="${T_SN:-$id}"
+  elif [ "$rc" -ne 1 ]; then
+    { echo "ERROR: Server '$id' is listed more than once with different data, or one of its IPs is listed for another device, so it is not clear which hardware is meant:"
+      while IFS='|' read -r f r s n b o; do
+        printf '  %-20s rack %s, slot %s, %s, BMC %s, OS %s, scan of %s\n' "${f##*/}" "${r:--}" "${s:--}" "${n:--}" "${b:--}" "${o:--}" "$(date -r "$f" '+%Y-%m-%d %H:%M' 2>/dev/null || echo '?')"
+      done <<<"$row"
+      echo "Remove or refresh the outdated scan (rack scans: $RACKSCAN_DIR, inventory: $INVENTORY), then try again."; } >&2
+    return 2
   elif is_ip "$id"; then
     T_SN="$id"
     if [ "${2:-}" = os ]; then T_OS="$id"; else T_BMC="$id"; fi
     warn "$id is not in the rack scans/inventory - using it as the $( [ "${2:-}" = os ] && echo OS || echo BMC ) IP."
   else
-    die "Server '$id' was not found in the rack scans ($RACKSCAN_DIR) or inventory ($INVENTORY). Run Rack operations > Get rack scan, or check the serial."
+    echo "ERROR: Server '$id' was not found in the rack scans ($RACKSCAN_DIR) or inventory ($INVENTORY). Run Rack operations > Get rack scan, or check the serial." >&2; return 1
   fi
   BMC="$T_BMC"
 }
+resolve() { lookup "$@" || exit 2; }   # one server; stops when it is unknown or not clear
 who() { printf '%s  (rack %s, slot %s, BMC %s, OS %s)' "$T_SN" "${T_RACK:--}" "${T_SLOT:--}" "${T_BMC:--}" "${T_OS:--}"; }
-targets() {   # expand "rack:<SN>" into that rack's compute servers; drop duplicates
-  local x
-  for x in "$@"; do
-    case "$x" in
-      rack:*) rack_csv "${x#rack:}" | awk -F, '$2=="compute"{print $3}' || warn "rack ${x#rack:}: no rack scan found";;
-      *) printf '%s\n' "$x";;
-    esac
-  done | awk 'NF && !s[$0]++'
+targets() {   # expand "rack:<SN>" into that rack's compute servers; drop duplicates. Returns 2 if a rack is unknown
+  local x o rc=0
+  { for x in "$@"; do
+      case "$x" in
+        rack:*) if o="$(rack_csv "${x#rack:}")"; then o="$(awk -F, '$2=="compute"{print ($3!="" ? $3 : $4)}' <<<"$o")"
+                  [ -n "$o" ] || { echo "ERROR: Rack ${x#rack:} has no compute servers in its rack scan." >&2; rc=2; }
+                  printf '%s\n' "$o"
+                else rc=2; fi;;
+        *) printf '%s\n' "$x";;
+      esac
+    done; exit "$rc"; } | awk 'NF && !s[tolower($0)]++'
+}
+expand() {    # expand ITEMS... -> LIST. Stops the script (so never call it in a subshell) if a rack is unknown
+  local o; o="$(targets "$@")" || { echo "Stopped before doing anything." >&2; exit 2; }
+  [ -n "$o" ] || die "No servers given."
+  mapfile -t LIST <<<"$o"
 }
 
 # ---------------------------------------------------------------- transports
-ipmi()   { need ipmitool; show "ipmitool -I lanplus -H $BMC -U $BMC_USER -E ${IPMI_OPTS:+$IPMI_OPTS }$*"; IPMI_PASSWORD="$BMC_PASS" ipmitool -I lanplus -H "$BMC" -U "$BMC_USER" -E $IPMI_OPTS "$@"; }
-ipmi_q() { IPMI_PASSWORD="$BMC_PASS" ipmitool -I lanplus -H "$BMC" -U "$BMC_USER" -E $IPMI_OPTS "$@" 2>&1; }
-_ssh() {  # _ssh USER HOST PASS KEY CMD...
+ipmi_rc() { # ipmi_rc EXIT OUTPUT -> 0, 3 = the BMC did not answer, 1 = it answered with an error
+  [ "$1" -ne 0 ] || return 0
+  if grep -qiE 'unable to (establish|open)|address lookup|timed? ?out|no response' <<<"$2"; then printf 'ERROR: BMC %s is unreachable (no IPMI answer, or login refused).\n' "$BMC" >&2; return 3; fi
+  printf 'ERROR: ipmitool failed on BMC %s (exit code %s).\n' "$BMC" "$1" >&2; return 1; }
+ipmi()   { need ipmitool; need_bmc; local e rc; show "ipmitool -I lanplus -H $BMC -U $BMC_USER -E ${IPMI_OPTS:+$IPMI_OPTS }$*"
+  { e="$(IPMI_PASSWORD="$BMC_PASS" ipmitool -I lanplus -H "$BMC" -U "$BMC_USER" -E $IPMI_OPTS "$@" 2>&1 >&3)"; rc=$?; } 3>&1
+  [ -z "$e" ] || printf '%s\n' "$e" >&2; ipmi_rc "$rc" "$e"; }
+ipmi_q() { need ipmitool; need_bmc; local o rc   # quiet: stdout + stderr together, same exit codes as ipmi
+  o="$(IPMI_PASSWORD="$BMC_PASS" ipmitool -I lanplus -H "$BMC" -U "$BMC_USER" -E $IPMI_OPTS "$@" 2>&1)"; rc=$?
+  [ -z "$o" ] || printf '%s\n' "$o"; ipmi_rc "$rc" "$o"; }
+ipmi_grep() { # ipmi_grep REGEX TEXT_IF_NONE ARGS... : the matching lines. Never says "none" when the list could not be read
+  local rx="$1" none="$2" o r; shift 2; o="$(ipmi_q "$@")"; r=$?; [ "$r" -ne 3 ] || return 3
+  grep -iE "$rx" <<<"$o" && return 0
+  if [ "$r" -eq 0 ]; then echo "  $none"; else echo "  could not be read"; return 3; fi; }
+_ssh() {  # _ssh USER HOST PASS KEY CMD...   returns 0, 3 = no ssh answer / login refused, 1 = the remote command failed
   local u="$1" h="$2" p="$3" k="$4"; shift 4
   if [ -n "$k" ]; then ssh -i "$k" -o BatchMode=yes $SSH_OPTS "$u@$h" "$@"
   elif [ -n "$p" ]; then need sshpass "Install sshpass, or set OS_SSH_KEY / use SSH keys."; SSHPASS="$p" sshpass -e ssh $SSH_OPTS "$u@$h" "$@"
   else ssh -o BatchMode=yes $SSH_OPTS "$u@$h" "$@"; fi
+  case $? in 0) return 0;; 255) return 3;; 5|6) [ -z "$k" ] && [ -n "$p" ] && return 3;; esac   # 5, 6 = sshpass: wrong password / host key
+  return 1
 }
-bmc_ssh() { [ -n "$BMC" ] || die "No BMC IP known for $T_SN."; show "ssh $BMC_USER@$BMC '$*'"; _ssh "$BMC_USER" "$BMC" "$BMC_PASS" "" "$@"; }
-os_ssh()  { [ -n "$T_OS" ] || die "No OS IP known for $T_SN (add it to the rack scan)."; show "ssh $OS_USER@$T_OS '$*'"; _ssh "$OS_USER" "$T_OS" "$OS_PASS" "$OS_SSH_KEY" "$@"; }
+gone() { [ "$1" -ne 3 ] || printf 'ERROR: %s %s is unreachable (no ssh answer, or login refused).\n' "$2" "$3" >&2; return "$1"; }   # gone EXIT WHAT IP
+bmc_ssh() { [ -n "$BMC" ] || die "No BMC IP known for $T_SN."; show "ssh $BMC_USER@$BMC '$*'"; _ssh "$BMC_USER" "$BMC" "$BMC_PASS" "" "$@"; gone $? BMC "$BMC"; }
+os_ssh()  { [ -n "$T_OS" ] || die "No OS IP known for $T_SN (add it to the rack scan)."; show "ssh $OS_USER@$T_OS '$*'"; _ssh "$OS_USER" "$T_OS" "$OS_PASS" "$OS_SSH_KEY" "$@"; gone $? "Server OS" "$T_OS"; }
 os_ssh_q(){ [ -n "$T_OS" ] || return 1; _ssh "$OS_USER" "$T_OS" "$OS_PASS" "$OS_SSH_KEY" "$@" 2>&1; }
 
 # Redfish through python3 (password stays out of the process list). Snippets define main(args).
@@ -158,11 +238,13 @@ _AUTH = "Basic " + base64.b64encode(("%s:%s" % (os.environ.get("SC_USER", ""), o
 _CTX = ssl.create_default_context(); _CTX.check_hostname = False; _CTX.verify_mode = ssl.CERT_NONE
 TIMEOUT = float(os.environ.get("SC_TIMEOUT") or 20)
 QUIET = os.environ.get("SC_QUIET") == "1"
-class RFError(Exception): pass
+class RFError(Exception): rc = 3          # exit code 3 = no usable answer
+class RFHttp(RFError): code = 0           # the BMC answered with an HTTP error
+class RFNone(RFError): rc = 2             # the BMC answered, but it has no such thing
 def _hook(t, v, tb):
     if isinstance(v, RFError):
-        print("ERROR: %s" % v, flush=True); sys.stdout.flush(); os._exit(3)
-    sys.__excepthook__(t, v, tb)
+        print("ERROR: %s" % v, flush=True); sys.stdout.flush(); os._exit(v.rc)
+    sys.__excepthook__(t, v, tb); sys.stdout.flush(); sys.stderr.flush(); os._exit(3)   # not 1: that means "check found a problem"
 sys.excepthook = _hook
 def _msg(txt):
     try:
@@ -189,9 +271,12 @@ def req(method, path, body=None, quiet=None, raw=False, data=None, ctype="applic
                 out.setdefault("@sc.Location", f.headers.get("Location"))
             return out
     except urllib.error.HTTPError as e:
-        raise RFError("HTTP %s from %s %s: %s" % (e.code, method, path, _msg(e.read().decode("utf-8", "replace"))))
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        raise RFError("no Redfish answer from %s (%s)" % (HOST, getattr(e, "reason", e)))
+        x = RFHttp("HTTP %s from %s %s: %s" % (e.code, method, path, _msg(e.read().decode("utf-8", "replace")))); x.code = e.code
+        raise x
+    except (urllib.error.URLError, OSError) as e:
+        raise RFError("no Redfish answer from %s - unreachable (%s)" % (HOST, getattr(e, "reason", e)))
+    except ValueError as e:
+        raise RFError("the Redfish answer from %s is not valid (%s)" % (HOST, e))
 def get(p, quiet=None): return req("GET", p, quiet=quiet)
 def members(p, quiet=True):
     out, d = [], get(p, quiet)
@@ -204,7 +289,7 @@ def members(p, quiet=True):
 def first(p):
     m = members(p)
     if not m:
-        raise RFError("%s has no members" % p)
+        raise RFNone("%s has no members" % p)
     return m[0]
 def system(): return os.environ.get("SC_SYS") or first("/redfish/v1/Systems")
 def manager(): return os.environ.get("SC_MGR") or first("/redfish/v1/Managers")
@@ -225,7 +310,7 @@ def find_amc():
         for m in members("/redfish/v1/Managers"):
             if "amc" in (get(m, True).get("Name") or "").lower():
                 return m
-    raise RFError("no AMC manager found under /redfish/v1/Managers (set AMC_MANAGER in sctl.env)")
+    raise RFNone("no AMC manager found under /redfish/v1/Managers (set AMC_MANAGER in sctl.env)")
 def table(rows, head):
     rows = [head] + [[str(c) for c in r] for r in rows]
     w = [max(len(r[i]) for r in rows) for i in range(len(head))]
@@ -237,7 +322,7 @@ def wait_task(resp, limit=3600):
     loc = resp.get("@odata.id") if str(resp.get("@odata.type", "")).startswith("#Task.") else resp.get("@sc.Location")
     if not loc:
         print("The BMC returned no task to follow. Check the result with Firmware > Firmware versions.")
-        return True
+        return None
     t0, last = time.time(), None
     while time.time() - t0 < limit:
         t = get(loc, True)
@@ -274,7 +359,7 @@ PY
 }
 # rfpy SNIPPET ARGS...  (talks to $RFH or the server's BMC)
 rfpy() {
-  need python3
+  need python3; [ -n "${RFH:-}" ] || need_bmc
   local code="$1"; shift
   SC_HOST="${RFH:-$BMC}" SC_USER="${RFU:-$BMC_USER}" SC_PASS="${RFP:-$BMC_PASS}" SC_TIMEOUT="$CURL_TIMEOUT" SC_QUIET="${RFQ:-0}" \
   SC_SYS="${RF_SYSTEM:+/redfish/v1/Systems/$RF_SYSTEM}" SC_MGR="${RF_MANAGER:+/redfish/v1/Managers/$RF_MANAGER}" SC_AMC="$AMC_MANAGER" \
@@ -316,7 +401,7 @@ def main(a):
     hits = {k: v for k, v in (b.get("Attributes") or {}).items() if rx.search(k)}
     try:
         pend = get(system() + "/Bios/Settings", True).get("Attributes") or {}
-    except RFError:
+    except RFHttp:
         pend = {}
     if not hits:
         print("No BIOS attribute matches /%s/. All attribute names:" % a[0])
@@ -336,7 +421,7 @@ def main(a):
         if isinstance(v, dict) and "@odata.id" in v:
             try:
                 d = get(v["@odata.id"], True)
-            except RFError as e:
+            except RFHttp as e:
                 print("  %-22s %s  (%s)" % (k, v["@odata.id"], e)); continue
             ms = [m.get("@odata.id") for m in d.get("Members", [])]
             print("  %-22s %s%s" % (k, v["@odata.id"], "  [%d]" % len(ms) if "Members" in d else ""))
@@ -400,6 +485,7 @@ def main(a):
         print("NO-DETECTORS" if not found else ("LEAK " + " ".join(bad) if bad else "OK (%d detectors)" % len(rows)))
     elif not found:
         print("  This BMC exposes no Redfish LeakDetection resources (ThermalSubsystem/LeakDetection). See the IPMI leak sensors below.")
+        sys.exit(5)
     else:
         table(rows, ["Chassis", "Detector", "State", "Health"])
         print("\n  %s" % ("LEAK DETECTED: " + ", ".join(bad) if bad else "No leak: all %d detectors OK" % len(rows)))
@@ -453,8 +539,8 @@ def main(a):
     image, targets = a[0], [t for t in a[1:] if t]
     r = upload(image, targets)
     ok = wait_task(r)
-    print("\n  Update %s" % ("FINISHED" if ok else "DID NOT FINISH CLEANLY - check the messages above"))
-    sys.exit(0 if ok else 1)
+    print("\n  Update %s" % ("FINISHED" if ok else "ACCEPTED by the BMC, result NOT confirmed" if ok is None else "DID NOT FINISH CLEANLY - check the messages above"))
+    sys.exit(1 if ok is False else 0)
 PY
 }
 py_boot() { cat <<'PY'
@@ -485,7 +571,11 @@ py_postcodes() { cat <<'PY'
 def main(a):
     n, hang = int(a[0]), [c.lower() for c in a[1].split()] if len(a) > 1 else []
     ls = system() + "/LogServices/PostCodes/Entries"
-    ents = [get(m, True) for m in members(ls, False)]
+    try:
+        ents = [get(m, True) for m in members(ls, False)]
+    except RFHttp as e:
+        if e.code != 404: raise
+        ents = []
     if not ents:
         print("  No POST codes stored on the BMC."); sys.exit(1)
     def code(e):
@@ -517,7 +607,7 @@ def main(a):
     cur = get(s + "/Bios", True).get("Attributes") or {}
     try:
         pend = get(s + "/Bios/Settings", True).get("Attributes") or {}
-    except RFError:
+    except RFHttp:
         pend = {}
     if mode == "apply":
         req("PATCH", s + "/Bios/Settings", {"Attributes": want})
@@ -534,16 +624,18 @@ PY
 py_cper() { cat <<'PY'
 def main(a):
     outdir = a[0]; os.makedirs(outdir, exist_ok=True)
-    n = 0
+    n, bad = 0, 0
     for base in (system(), manager()):
         try:
             svcs = members(base + "/LogServices", True)
-        except RFError:
+        except RFHttp as e:      # 404 = no such log. No answer at all stops the script
+            if e.code != 404: print("  Could not read: %s" % e); bad += 1
             continue
         for svc in svcs:
             try:
                 ents = members(svc + "/Entries", True)
-            except RFError:
+            except RFHttp as e:
+                if e.code != 404: print("  Could not read: %s" % e); bad += 1
                 continue
             for e in ents:
                 d = get(e, True)
@@ -555,7 +647,8 @@ def main(a):
                 print("[redfish] GET https://%s%s -> %s" % (HOST, uri, path), file=sys.stderr, flush=True)
                 open(path, "wb").write(req("GET", uri, raw=True, quiet=True))
                 n += 1
-    print("\n  %d CPER file(s) saved in %s" % (n, outdir) if n else "\n  No CPER error records on this BMC (nothing to download).")
+    print("\n  %d CPER file(s) saved in %s" % (n, outdir) if n else "\n  No CPER error records %s" % ("in the logs that could be read." if bad else "on this BMC (nothing to download)."))
+    sys.exit(1 if bad else 0)
 PY
 }
 py_power_reset() { cat <<'PY'
@@ -590,117 +683,169 @@ PY
 }
 
 # ---------------------------------------------------------------- tables over many servers (run in parallel)
-run_table() {   # run_table KIND HEADER ITEMS...
-  local kind="$1" header="$2"; shift 2
-  local list i=0 t
-  mapfile -t list < <(targets "$@")
-  [ "${#list[@]}" -gt 0 ] || die "No servers given."
-  printf '%s servers, %s at a time\n\n' "${#list[@]}" "$PARALLEL"
-  { printf '%s\n' "$header"
-    for t in "${list[@]}"; do i=$((i+1)); printf '%s %s\n' "$i" "$t"; done |
-      xargs -P "$PARALLEL" -L1 "$SELF" _row "$kind" | sort -t$'\t' -k1,1n | cut -f2-
-  } | if command -v column >/dev/null; then column -t -s $'\t'; else cat; fi
+need_for() { case "$1" in status|tray) need ipmitool; need python3;; fw) need python3;; drv|nvme) [ -n "$OS_SSH_KEY" ] || [ -z "$OS_PASS" ] || need sshpass "Install sshpass, or set OS_SSH_KEY / use SSH keys.";; esac; }
+gather() {      # gather KIND : one _row per server in LIST -> ROWS ("CODE<tab>columns", in order) and RC (the worst code)
+  local i=0 t
+  ROWS="$(for t in "${LIST[@]}"; do i=$((i+1)); printf '%s %s\n' "$i" "$t"; done |
+    xargs -P "$PARALLEL" -L1 "$SELF" _row "$1" | sort -t$'\t' -k1,1n | cut -f2-)"
+  RC="$(awk -F'\t' -v n="${#LIST[@]}" 'NF{c++} $1+0>m{m=$1+0} END{print (c<n ? 3 : m+0)}' <<<"$ROWS")"   # a missing line = no answer
 }
-row() { local idx="$1"; shift; local IFS=$'\t'; printf '%s\t%s\n' "$idx" "$*"; }
+run_table() {   # run_table KIND HEADER ITEMS...   exit code: the worst line
+  local kind="$1" header="$2"; shift 2
+  expand "$@"; need_for "$kind"
+  printf '%s servers, %s at a time\n\n' "${#LIST[@]}" "$PARALLEL"
+  gather "$kind"
+  { printf '%s\n' "$header"; cut -f2- <<<"$ROWS"; } | if command -v column >/dev/null; then column -t -s $'\t'; else cat; fi
+  awk -F'\t' -v n="${#LIST[@]}" 'NF{c++} $1==2{u++} $1==3{d++} END{d+=n-c
+    if(d||u) print ""
+    if(d) printf "%d of %d did not answer (DOWN / unreachable).\n", d, n
+    if(u) printf "%d of %d not checked (not in a rack scan, scans disagree, or no IP).\n", u, n}' <<<"$ROWS"
+  return "$RC"
+}
+row() { local idx="$1"; shift; local IFS=$'\t'; printf '%s\t%s\n' "$idx" "$*"; }   # row IDX CODE COLUMNS...
+why() { if [[ "$1" == *unreachable* ]]; then echo unreachable; else tr '\t\n' '  ' <<<"error: ${1##*ERROR: }" | cut -c1-60; fi; }
 _row() {
-  local kind="$1" idx="$2" id="$3"
-  if ! ( resolve "$id" ) >/dev/null 2>&1; then row "$idx" "$id" "NOT IN RACK SCAN"; return; fi
-  resolve "$id" 2>/dev/null
+  local kind="$1" idx="$2" id="$3" rc=0 r o
+  lookup "$id" 2>/dev/null; r=$?
+  if [ "$r" -eq 1 ]; then row "$idx" 2 "$id" "NOT IN RACK SCAN"; return; fi
+  if [ "$r" -ne 0 ]; then lookup "$id"; row "$idx" 2 "$id" "SKIPPED - rack scans disagree"; return; fi
   case "$kind" in
     status)
-      local p h pw bp sel; p="$(png "$BMC")"
+      local p h=- pw=- bp=- sel=-
+      if [ -z "$BMC" ]; then p="no BMC IP"; rc=2; else p="$(png "$BMC")"; fi
       if [ "$p" = up ]; then
-        IFS='|' read -r h pw bp <<<"$(RFQ=1 rfpy "$(py_health)" 2>/dev/null || echo '?|?|?')"
-        sel="$(ipmi_q sel elist last 1 | tail -n1 | cut -c1-70)"
-      fi
-      row "$idx" "$T_SN" "${T_RACK:--}/${T_SLOT:--}" "$BMC" "$p" "${pw:--}" "${h:--}" "${bp:--}" "${sel:--}";;
+        if o="$(RFQ=1 rfpy "$(py_health)" 2>/dev/null)"; then IFS='|' read -r h pw bp <<<"$o"; else h="$(why "$o")"; worst 3; fi
+        if o="$(ipmi_q sel elist last 1 2>/dev/null)"; then sel="$(tail -n1 <<<"$o" | cut -c1-70)"
+        else r=$?; worst "$r"; if [ "$r" -eq 3 ]; then sel=unreachable; else sel="ipmitool error"; fi; fi
+      elif [ "$p" = DOWN ]; then pw=unreachable; rc=3; fi
+      row "$idx" "$rc" "$T_SN" "${T_RACK:--}/${T_SLOT:--}" "${BMC:--}" "$p" "${pw:--}" "${h:--}" "${bp:--}" "${sel:--}";;
     ips)
-      row "$idx" "$T_SN" "${T_RACK:--}/${T_SLOT:--}" "${T_TYPE:--}" "${T_BMC:--}" "$( [ -n "$T_BMC" ] && png "$T_BMC" || echo -)" "${T_OS:--}" "$( [ -n "$T_OS" ] && png "$T_OS" || echo -)";;
+      local pb po; pb="$(png_or "$T_BMC")"; po="$(png_or "$T_OS")"; [[ "$pb$po" != *DOWN* ]] || rc=3
+      row "$idx" "$rc" "$T_SN" "${T_RACK:--}/${T_SLOT:--}" "${T_TYPE:--}" "${T_BMC:--}" "$pb" "${T_OS:--}" "$po";;
     fw)
-      row "$idx" "$T_SN" "$(RFQ=1 rfpy "$(py_fw)" json 2>/dev/null || echo '{"error":"no Redfish answer"}')";;
+      if [ -z "$BMC" ]; then row "$idx" 2 "$T_SN" "no BMC IP in the rack scan"; return; fi
+      o="$(RFQ=1 rfpy "$(py_fw)" json 2>/dev/null)"; r=$?
+      if [ "$r" -ne 0 ]; then row "$idx" "$r" "$T_SN" "$(why "$o")"; elif [[ "$o" == "{}"* ]]; then row "$idx" 1 "$T_SN" "no firmware inventory on this BMC"
+      else row "$idx" 0 "$T_SN" "$o"; fi;;
     drv)
-      local o; o="$(os_ssh_q 'echo "$(uname -r)|$(modinfo -F version amdgpu 2>/dev/null || echo -)|$(cat /opt/rocm/.info/version 2>/dev/null || echo -)|$(modinfo -F version ionic 2>/dev/null || echo -)"' | tail -n1)"
-      [[ "$o" == *"|"* ]] || o="OS unreachable|-|-|-"
-      local extra=""; [ -n "$DRIVER_EXTRA_CMD" ] && extra="$(os_ssh_q "$DRIVER_EXTRA_CMD" | tail -n1)"
-      IFS='|' read -r k a r n <<<"$o"; row "$idx" "$T_SN" "$k" "$a" "$r" "$n" "${extra}";;
+      if [ -z "$T_OS" ]; then row "$idx" 2 "$T_SN" "no OS IP in the rack scan"; return; fi
+      o="$(os_ssh_q 'echo "$(uname -r)|$(modinfo -F version amdgpu 2>/dev/null || echo -)|$(cat /opt/rocm/.info/version 2>/dev/null || echo -)|$(modinfo -F version ionic 2>/dev/null || echo -)"')"; r=$?
+      o="$(tail -n1 <<<"$o")"
+      if [ "$r" -ne 0 ] || [[ "$o" != *"|"* ]]; then row "$idx" 3 "$T_SN" "OS unreachable"; return; fi
+      local extra="" k a m n
+      if [ -n "$DRIVER_EXTRA_CMD" ]; then extra="$(os_ssh_q "$DRIVER_EXTRA_CMD")"; r=$?; extra="$(tail -n1 <<<"$extra")"
+        if [ "$r" -eq 3 ]; then row "$idx" 3 "$T_SN" "OS unreachable"; return; fi; fi
+      IFS='|' read -r k a m n <<<"$o"; row "$idx" 0 "$T_SN" "$k" "$a" "$m" "$n" "$extra";;
     tray)
-      local p pw="-"; p="$(png "$T_BMC")"; [ "$p" = up ] && [ "$T_TYPE" = compute ] && pw="$(ipmi_q chassis power status | awk '{print $NF}')"
-      row "$idx" "${T_SLOT:--}" "${T_TYPE:--}" "$T_SN" "$T_BMC" "$p" "${T_OS:--}" "$( [ -n "$T_OS" ] && png "$T_OS" || echo -)" "$pw";;
+      local pb po pw=-; pb="$(png_or "$T_BMC")"; po="$(png_or "$T_OS")"; [[ "$pb$po" != *DOWN* ]] || rc=3
+      if [ "$pb" = DOWN ]; then pw=unreachable
+      elif [ "$pb" = up ] && [ "$T_TYPE" = compute ]; then
+        if o="$(ipmi_q chassis power status 2>/dev/null)"; then pw="$(awk '{print $NF}' <<<"$o")"
+        else r=$?; worst "$r"; if [ "$r" -eq 3 ]; then pw=unreachable; else pw="ipmitool error"; fi; fi; fi
+      row "$idx" "$rc" "${T_SLOT:--}" "${T_TYPE:--}" "$T_SN" "${T_BMC:--}" "$pb" "${T_OS:--}" "$po" "$pw";;
     nvme)
-      local o n flag=""; o="$(os_ssh_q 'nvme list 2>/dev/null || sudo -n nvme list 2>/dev/null || lsblk -dno NAME,MODEL,SIZE | grep ^nvme')"
+      if [ -z "$T_OS" ]; then row "$idx" 2 "$T_SN" "${T_SLOT:--}" - "no OS IP"; return; fi
+      local n m flag=""; o="$(os_ssh_q 'nvme list 2>/dev/null || sudo -n nvme list 2>/dev/null || lsblk -dno NAME,MODEL,SIZE | grep ^nvme')"
+      if [ $? -eq 3 ]; then row "$idx" 3 "$T_SN" "${T_SLOT:--}" - "OS unreachable"; return; fi
       n="$(grep -c '/dev/nvme\|^nvme' <<<"$o")"
-      [ -n "$NVME_EXPECTED" ] && [ "$n" != "$NVME_EXPECTED" ] && flag="<-- expected $NVME_EXPECTED"
-      row "$idx" "$T_SN" "${T_SLOT:--}" "$n" "$(grep -o 'Micron[^ ]*\|Samsung[^ ]*\|KIOXIA[^ ]*\|SOLIDIGM[^ ]*\|INTEL[^ ]*' <<<"$o" | sort | uniq -c | awk '{printf "%sx %s ",$1,$2}')" "$flag";;
+      if [ -n "$NVME_EXPECTED" ] && [ "$n" != "$NVME_EXPECTED" ]; then flag="<-- expected $NVME_EXPECTED"; rc=1; fi
+      m="$(grep -o 'Micron[^ ]*\|Samsung[^ ]*\|KIOXIA[^ ]*\|SOLIDIGM[^ ]*\|INTEL[^ ]*' <<<"$o" | sort | uniq -c | awk '{printf "%sx %s ",$1,$2}')"
+      row "$idx" "$rc" "$T_SN" "${T_SLOT:--}" "$n" "${m:--}" "$flag";;
   esac
 }
-# mark values that differ from the most common one (firmware / drivers)
+# mismatch RC SERVERS : reads a header, then "CODE<tab>columns"; marks values that differ from the most common one
+# (firmware / drivers). A server that could not be checked never counts as a match.
 mismatch() { python3 -c '
 import sys, json, collections
-rows = [l.rstrip("\n").split("\t") for l in sys.stdin if l.strip()]
+rc, total = int(sys.argv[1]), int(sys.argv[2])
+rows = [l.rstrip("\r\n").split("\t") for l in sys.stdin if l.strip()]
 head, rows = rows[0], rows[1:]
+bad = [r[1:3] for r in rows if r[0] != "0"]
+rows = [r[1:] for r in rows if r[0] == "0"]
 if head[1] == "JSON":
-    data = {}
-    for r in rows:
-        try: data[r[0]] = json.loads(r[1]) if len(r) > 1 else {}
-        except ValueError: data[r[0]] = {"error": r[1]}
+    data = {r[0]: json.loads(r[1]) for r in rows}
     comps = sorted({k for d in data.values() for k in d})
     head = ["Serial"] + comps
-    rows = [[sn] + [str(d.get(c, "-")) for c in comps] for sn, d in data.items()]
+    rows = [[sn] + [str(d.get(c) or "-") for c in comps] for sn, d in data.items()]
 odd = set()
 for i in range(1, len(head)):
-    vals = [r[i] for r in rows if len(r) > i and r[i] not in ("-", "")]
-    if len(set(vals)) > 1:
+    vals = [r[i] if len(r) > i and r[i] else "-" for r in rows]
+    if len(set(vals)) > 1:                                    # "-" next to a version is a difference too
         top = collections.Counter(vals).most_common(1)[0][0]
-        odd |= {(n, i) for n, r in enumerate(rows) if len(r) > i and r[i] not in ("-", "", top)}
+        odd |= {(n, i) for n, v in enumerate(vals) if v != top}
 w = [max(len(str(r[i])) + 1 if i < len(r) else 0 for r in [head] + rows) for i in range(len(head))]
+w[0] = max([w[0]] + [len(b[0]) + 1 for b in bad])
 print("  ".join(h.ljust(w[i]) for i, h in enumerate(head)))
 for n, r in enumerate(rows):
-    print("  ".join((c + ("*" if (n, i) in odd else "")).ljust(w[i]) for i, c in enumerate(r)))
-print("\n* = different from most servers" if odd else "\nAll servers match.")
-sys.exit(1 if odd else 0)'; }
-each() {   # each FN ITEMS... : run FN once per resolved server, keep going on errors
-  local fn="$1"; shift
-  local list t n=0 bad=0
-  mapfile -t list < <(targets "$@")
-  [ "${#list[@]}" -gt 0 ] || die "No servers given."
-  for t in "${list[@]}"; do
-    n=$((n+1)); printf '\n### [%d/%d] %s\n' "$n" "${#list[@]}" "$t"
-    ( resolve "$t" && "$fn" ) || bad=$((bad+1))
+    print("  ".join(((c or "-") + "*" if (n, i) in odd else c).ljust(w[i]) for i, c in enumerate(r)))
+for b in bad:
+    print("  ".join([b[0].ljust(w[0])] + b[1:]))
+if odd:
+    print("\n* = different from most servers")
+if rc or bad:
+    print("\nNOT A FULL CHECK: only %d of %d servers could be compared." % (len(rows), total))
+elif not odd:
+    print("\nAll servers match.")
+sys.exit(max(rc, 1 if odd else 0))' "$@"; }
+all_known() {   # all_known CHECK : before power/firmware work. Every server in LIST must be one known server that CHECK accepts, else stop
+  local t n=0 ok=() seen=" "
+  for t in "${LIST[@]}"; do
+    if ! lookup "$t" || ! "$1"; then n=$((n+1)); continue; fi
+    if [[ "$seen" == *" ${T_SN,,} "* ]]; then echo "NOTE: $t is $T_SN, which is already in the list - done once."; continue; fi
+    seen+="${T_SN,,} "; ok+=("$t")
+  done
+  [ "$n" -eq 0 ] || die "NOTHING WAS DONE: $n of ${#LIST[@]} server(s) in the list cannot be used (see above). Fix or remove them, then run it again."
+  LIST=("${ok[@]}")
+}
+each() {   # each FN ITEMS... : run FN once per server, keep going on errors, return the worst code. ACT=CHECK set by the caller = all_known first
+  local fn="$1" t r n=0 bad=0 rc=0; shift
+  expand "$@"
+  [ -z "${ACT:-}" ] || all_known "$ACT"
+  for t in "${LIST[@]}"; do
+    n=$((n+1)); printf '\n### [%d/%d] %s\n' "$n" "${#LIST[@]}" "$t"
+    ( resolve "$t" && "$fn" ); r=$?
+    [ "$r" -eq 0 ] || bad=$((bad+1)); [ "$r" -le 4 ] || r=1; worst "$r"
   done
   printf '\n%d of %d OK, %d failed\n' $((n-bad)) "$n" "$bad"
-  [ "$bad" -eq 0 ]
+  return "$rc"
 }
+rf_health() { local o r; o="$(rfpy "$(py_health)")"; r=$?; if [ "$r" -eq 0 ]; then awk -F'|' "{print $1}" <<<"$o"; else printf '%s\n' "$o"; fi; return "$r"; }   # rf_health AWK_FORMAT
 wait_up() { local h="$1" secs="${2:-300}" t=0; printf 'Waiting for %s to answer ping (max %ss)' "$h" "$secs"
   while [ "$t" -lt "$secs" ]; do ping -c1 -W2 "$h" >/dev/null 2>&1 && { printf ' - up after %ss\n' "$t"; return 0; }; printf '.'; sleep 5; t=$((t+5)); done
-  printf ' - still DOWN\n'; return 1; }
+  printf ' - still DOWN (unreachable)\n'; return 3; }
 
 # =============================================================================================
 #  ACTIONS  (menu numbers from the old technician menu in brackets)
 # =============================================================================================
 # ---- Server info
 a_ips() {        # [1]
-  resolve "$1"; hr "Server $(who)"
-  printf '  BMC %-16s %s\n' "${T_BMC:--}" "$( [ -n "$T_BMC" ] && png "$T_BMC")"
-  printf '  OS  %-16s %s\n' "${T_OS:--}" "$( [ -n "$T_OS" ] && png "$T_OS")"
-  if [ -n "$T_BMC" ]; then hr "BMC network"; ipmi lan print 1 | grep -E 'IP Address|Subnet Mask|MAC Address|Default Gateway IP'; fi
+  local rc=0; resolve "$1"; hr "Server $(who)"
+  printf '  BMC %-16s %s\n' "${T_BMC:--}" "$(png_or "$T_BMC")"
+  printf '  OS  %-16s %s\n' "${T_OS:--}" "$(png_or "$T_OS")"
+  if [ -n "$T_BMC" ]; then hr "BMC network"; ipmi lan print 1 | grep -E 'IP Address|Subnet Mask|MAC Address|Default Gateway IP'; worst "${PIPESTATUS[0]}"; fi
   if [ -n "$T_OS" ]; then
     hr "OS network and USB drive"
-    os_ssh 'hostname; ip -br -4 addr show | grep -v "^lo"; echo; echo "USB drives:"; lsblk -d -o NAME,TRAN,SIZE,MODEL,SERIAL | awk "NR==1 || \$2==\"usb\""; echo; echo "USB network (BMC host interface):"; ip -br -4 addr | grep -Ei "usb|enx" || echo "  none"'
+    os_ssh 'hostname; ip -br -4 addr show | grep -v "^lo"; echo; echo "USB drives:"; lsblk -d -o NAME,TRAN,SIZE,MODEL,SERIAL | awk "NR==1 || \$2==\"usb\""; echo; echo "USB network (BMC host interface):"; ip -br -4 addr | grep -Ei "usb|enx" || echo "  none"'; worst $?
   fi
+  return $rc
 }
 a_fru() {        # [8]
-  resolve "$1"; hr "FRU of $(who)"
-  case "${2:-both}" in ipmi|both) hr "IPMI"; ipmi fru print;; esac
-  case "${2:-both}" in redfish|both) hr "Redfish"; rfpy "$(py_sysinfo)";; esac
+  local rc=0; resolve "$1"; hr "FRU of $(who)"
+  case "${2:-both}" in ipmi|both) hr "IPMI"; ipmi fru print; noans $?;; esac      # one absent FRU already makes ipmitool exit 1
+  case "${2:-both}" in redfish|both) hr "Redfish"; rfpy "$(py_sysinfo)"; worst $?;; esac
+  return $rc
 }
 a_fru85() {      # [56]
   resolve "$1"; hr "FRU 85 of $(who)"; local o
-  show "ipmitool -I lanplus -H $BMC -U $BMC_USER -E fru print 85"; o="$(ipmi_q fru print 85)"; printf '%s\n' "$o"
+  show "ipmitool -I lanplus -H $BMC -U $BMC_USER -E fru print 85"; o="$(ipmi_q fru print 85)"; local r=$?; printf '%s\n' "$o"; [ $r -eq 0 ] || return $r
   hr "Board Extra fields"; grep -i 'Board Extra' <<<"$o" || { echo "  none found"; return 1; }
 }
 a_cpu() {        # [22]
-  resolve "$1"; hr "CPU revision of $(who)"; rfpy "$(py_cpu)"
-  if [ -n "$T_OS" ] && [ "$(png "$T_OS")" = up ]; then hr "From the OS"; os_ssh "lscpu | grep -E '^(Model name|CPU family|Model|Stepping|Socket\\(s\\))'; grep -m1 microcode /proc/cpuinfo"; fi
+  resolve "$1"; hr "CPU revision of $(who)"; rfpy "$(py_cpu)"; local rc=$?
+  if [ -n "$T_OS" ]; then hr "From the OS"
+    if [ "$(png "$T_OS")" != up ]; then echo "  OS $T_OS is unreachable (server off?) - only the Redfish data above was checked."
+    else os_ssh "lscpu | grep -E '^(Model name|CPU family|Model|Stepping|Socket\\(s\\))'; grep -m1 microcode /proc/cpuinfo"; noans $?; fi; fi
+  return $rc
 }
 a_cfgowner() {   # [34]  BIOS attribute(s) whose name contains CFGOWNER
   resolve "$1"; hr "CFGOWNER on $(who)"; rfpy "$(py_bios_attr)" "${CFGOWNER_REGEX:-cfg.?owner}"
@@ -714,56 +859,59 @@ a_scan() {       # [6] [7]  kind = assembly | offline
   local var="SCAN_CMD_$kind"
   if [ -n "${!var}" ]; then local c; c="$(fill "${!var}")"; show "$c"; eval "$c"; return; fi
   [ -n "$SCAN_DIR" ] || notconf "$var or SCAN_DIR" "where the $kind scan records come from"
-  local f; f="$(ls -t "$SCAN_DIR/$kind"/*"$T_SN"* 2>/dev/null | head -n1)"
+  local f="" g b; for g in "$SCAN_DIR/$kind"/*; do b="_${g##*/}_"; b="${b,,}"      # newest file with exactly this serial in its name
+    if [[ -f "$g" && "$b" == *[^a-z0-9]"${T_SN,,}"[^a-z0-9]* && ( -z "$f" || "$g" -nt "$f" ) ]]; then f="$g"; fi; done
   [ -n "$f" ] || { echo "  No $kind scan file for $T_SN in $SCAN_DIR/$kind"; return 1; }
   show "cat $f"; cat "$f"
 }
 
 # ---- Health and sensors
 a_sensors() {    # [5]
-  resolve "$1"; hr "Sensors of $(who)"
-  case "${2:-both}" in ipmi|both) hr "IPMI (sdr elist)"; ipmi sdr elist;; esac
-  case "${2:-both}" in redfish|both) hr "Redfish"; rfpy "$(py_sensors)";; esac
+  local rc=0; resolve "$1"; hr "Sensors of $(who)"
+  case "${2:-both}" in ipmi|both) hr "IPMI (sdr elist)"; ipmi sdr elist; worst $?;; esac
+  case "${2:-both}" in redfish|both) hr "Redfish"; rfpy "$(py_sensors)"; worst $?;; esac
+  return $rc
 }
 a_leak() {       # [23]
-  resolve "$1"; hr "Leak detection on $(who)"; local rc
-  rfpy "$(py_leak)"; rc=$?
-  hr "IPMI leak sensors"; show "ipmitool ... sdr elist | grep -i leak"; ipmi_q sdr elist | grep -i leak || echo "  none named *leak*"
-  return $rc
+  resolve "$1"; hr "Leak detection on $(who)"; local rc r o
+  rfpy "$(py_leak)"; rc=$?      # 1 = leak, 5 = no Redfish leak detectors
+  hr "IPMI leak sensors"; show "ipmitool ... sdr elist | grep -i leak"; o="$(ipmi_grep leak "none named *leak*" sdr elist)"; r=$?; [ -z "$o" ] || printf '%s\n' "$o"
+  if [ $rc -eq 5 ]; then rc=0; if [[ "$o" == *"none named"* ]]; then printf '\n  NOT CHECKED: this BMC shows no leak sensors at all.\n'; rc=2; fi; fi
+  [ $rc -eq 1 ] || noans $r; return $rc      # a leak that was found stays exit code 1
 }
 a_leak_watch() { # [30]  INTERVAL SERVERS...
   local iv="$1"; shift; num "$iv"
-  local list t; mapfile -t list < <(targets "$@"); [ "${#list[@]}" -gt 0 ] || die "No servers given."
+  local t; expand "$@"
   declare -A last
-  echo "Watching ${#list[@]} server(s) every ${iv}s. Changes are printed; a heartbeat every 10 rounds. Press Stop to end."
+  echo "Watching ${#LIST[@]} server(s) every ${iv}s. Changes are printed; a heartbeat every 10 rounds. Press Stop to end."
   local round=0
   while true; do
     round=$((round+1))
-    for t in "${list[@]}"; do
+    for t in "${LIST[@]}"; do
       local r
-      r="$( (resolve "$t" && RFQ=1 rfpy "$(py_leak)" line) 2>&1 | tail -n1)"
+      r="$( (resolve "$t" && RFQ=1 rfpy "$(py_leak)" line) 2>&1)"; r="$(grep -m1 '^ERROR: ' <<<"$r" || tail -n1 <<<"$r")"
       if [ "${last[$t]:-}" != "$r" ]; then printf '%s  %-22s %s\n' "$(date +%T)" "$t" "$r"; [[ "$r" == LEAK* ]] && printf '\a'; last[$t]="$r"; fi
     done
     [ $((round % 10)) -eq 0 ] && printf '%s  (still watching, round %d)\n' "$(date +%T)" "$round"
     sleep "$iv"
   done
 }
-a_eam_state()   { resolve "$1"; hr "EAM state on $(who)"; rfpy "$(py_resources)" "$EAM_REGEX"; local rc=$?; hr "IPMI EAM sensors"; ipmi_q sdr elist | grep -Ei "$EAM_REGEX" || echo "  none"; return $rc; }   # [24]
-a_eam_thermal() { resolve "$1"; hr "EAM temperatures on $(who)"; rfpy "$(py_sensors)" "$EAM_REGEX" temp; local rc=$?; hr "IPMI"; ipmi_q sdr type Temperature | grep -Ei "$EAM_REGEX" || echo "  none"; return $rc; }   # [25]
+a_eam_state()   { resolve "$1"; hr "EAM state on $(who)"; rfpy "$(py_resources)" "$EAM_REGEX"; local rc=$?; hr "IPMI EAM sensors"; ipmi_grep "$EAM_REGEX" none sdr elist; noans $?; return $rc; }   # [24]
+a_eam_thermal() { resolve "$1"; hr "EAM temperatures on $(who)"; rfpy "$(py_sensors)" "$EAM_REGEX" temp; local rc=$?; hr "IPMI"; ipmi_grep "$EAM_REGEX" none sdr type Temperature; noans $?; return $rc; }   # [25]
 a_amc_check()   { resolve "$1"; hr "AMC on $(who)"; rfpy "$(py_amc)"; }   # [26]
 
 # ---- Power and resets
 a_power() {      # [13]  OP = status | on | off | soft | dc-cycle | ac-cycle
   resolve "$1"; local op="$2"; hr "Power $op: $(who)"
   case "$op" in
-    status)   ipmi chassis power status; rfpy "$(py_health)" | awk -F'|' '{print "  Health " $1 ", BootProgress " $3}' || true;;
+    status)   local rc=0; ipmi chassis power status; worst $?; rf_health '"  Health " $1 ", BootProgress " $3'; worst $?; return $rc;;
     on)       ipmi chassis power on;;
     off)      ipmi chassis power off;;
     soft)     ipmi chassis power soft;;
     dc-cycle) ipmi chassis power cycle;;
     ac-cycle)
       if [ -n "$AC_CYCLE_CMD" ]; then local c; c="$(fill "$AC_CYCLE_CMD")"; show "$c"; eval "$c" || return 3
-      else rfpy "$(py_power_reset)" chassis PowerCycle || return 3; fi
+      else rfpy "$(py_power_reset)" chassis PowerCycle || return $?; fi
       [ -n "${NO_WAIT:-}" ] || { sleep 20; wait_up "$BMC" 600; };;
     *) die "unknown power operation '$op'";;
   esac
@@ -772,12 +920,17 @@ a_power_multi() { # [47] [48]  OP SERVERS...
   local op="$1"; shift
   case "$op" in ac-cycle|dc-cycle|status|on|off) ;; *) die "power-multi supports ac-cycle, dc-cycle, on, off, status";; esac
   _pm() { NO_WAIT=1 a_power "$T_SN" "$op" && { [ "$op" = status ] || sleep "$MULTI_STAGGER"; }; }
-  local rc=0; each _pm "$@" || rc=1
-  if [ "$op" = ac-cycle ] || [ "$op" = dc-cycle ]; then echo; echo "Waiting 90s, then checking every server once:"; sleep 90; a_status "$@" || true; fi
+  _pc() { { [ "$op" = ac-cycle ] && [ -n "$AC_CYCLE_CMD" ]; } || has_bmc; }
+  local rc r ACT=""; [ "$op" = status ] || ACT=_pc      # identify every server before the first one is touched
+  each _pm "$@"; rc=$?
+  if [ "$op" = ac-cycle ] || [ "$op" = dc-cycle ]; then
+    echo; echo "Waiting 90s, then checking every server once:"; sleep 90; a_status "$@"; r=$?; worst $r
+    [ $r -eq 0 ] || echo "Not every server answered after the $op. It may still be starting: run Multi-server checks > Get latest status again."
+  fi
   return $rc
 }
 a_bmc_reset() {  # [19]
-  resolve "$1"; hr "BMC cold reset: $(who)"; ipmi mc reset cold || return 3; sleep 30; wait_up "$BMC" 600
+  resolve "$1"; hr "BMC cold reset: $(who)"; ipmi mc reset cold || return $?; sleep 30; wait_up "$BMC" 600
 }
 a_amc_reset() {  # [20]
   resolve "$1"; hr "AMC reset: $(who)"; rfpy "$(py_amc)" reset
@@ -785,26 +938,29 @@ a_amc_reset() {  # [20]
 
 # ---- Boot, POST and BIOS
 a_boot_show() {  # [12]
-  resolve "$1"; hr "Boot options of $(who)"; ipmi chassis bootparam get 5; echo; rfpy "$(py_boot)"
+  resolve "$1"; hr "Boot options of $(who)"; local rc=0; ipmi chassis bootparam get 5; noans $?; echo; rfpy "$(py_boot)"; worst $?; return $rc
 }
 a_boot_set() {   # [12]  TARGET = Pxe|Hdd|BiosSetup|Usb|None  MODE = Once|Continuous
   resolve "$1"; hr "Set boot $2 ($3) on $(who)"; rfpy "$(py_boot)" set "$2" "$3"
 }
 a_boot_bios() {  # [55]  WHEN = next | now
-  resolve "$1"; hr "Boot to BIOS setup: $(who)"; rfpy "$(py_boot)" set BiosSetup Once || return 3
+  resolve "$1"; hr "Boot to BIOS setup: $(who)"; rfpy "$(py_boot)" set BiosSetup Once || return $?
   if [ "$2" = now ]; then
-    if ipmi_q chassis power status | grep -q 'is on'; then ipmi chassis power cycle; else ipmi chassis power on; fi
+    local o; o="$(ipmi_q chassis power status)" || return $?
+    if grep -q 'is on' <<<"$o"; then ipmi chassis power cycle; else ipmi chassis power on; fi
   else echo "  Takes effect at the next reboot."; fi
 }
 a_nopost() {     # [9]
-  resolve "$1"; hr "No-POST diagnostics: $(who)"
-  printf '  BMC ping: %s\n' "$(png "$BMC")"
-  hr "Chassis status"; ipmi chassis status
-  hr "Redfish health / power / boot progress"; rfpy "$(py_health)" | awk -F'|' '{print "  Health " $1 "\n  Power " $2 "\n  BootProgress " $3}'
-  hr "Last POST codes"; rfpy "$(py_postcodes)" 15 "$XGMI_HANG_CODES"
-  hr "Last 25 SEL entries"; ipmi sel elist last 25
-  hr "BMC errors since BMC boot"; bmc_ssh 'journalctl --no-pager -b -p err -n 40' 2>&1 || echo "  (could not ssh to the BMC)"
+  local rc=0; resolve "$1"; hr "No-POST diagnostics: $(who)"
+  printf '  BMC ping: %s\n' "$(png_or "$BMC")"
+  hr "Chassis status"; ipmi chassis status; noans $?
+  hr "Redfish health / power / boot progress"; rf_health '"  Health " $1 "\n  Power " $2 "\n  BootProgress " $3'; noans $?
+  hr "Last POST codes"; rfpy "$(py_postcodes)" 15 "$XGMI_HANG_CODES"; noans $?
+  hr "Last 25 SEL entries"; ipmi sel elist last 25; noans $?
+  hr "BMC errors since BMC boot"; bmc_ssh 'journalctl --no-pager -b -p err -n 40' 2>&1; noans $?
   printf '\nRead it like this: power off -> try Power on; BootProgress stuck / same POST code -> see POST codes; SEL CPU/memory errors -> reseat/replace that part.\n'
+  [ $rc -eq 0 ] || echo "INCOMPLETE: the BMC did not answer at least one of the checks above."
+  return $rc
 }
 a_postcodes() {  # [28]
   resolve "$1"; num "${2:-30}"; hr "POST codes of $(who)"; rfpy "$(py_postcodes)" "${2:-30}" "$XGMI_HANG_CODES"
@@ -814,14 +970,16 @@ a_ztsa701() {    # [57] [58] [59]  MODE = check | apply ; SERVERS...
   [ -n "$ZTSA701_ATTRS" ] || notconf ZTSA701_ATTRS "the BIOS attribute(s) and value(s) that ZTSA-701 requires, as JSON"
   python3 -c 'import json,sys; json.loads(sys.argv[1])' "$ZTSA701_ATTRS" 2>/dev/null || die "ZTSA701_ATTRS in sctl.env is not valid JSON."
   _z() { rfpy "$(py_ztsa)" "$mode" "$ZTSA701_ATTRS"; }
-  local rc=0; each _z "$@" || rc=1
+  local rc ACT=""; [ "$mode" != apply ] || ACT=has_bmc
+  each _z "$@"; rc=$?
   if [ "$mode" = apply ]; then echo "BIOS settings apply at the next reboot of each server (Power & resets > DC cycle)."; fi
   return $rc
 }
 
 # ---- Firmware
 a_fw_list() {    # [4]
-  resolve "$1"; hr "Firmware of $(who)"; rfpy "$(py_fw)"; echo; ipmi mc info | grep -E 'Firmware Revision|Aux Firmware'
+  resolve "$1"; hr "Firmware of $(who)"; local rc; rfpy "$(py_fw)"; rc=$?; echo
+  ipmi mc info | grep -E 'Firmware Revision|Aux Firmware'; worst "${PIPESTATUS[0]}"; return $rc
 }
 fw_image() {     # fw_image REL -> full path; checks it is inside FW_DIR
   local rel="$1" p; p="$(readlink -f "$FW_DIR/$rel" 2>/dev/null)"
@@ -833,16 +991,19 @@ a_fw_update() {  # [15] [16]  IMAGE = <component>/<file>
   var="FW_TARGET_$comp"; hr "Update $comp on $(who)"
   printf '  Image  %s\n  Size   %s bytes\n  SHA256 %s\n' "$img" "$(stat -c %s "$img")" "$(sha256sum "$img" | cut -d' ' -f1)"
   if [ "$comp" = bios ] && ipmi_q chassis power status | grep -q 'is on'; then warn "host is ON - many BMCs only flash BIOS with the host off (Power & resets > Power off)."; fi
-  hr "Before"; RFQ=1 rfpy "$(py_fw)"
+  hr "Before"; RFQ=1 rfpy "$(py_fw)" || [ "$(png "$BMC")" = up ] || { echo "ERROR: BMC $BMC is unreachable - nothing was flashed."; return 3; }
   hr "Updating"; rfpy "$(py_fwupdate)" "$img" "${!var}"; local rc=$?
-  [ "$comp" = bmc ] && { sleep 30; wait_up "$BMC" 900; }
-  hr "After"; RFQ=1 rfpy "$(py_fw)" || true
+  [ "$comp" != bmc ] || { sleep 30; wait_up "$BMC" 900 || rc=3; }
+  hr "After"; RFQ=1 rfpy "$(py_fw)" || { rc=3; echo "  The versions could not be read, so the update is NOT confirmed."; }
   return $rc
 }
 rack_dev() {     # rack_dev RACK TYPE -> sets T_* for the first device of that type
-  local row; row="$(rack_rows "$1" | awk -F, -v t="$2" '$3==t{print; exit}')"
+  local rows row e; rows="$(rack_rows "$1")" || exit 2
+  rows="$(awk -F, -v t="$2" '$3==t' <<<"$rows")"; row="${rows%%$'\n'*}"
   [ -n "$row" ] || die "Rack $1 has no '$2' entry in its rack scan."
-  IFS=, read -r T_RACK T_SLOT T_TYPE T_SN T_BMC T_OS _ <<<"$row"; BMC="$T_BMC"
+  IFS=, read -r T_RACK T_SLOT T_TYPE T_SN T_BMC T_OS _ <<<"$row"; BMC="$T_BMC"; need_bmc
+  e="$( ( lookup "${T_SN:-$T_BMC}" ) 2>&1 )"; [ $? -ne 2 ] || { printf '%s\n' "$e" >&2; exit 2; }      # another scan says otherwise
+  [ "$row" = "$rows" ] || warn "rack $T_RACK lists more than one '$2'. Only the first is used: slot $T_SLOT, $T_SN, $BMC."
 }
 a_rack_fw() {    # [17] [18]  RACK IMAGE (pmc/... or psu/...)
   local rel="$2" comp img var; comp="${rel%%/*}"; img="$(fw_image "$rel")" || exit 2
@@ -855,11 +1016,13 @@ a_inband() {     # [32]
   [ -n "$INBAND_UPDATE_CMDS" ] || notconf INBAND_UPDATE_CMDS "the in-band (from the OS) update commands, ; separated"
   echo "Run these ON THE SERVER OS ($T_OS). Nothing is run by this button:"; echo
   local IFS=';' c; for c in $(fill "$INBAND_UPDATE_CMDS"); do printf '  %s\n' "$(sed 's/^ *//' <<<"$c")"; done
-  hr "Current OS versions"; os_ssh 'uname -r; cat /opt/rocm/.info/version 2>/dev/null; modinfo -F version amdgpu 2>/dev/null' || true
+  hr "Current OS versions"; os_ssh 'uname -r; cat /opt/rocm/.info/version 2>/dev/null; modinfo -F version amdgpu 2>/dev/null' || [ $? -ne 3 ] || return 3
 }
 cpld_dump_to() { # cpld_dump_to FILE
   [ -n "$CPLD_DUMP_CMD" ] || notconf CPLD_DUMP_CMD "the command that dumps the CPLD registers on the BMC"
-  mkdir -p "$(dirname "$1")"; bmc_ssh "$(fill "$CPLD_DUMP_CMD")" > "$1" || return 3
+  local r; mkdir -p "$(dirname "$1")"; bmc_ssh "$(fill "$CPLD_DUMP_CMD")" > "$1"; r=$?
+  if [ $r -eq 0 ] && [ ! -s "$1" ]; then echo "ERROR: the CPLD dump of $T_SN is empty." >&2; r=1; fi
+  [ $r -eq 0 ] || { rm -f "$1"; echo "No CPLD dump of $T_SN was saved." >&2; }; return $r      # never keep a partial dump
 }
 a_cpld_dump() {  # [14]
   resolve "$1"; local f="$COLLECT_DIR/$T_SN/cpld/$(stamp).txt"; hr "CPLD dump of $(who)"
@@ -899,17 +1062,17 @@ a_amc_journal() { # [11]
 }
 a_cper_get() {   # [35]
   resolve "$1"; local d="$COLLECT_DIR/$T_SN/cper"; hr "Download CPER files from $(who)"
-  rfpy "$(py_cper)" "$d"; local rc=$?; ls -l "$d" 2>/dev/null; return $rc
+  rfpy "$(py_cper)" "$d"; local rc=$?; [ $rc -eq 3 ] || ls -l "$d" 2>/dev/null; return $rc
 }
 a_cper_decode() { # [36]
-  resolve "$1"; local d="$COLLECT_DIR/$T_SN/cper" f n=0 c
+  resolve "$1"; local d="$COLLECT_DIR/$T_SN/cper" f n=0 bad=0 c
   hr "Decode CPER files of $(who)"
-  ls "$d"/*.cper >/dev/null 2>&1 || { echo "No CPER files yet - downloading first."; rfpy "$(py_cper)" "$d" || return 3; }
+  ls "$d"/*.cper >/dev/null 2>&1 || { echo "No CPER files yet - downloading first."; rfpy "$(py_cper)" "$d" || return $?; }
   ls "$d"/*.cper >/dev/null 2>&1 || { echo "Nothing to decode."; return 0; }
   local tool="${CPER_DECODE_CMD%% *}"; command -v "$tool" >/dev/null || { echo "Decoder '$tool' is not installed on $(hostname)."; echo "Install libcper (github.com/openbmc/libcper) or set CPER_DECODE_CMD in sctl.env."; exit 3; }
   for f in "$d"/*.cper; do
     n=$((n+1)); hr "$(basename "$f")"; c="$(fill "$CPER_DECODE_CMD" "" "$f")"; show "$c"
-    eval "$c" > "${f%.cper}.json" 2>&1 || { cat "${f%.cper}.json"; continue; }
+    eval "$c" > "${f%.cper}.json" 2>&1 || { cat "${f%.cper}.json"; echo "  NOT decoded"; bad=$((bad+1)); continue; }
     python3 - "${f%.cper}.json" <<'PY' || cat "${f%.cper}.json"
 import json, sys
 d = json.load(open(sys.argv[1]))
@@ -920,28 +1083,32 @@ for s in d.get("sectionDescriptors", []):
 print("  full decode: " + sys.argv[1])
 PY
   done
-  echo; echo "$n file(s) decoded into $d/*.json"
+  echo; echo "$((n-bad)) of $n file(s) decoded into $d/*.json"; [ "$bad" -eq 0 ]
 }
 a_eam_logs() {   # [37]
   resolve "$1"; local f="$COLLECT_DIR/$T_SN/eam/$(stamp).log"; hr "Collect EAM logs from $(who)"
   [ -n "$EAM_LOG_CMD" ] || notconf EAM_LOG_CMD "the command (run on the BMC) that prints the EAM logs"
-  mkdir -p "$(dirname "$f")"; bmc_ssh "$(fill "$EAM_LOG_CMD")" | tee "$f"; printf '\nSaved on %s: %s\n' "$(hostname)" "$f"
+  mkdir -p "$(dirname "$f")"; bmc_ssh "$(fill "$EAM_LOG_CMD")" | tee "$f"; local rc="${PIPESTATUS[0]}"
+  if [ ! -s "$f" ]; then rm -f "$f"; printf '\nNothing was collected: no EAM log came back.\n'; worst 1
+  elif [ "$rc" -ne 0 ]; then printf '\nINCOMPLETE - the command failed. What came back is on %s: %s\n' "$(hostname)" "$f"
+  else printf '\nSaved on %s: %s\n' "$(hostname)" "$f"; fi
+  return "$rc"
 }
 
 # ---- AINIC and devices
 a_ainic() {      # [27]  Pensando/AMD AI NIC (PCI vendor 1dd8)
   resolve "$1"; hr "AINIC cards in $(who)"
-  local o; o="$(os_ssh 'echo "PCI devices:"; lspci -nn -d 1dd8: ; echo; echo "Link speed/width:"; for d in $(lspci -D -d 1dd8: -n | awk "{print \$1}"); do printf "%s " "$d"; sudo -n lspci -vv -s "$d" 2>/dev/null | grep -m1 LnkSta: || echo "(needs sudo)"; done; echo; echo "Network ports (ionic driver):"; for n in /sys/class/net/*; do [ "$(basename "$(readlink -f "$n/device/driver" 2>/dev/null)")" = ionic ] && printf "  %-12s %-6s %s\n" "$(basename "$n")" "$(cat "$n/operstate")" "$(ethtool -i "$(basename "$n")" 2>/dev/null | grep -E "^(version|firmware-version)" | tr "\n" " ")"; done; true')"
-  printf '%s\n' "$o"
+  local o; o="$(os_ssh 'command -v lspci >/dev/null || { echo "lspci is not installed on this OS"; exit 1; }; echo "PCI devices:"; lspci -nn -d 1dd8: ; echo; echo "Link speed/width:"; for d in $(lspci -D -d 1dd8: -n | awk "{print \$1}"); do printf "%s " "$d"; sudo -n lspci -vv -s "$d" 2>/dev/null | grep -m1 LnkSta: || echo "(needs sudo)"; done; echo; echo "Network ports (ionic driver):"; for n in /sys/class/net/*; do [ "$(basename "$(readlink -f "$n/device/driver" 2>/dev/null)")" = ionic ] && printf "  %-12s %-6s %s\n" "$(basename "$n")" "$(cat "$n/operstate")" "$(ethtool -i "$(basename "$n")" 2>/dev/null | grep -E "^(version|firmware-version)" | tr "\n" " ")"; done; true')"; local r=$?
+  [ -z "$o" ] || printf '%s\n' "$o"; [ $r -eq 0 ] || { echo; echo "  AINIC cards NOT checked"; return $r; }
   local cnt; cnt="$(grep -c '\[1dd8:' <<<"$o")"; echo; echo "  $cnt AINIC PCI function(s) found"
   [ -n "$AINIC_EXPECTED" ] && [ "$cnt" != "$AINIC_EXPECTED" ] && { echo "  <-- expected $AINIC_EXPECTED"; return 1; }; return 0
 }
 a_ainic_diag() { # [38]
-  resolve "$1"; hr "AINIC full diagnostics: $(who)"
-  a_ainic "$1" || true
-  hr "Kernel messages (ionic)"; os_ssh 'dmesg 2>/dev/null | grep -i ionic | tail -n 60 || sudo -n dmesg | grep -i ionic | tail -n 60'
+  local rc=0; resolve "$1"; hr "AINIC full diagnostics: $(who)"
+  a_ainic "$1"; worst $?; [ $rc -lt 2 ] || return $rc      # OS unreachable: nothing more to ask
+  hr "Kernel messages (ionic)"; os_ssh 'dmesg 2>/dev/null | grep -i ionic | tail -n 60 || sudo -n dmesg | grep -i ionic | tail -n 60'; noans $?
   [ -n "$AINIC_DIAG_CMD" ] || notconf AINIC_DIAG_CMD "the vendor AINIC diagnostic command (run on the OS)"
-  hr "Vendor diagnostics"; os_ssh "$(fill "$AINIC_DIAG_CMD")"
+  hr "Vendor diagnostics"; os_ssh "$(fill "$AINIC_DIAG_CMD")"; worst $?; return $rc
 }
 a_i2c() {        # [21]  BUS = list | 0..31
   resolve "$1"; hr "I2C on the BMC of $(who)"
@@ -952,7 +1119,7 @@ a_i2c() {        # [21]  BUS = list | 0..31
 a_autorun() {    # [3]
   resolve "$1"; hr "Autorun on $(who)"
   [ -n "$AUTORUN_CMD" ] || notconf AUTORUN_CMD "the autorun command on the server OS"
-  os_ssh "nohup $(fill "$AUTORUN_CMD") > $AUTORUN_LOG 2>&1 < /dev/null & echo \"started, PID \$!, log $AUTORUN_LOG\""
+  os_ssh "nohup $(fill "$AUTORUN_CMD") > $AUTORUN_LOG 2>&1 < /dev/null & echo \"started, PID \$!, log $AUTORUN_LOG\"" || { local r=$?; echo "Autorun was NOT started."; return $r; }
   echo "Follow it with: Test run > Follow autorun log"
 }
 a_autorun_log() {
@@ -967,13 +1134,14 @@ a_test_route() { # [29]
 # ---- Rack operations
 a_rackscan() {   # [40]
   local r="$1" o; hr "Rack scan $r"
-  o="$(rack_csv "$r")" || die "No rack scan for '$r' (looked in $RACKSCAN_DIR${RACKSCAN_CMD:+ and ran RACKSCAN_CMD})."
+  o="$(rack_csv "$r")" || exit 2
   { echo "slot,type,serial,bmc_ip,os_ip,bmc_mac"; printf '%s\n' "$o"; } | column -t -s, 2>/dev/null || printf '%s\n' "$o"
   echo; awk -F, '{c[$2]++} END{for (t in c) printf "  %s: %d\n", t, c[t]}' <<<"$o"
 }
 a_rack_trays() { # [45]
   local r="$1"; hr "Node and switch trays in rack $r"
-  local list; mapfile -t list < <(rack_csv "$r" | awk -F, '$2=="compute"||$2=="switch"{print $3}'); [ "${#list[@]}" -gt 0 ] || die "No rack scan for $r"
+  local o list; o="$(rack_csv "$r")" || exit 2
+  mapfile -t list < <(awk -F, '$2=="compute"||$2=="switch"{print ($3!="" ? $3 : $4)}' <<<"$o"); [ "${#list[@]}" -gt 0 ] || die "Rack $r has no node or switch trays in its rack scan."
   run_table tray $'Slot\tType\tSerial\tBMC\tBMC ping\tOS\tOS ping\tPower' "${list[@]}"
 }
 a_rack_power() { # [41]
@@ -982,50 +1150,55 @@ a_rack_power() { # [41]
 }
 a_rack_switches() { # [42]
   local r="$1"; hr "Switch trays in rack $r"
-  local rows; rows="$(rack_rows "$r" | awk -F, '$3=="switch"')" || true; [ -n "$rows" ] || die "Rack $r has no switch trays in its rack scan."
+  local rows o rc=0; rows="$(rack_rows "$r")" || exit 2
+  rows="$(awk -F, '$3=="switch"' <<<"$rows")"; [ -n "$rows" ] || die "Rack $r has no switch trays in its rack scan."
   while IFS=, read -r T_RACK T_SLOT T_TYPE T_SN T_BMC T_OS _; do
-    BMC="$T_BMC"; hr "Switch tray slot $T_SLOT  $T_SN  BMC $T_BMC ($(png "$T_BMC"))  OS $T_OS ($( [ -n "$T_OS" ] && png "$T_OS" || echo -))"
-    RFU="$SWITCH_USER" RFP="$SWITCH_PASS" RFQ=1 rfpy "$(py_sysinfo)" 2>&1 | head -n 12
+    BMC="$T_BMC"; o="$( ( lookup "${T_SN:-$T_BMC}" ) 2>&1 >/dev/null )"      # listed elsewhere with other data: not asked
+    if [ $? -eq 2 ]; then hr "Switch tray slot $T_SLOT  $T_SN  SKIPPED"; printf '%s\n' "$o"; worst 2; continue; fi
+    hr "Switch tray slot $T_SLOT  $T_SN  BMC $T_BMC ($(png_or "$T_BMC"))  OS $T_OS ($(png_or "$T_OS"))"
+    o="$(RFU="$SWITCH_USER" RFP="$SWITCH_PASS" RFQ=1 rfpy "$(py_sysinfo)" 2>&1)"; worst $?; head -n 12 <<<"$o"
   done <<<"$rows"
+  [ $rc -eq 0 ] || printf '\nAt least one switch tray could not be checked.\n'
+  return $rc
 }
 a_arc_json() {   # [43]
-  local r="$1" f="$COLLECT_DIR/arc/${1}_$(stamp).json"; hr "ARC json for rack $r"
+  local r="$1" f="$COLLECT_DIR/arc/${1}_$(stamp).json"; hr "ARC json for rack $r"; rack_ok "$r"
   if [ -n "$ARC_JSON_CMD" ]; then local c="${ARC_JSON_CMD//\{RACK\}/$r}"; show "$c"; eval "$c"; return; fi
-  mkdir -p "$(dirname "$f")"
-  rack_csv "$r" | python3 -c '
+  need python3; local o; o="$(rack_csv "$r")" || exit 2
+  mkdir -p "$(dirname "$f")"; python3 -c '
 import sys, json, datetime, getpass
 r = sys.argv[1]
 nodes = [dict(zip(["slot", "type", "serial", "bmc_ip", "os_ip", "bmc_mac"], (l.rstrip("\n").split(",") + [""] * 6)[:6])) for l in sys.stdin if l.strip()]
-print(json.dumps({"rack_sn": r, "created": datetime.datetime.now().isoformat(timespec="seconds"), "created_by": getpass.getuser(), "count": len(nodes), "nodes": nodes}, indent=2))' "$r" | tee "$f"
+print(json.dumps({"rack_sn": r, "created": datetime.datetime.now().isoformat(timespec="seconds"), "created_by": getpass.getuser(), "count": len(nodes), "nodes": nodes}, indent=2))' "$r" <<<"$o" | tee "$f" || { rm -f "$f"; echo "ERROR: the ARC json was not saved." >&2; return 1; }
   echo; echo "Saved: $f   (generic format - set ARC_JSON_CMD if ARC needs a specific layout)"
 }
 a_rack_nvme() {  # [44]
-  local list; mapfile -t list < <(targets "rack:$1"); hr "NVMe drives, rack $1"
-  run_table nvme $'Serial\tSlot\tNVMe count\tModels\t' "${list[@]}"
+  hr "NVMe drives, rack $1"; run_table nvme $'Serial\tSlot\tNVMe count\tModels\t' "rack:$1"
 }
 a_rack_ac() {    # [46]
   hr "AC cycle every server in rack $1 (one at a time, ${MULTI_STAGGER}s apart)"; a_power_multi ac-cycle "rack:$1"
 }
 a_switch_ac() {  # [49]  OS IPs of switch trays
+  _sc() {   # checked for every switch before the first one is touched
+    [ -n "$T_TYPE" ] || { echo "ERROR: $T_SN is not in any rack scan, so its BMC is unknown. Add it to the rack scan." >&2; return 1; }
+    [ -n "$SWITCH_AC_CYCLE_CMD" ] || has_bmc; }
   _s() {
-    [ -n "$T_TYPE" ] || die "$T_SN is not in any rack scan, so its BMC is unknown. Add it to the rack scan or set SWITCH_AC_CYCLE_CMD."
     [ "$T_TYPE" = switch ] || warn "$T_SN is listed as '$T_TYPE', not a switch tray."
-    if [ -n "$SWITCH_AC_CYCLE_CMD" ]; then local c; c="$(fill "$SWITCH_AC_CYCLE_CMD")"; show "$c"; eval "$c"
-    else [ -n "$T_BMC" ] || die "No BMC known for switch $T_SN - add it to the rack scan or set SWITCH_AC_CYCLE_CMD."
-      RFU="$SWITCH_USER" RFP="$SWITCH_PASS" rfpy "$(py_power_reset)" chassis PowerCycle; fi
+    if [ -n "$SWITCH_AC_CYCLE_CMD" ]; then local c; c="$(fill "$SWITCH_AC_CYCLE_CMD")"; show "$c"; eval "$c" || return 3
+    else RFU="$SWITCH_USER" RFP="$SWITCH_PASS" rfpy "$(py_power_reset)" chassis PowerCycle || return $?; fi
     sleep "$MULTI_STAGGER"
   }
   local x; for x in "$@"; do is_ip "$x" || die "'$x' is not an IP address (this action takes switch tray OS IPs)."; done
-  each _s "$@"
+  ACT=_sc each _s "$@"
 }
 
 # ---- Multi-server checks
 a_status()  { hr "Latest status";  run_table status $'Serial\tRack/Slot\tBMC\tPing\tPower\tHealth\tBoot progress\tLast SEL entry' "$@"; }   # [39]
 a_m_ips()   { hr "Server IPs";     run_table ips $'Serial\tRack/Slot\tType\tBMC IP\tBMC\tOS IP\tOS' "$@"; }                                   # [52]
-a_m_fw()    { hr "Server firmware (from Redfish FirmwareInventory)"; local list; mapfile -t list < <(targets "$@"); [ "${#list[@]}" -gt 0 ] || die "No servers given."
-  { printf 'Serial\tJSON\n'; local i=0 t; for t in "${list[@]}"; do i=$((i+1)); printf '%s %s\n' "$i" "$t"; done | xargs -P "$PARALLEL" -L1 "$SELF" _row fw | sort -t$'\t' -k1,1n | cut -f2-; } | mismatch; }   # [53]
-a_m_drv()   { hr "Server drivers"; local list; mapfile -t list < <(targets "$@"); [ "${#list[@]}" -gt 0 ] || die "No servers given."
-  { printf 'Serial\tKernel\tamdgpu\tROCm\tionic\tExtra\n'; local i=0 t; for t in "${list[@]}"; do i=$((i+1)); printf '%s %s\n' "$i" "$t"; done | xargs -P "$PARALLEL" -L1 "$SELF" _row drv | sort -t$'\t' -k1,1n | cut -f2-; } | mismatch; }   # [54]
+a_m_fw()    { hr "Server firmware (from Redfish FirmwareInventory)"; expand "$@"; need_for fw; need python3
+  gather fw; { printf 'Serial\tJSON\n'; printf '%s\n' "$ROWS"; } | mismatch "$RC" "${#LIST[@]}"; }   # [53]
+a_m_drv()   { hr "Server drivers"; expand "$@"; need_for drv; need python3
+  gather drv; { printf 'Serial\tKernel\tamdgpu\tROCm\tionic\tExtra\n'; printf '%s\n' "$ROWS"; } | mismatch "$RC" "${#LIST[@]}"; }   # [54]
 
 # ---- Help and setup
 a_selftest() {

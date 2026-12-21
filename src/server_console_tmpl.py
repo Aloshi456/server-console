@@ -54,7 +54,7 @@ except ImportError as _e:  # friendly message for the "plain python" route
     input("Press Enter to close...")
     sys.exit(1)
 
-APP_VERSION = "3.2"
+APP_VERSION = "3.3"
 
 
 def _base_dir():
@@ -76,12 +76,13 @@ NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 PH_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)|\x1b[()][A-Za-z0-9]|\x1b[=>]")
 CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+ESC_TAIL = re.compile(r"\x1b(?:\[[0-?]*[ -/]*|\][^\x07\x1b]{0,500}\x1b?|[()]?)?\Z")      # an escape code whose end is still on its way
 
 
 # --------------------------------------------------------------------------- config
 def _norm_options(opts):
     out = []
-    for o in opts or []:
+    for o in opts if isinstance(opts, list) else []:
         if isinstance(o, dict):
             out.append({"label": str(o.get("label", o.get("value"))), "value": str(o.get("value"))})
         else:
@@ -176,6 +177,10 @@ def _check_runnable(errs, bl, b, cfg):
                     errs.append(il + ": option values can't contain line breaks.")
                 if "default" in i and str(i["default"]) not in vals:
                     errs.append(il + ": default must be one of the option values.")
+        if "raw" in i and (not isinstance(i["raw"], bool) or t != "select"):
+            errs.append(il + ': "raw" is true or false, and only for a pick list.')
+        if "max_length" in i and not (isinstance(i["max_length"], int) and not isinstance(i["max_length"], bool) and i["max_length"] > 0):
+            errs.append(il + ": max_length must be a whole number above 0.")
         if t == "list" and "max_items" in i and not (isinstance(i["max_items"], int) and not isinstance(i["max_items"], bool) and i["max_items"] > 0):
             errs.append(il + ": max_items must be a whole number above 0.")
         if "pattern" in i:
@@ -235,6 +240,10 @@ def validate_config(cfg):
         errs.append('"app" must be an object.')
     elif "technicians" in a and not (isinstance(a["technicians"], list) and all(isinstance(t, str) and t.strip() for t in a["technicians"])):
         errs.append('app.technicians must be a list of names, e.g. ["Ali", "Sam"] (or [] to use the Windows login).')
+    if isinstance(a, dict):
+        for k, low, high in (("port", 1, 65535), ("history_days", 0, 36500), ("default_timeout", 0, 10 ** 7)):
+            if k in a and not (isinstance(a[k], int) and not isinstance(a[k], bool) and low <= a[k] <= high):
+                errs.append("app.%s must be a whole number%s." % (k, " (0 = %s)" % ("keep everything" if k == "history_days" else "no limit") if low == 0 else " like 5000"))
     errs += validate_troubleshooting(cfg)
     errs += validate_hosting(cfg)
     ps = cfg.get("input_presets", {})
@@ -297,6 +306,37 @@ def validate_config(cfg):
                 _check_role(errs, al, a)
                 _check_runnable(errs, al, a, cfg)
     return errs
+
+
+def plain_values(cfg):
+    """Values from pick lists and units of tests go into commands exactly as written. They have to be plain (no spaces,
+    no ; | & $ quotes...), unless a pick list says "raw": true. Required for what is saved on the Admin page. An older
+    config.json may still have such values: it keeps working as before, and --check and the start say so."""
+    out = []
+    for gi, g in enumerate(cfg.get("groups") or [] if isinstance(cfg, dict) else []):
+        for b in (g.get("buttons") or []) if isinstance(g, dict) else []:
+            for a in (b.get("actions") or [b]) if isinstance(b, dict) else []:
+                if not isinstance(a, dict):
+                    continue
+                for i in resolve_inputs(cfg, a.get("inputs", [])):
+                    if isinstance(i, dict) and i.get("type") == "select" and i.get("raw") is not True:
+                        bad = [o["value"] for o in _norm_options(i.get("options")) if not SAFE_RE.match(o["value"])]
+                        if bad:
+                            out.append('%s > %s > %s: the value "%s" has a space or a special character. Write  Text people see = value  with a plain value, '
+                                       'or set "raw": true if it has to go into the command exactly like that.' % (g.get("name"), b.get("label"),
+                                                                                                                 i.get("label") or i.get("name"), bad[0]))
+    for x in tcfg_of(cfg).get("tests") or []:
+        tg = x.get("target") if isinstance(x, dict) else None
+        bad = [o["value"] for o in _norm_options(tg.get("options")) if not o["value"] or not SAFE_RE.match(o["value"])] if isinstance(tg, dict) else []
+        if bad:
+            out.append('Test "%s": the unit "%s" has a space or a special character. Write  Text people see = value  with a plain value, e.g.  Rack 01 = rack01 .'
+                       % (x.get("label"), bad[0]))
+    return out
+
+
+def tcfg_of(cfg):
+    t = cfg.get("troubleshooting") if isinstance(cfg, dict) else None
+    return t if isinstance(t, dict) else {}
 
 
 def public_config(cfg, errors, role=None):
@@ -383,9 +423,16 @@ def load_config(path):
         return {}, ["config.json is not valid JSON: line %d, column %d: %s. "
                     "(Tip: a missing comma or an extra comma before } is the usual cause.)" % (e.lineno, e.colno, e.msg)]
     errs = validate_config(cfg)
-    if errs and isinstance(cfg, dict) and isinstance(cfg.get("server"), dict) and not cfg.get("groups"):
-        cfg["groups"] = []
+    if errs:              # the page shows the problems, so it has to work: leave out what has the wrong form
+        cfg = {k: v for k, v in cfg.items() if isinstance(v, dict) or k not in ("server", "app", "troubleshooting", "input_presets", "hosting")} if isinstance(cfg, dict) else {}
+        cfg["groups"] = [dict(x, buttons=[b for b in x["buttons"] if isinstance(b, dict)]) for x in cfg["groups"]
+                         if isinstance(x, dict) and isinstance(x.get("buttons"), list)] if isinstance(cfg.get("groups"), list) else []
     return cfg, errs
+
+
+def app_number(key, default):
+    v = (CFG.get("app") or {}).get(key, default)
+    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else default
 
 
 def find_button(cfg, bid):
@@ -1006,6 +1053,8 @@ class SSHManager:
                     chan = self.client.get_transport().open_session(timeout=10)
                     if pty:
                         chan.get_pty(term="dumb", width=220, height=50)
+                    else:
+                        chan.set_combine_stderr(True)        # error texts belong to the output; nobody reads them separately
                     sent = True
                     chan.exec_command(command)
                     return chan
@@ -1079,7 +1128,7 @@ const HttpBackend = {
   troubleConfig: () => api("/api/trouble/config"),
   troubleCase: (test, target) => api("/api/trouble/case?" + new URLSearchParams({ test, target })),
   troubleCases: () => api("/api/trouble/cases"),
-  troubleClose: (test, target, technician) => api("/api/trouble/close", { test, target, technician }).then(r => r.case),
+  troubleClose: (test, target, technician, case_id) => api("/api/trouble/close", { test, target, technician, case_id }).then(r => r.case),
   troubleCsv() { const a = document.createElement("a"); a.href = "/api/trouble/events.csv?" + new URLSearchParams(csvToken); document.body.appendChild(a); a.click(); a.remove(); },
   troubleTest(test, target, onData, technician, draft) { draft = draft || {}; return streamPost("/api/trouble/test", { test, target, technician, software: draft.software || [], hardware: draft.hardware || [], feedback: draft.feedback || "", seen: draft.seen }, onData); },
   run(button, values, onData, technician, rev) { return streamPost("/api/run", { button, values, technician, rev }, onData); }
@@ -1214,7 +1263,7 @@ def reap_sessions(now=None):
 
 
 def daily_upkeep():
-    history_prune(int((CFG.get("app") or {}).get("history_days", 365) or 0))
+    history_prune(app_number("history_days", 365))
     path = os.path.join(os.path.dirname(HISTORY_DB), "history_backup.db")
     history_backup(path + ".new")
     os.replace(path + ".new", path)
@@ -1509,7 +1558,12 @@ def api_logout():
 @app.get("/api/config")
 def api_config():
     cfg = CFG                               # one version for the whole answer: a lead may be saving another one
-    pc = public_config(cfg, CFG_ERRORS, role_of(g.sess.user) if HOSTING else None)
+    try:
+        pc = public_config(cfg, CFG_ERRORS, role_of(g.sess.user) if HOSTING else None)
+    except Exception as e:      # whatever is wrong in the settings, the page has to show the list of problems
+        print("config page:", repr(e))
+        pc = {"server": {"name": "?", "target": "?", "auth": "password"}, "app": {"technicians": [], "pc_user": PC_USER}, "groups": [],
+              "errors": CFG_ERRORS or ["The settings could not be shown (%s). Run --check." % e.__class__.__name__]}
     if HOSTING:
         pc["server"]["target"] = g.sess.ssh.target
         pc["app"] = {"technicians": [], "pc_user": g.sess.user, "hosted": True, "role": role_of(g.sess.user)}
@@ -1538,6 +1592,9 @@ def api_connect():
 @app.post("/api/reconnect")
 def api_reconnect():
     ssh = cur_ssh()
+    if ssh and ssh.alive() and job_count(g.sess):
+        return jsonify(error="A command is still running on this connection, and reconnecting would cut it off. "
+                             "Wait until it has finished, or press Stop first."), 409
     if ssh:
         ssh.connect()
     return api_status()
@@ -1558,7 +1615,12 @@ def stop_job(job, why):
     if job["stopped"]:
         return
     job["stopped"] = why
-    chan = job["chan"]
+    chan, extra = job["chan"], job.get("extra")
+    if extra is not None:
+        try:
+            extra.close()                # the log of a test is being read
+        except Exception:
+            pass
     try:
         if job["pty"]:
             chan.send(b"\x03")          # Ctrl+C, exactly like pressing it in MobaXterm
@@ -1625,7 +1687,7 @@ BEAT = "\x05"             # sent to the browser during silence, and dropped ther
 
 def stream_response(label, cmd, tech, shown_inputs, pty=True, timeout=300, after=None, release=None):
     """Run `cmd`, stream its output to the browser, then audit + save to history.
-    `after(result, output)` may be a generator that yields extra text and returns a dict for the trailer.
+    `after(result, output, job)` may be a generator that yields extra text and returns a dict for the trailer.
     `release()` is called when the streamed run is over, whatever happened (it may be called twice)."""
     btn = {"label": label}
     ssh, who, owner = cur_ssh(), cur_who(), g.sess       # output is streamed after this request's context is gone
@@ -1650,7 +1712,7 @@ def stream_response(label, cmd, tech, shown_inputs, pty=True, timeout=300, after
         start = time.time()
         dec = codecs.getincrementaldecoder("utf-8")("replace")
         chan.settimeout(0.25)
-        result, beat = {}, start
+        result, beat, held = {}, start, ""
         try:
             while True:
                 if timeout and not job["stopped"] and time.time() - start > timeout:
@@ -1666,11 +1728,14 @@ def stream_response(label, cmd, tech, shown_inputs, pty=True, timeout=300, after
                     continue
                 if not data:
                     break
-                text = clean(dec.decode(data)).replace("\x1e", "")
+                text = held + dec.decode(data)
+                m = ESC_TAIL.search(text)
+                held = text[m.start():] if m else ""
+                text = clean(text[:len(text) - len(held)])
                 if text:
                     saved.append(text)
                     yield text
-            tail = clean(dec.decode(b"", final=True))
+            tail = clean(ESC_TAIL.sub("", held + dec.decode(b"", final=True)))
             if tail:
                 saved.append(tail)
                 yield tail
@@ -1693,7 +1758,7 @@ def stream_response(label, cmd, tech, shown_inputs, pty=True, timeout=300, after
             if code is None and not job["stopped"]:
                 result["error"] = "Connection lost while the command was running"
             if after:
-                gen = after(result, "".join(saved))
+                gen = after(result, "".join(saved), job)
                 try:
                     while True:
                         t = next(gen)
@@ -1701,6 +1766,7 @@ def stream_response(label, cmd, tech, shown_inputs, pty=True, timeout=300, after
                         yield t
                 except StopIteration as e:
                     result.update(e.value or {})
+                result["stopped"] = bool(job["stopped"])
             yield "\x1e" + json.dumps(result)
         except GeneratorExit:                          # browser tab closed mid-run
             stop_job(job, "browser closed")
@@ -1752,14 +1818,17 @@ def stream_response(label, cmd, tech, shown_inputs, pty=True, timeout=300, after
 # where the step has a "verify" command). If the test still fails after the last attempt,
 # the case is escalated to an engineer and the test stays locked until an engineer closes it.
 
-def run_sync(ssh, cmd, timeout=60):
-    """Run a short command and return (exit_code, output). Used for verify steps and failure logs."""
+def run_sync(ssh, cmd, timeout=60, job=None):
+    """Run a short command and return (exit_code, output). Used for failure logs. Exit code None = it did not finish.
+    job = the run it belongs to: Stop ends this command too."""
     chan = ssh.open(cmd, pty=False)
+    if job is not None:
+        job["extra"] = chan
     chan.settimeout(0.5)
     out, start = [], time.time()
     dec = codecs.getincrementaldecoder("utf-8")("replace")
     try:
-        while time.time() - start < timeout:
+        while time.time() - start < timeout and not (job and job["stopped"]):
             try:
                 data = chan.recv(32768)
             except socket.timeout:
@@ -1784,8 +1853,7 @@ def run_sync(ssh, cmd, timeout=60):
     text = clean("".join(out) + dec.decode(b"", final=True))
     if timed_out:
         text += "\n[stopped after %ss]" % timeout
-        code = None
-    return code, text
+    return None if timed_out or job and job["stopped"] else code, text
 
 
 def tcfg():
@@ -1853,7 +1921,8 @@ def ts_rules(t=None):
     rule with one of its words in the name of the failed check counts. The browser shows the area and the suggested steps."""
     t = tcfg() if t is None else t
     rules = t.get("failure_rules")
-    return [{"area": x["area"], "words": x["words"], "steps": x.get("steps") or []} for x in rules] if isinstance(rules, list) else []
+    return [{"area": x["area"], "words": x["words"], "steps": x["steps"] if isinstance(x.get("steps"), list) else []}
+            for x in rules if isinstance(x, dict) and isinstance(x.get("area"), str) and isinstance(x.get("words"), list)] if isinstance(rules, list) else []
 
 
 def ts_feedback_cfg():
@@ -1907,6 +1976,10 @@ def ts_report(log):
     if failed and parts and parts[0][1] == "FAIL":     # the first part is the checks themselves
         bad = bad[1:]
     return {"failed": failed, "parts": bad, "errors": errors, "total": total, "verdict": verdict, "scan_notes": notes}
+
+
+def ts_failed(rep):
+    return bool(rep and (rep["verdict"] == "FAIL" or rep["failed"] or rep["parts"] or rep["total"] and rep["total"][2]))
 
 
 def ts_trim(log, keep=TS_KEEP):
@@ -2016,6 +2089,8 @@ def validate_troubleshooting(cfg):
         for k in ("label", "test_command"):
             if not x.get(k) or not isinstance(x.get(k), str):
                 errs.append(tl + ': missing "%s".' % k)
+        if "timeout" in x and not (isinstance(x["timeout"], (int, float)) and not isinstance(x["timeout"], bool) and 0 <= x["timeout"] < 10 ** 7):
+            errs.append(tl + ": timeout must be a number of seconds (0 = no limit).")
         tg = x.get("target")
         if not isinstance(tg, dict) or not isinstance(tg.get("options"), list) or not tg.get("options"):
             errs.append(tl + ': "target" needs an "options" list (the units a technician can pick, e.g. racks).')
@@ -2054,6 +2129,8 @@ def validate_troubleshooting(cfg):
             errs.append(rl + ': "steps" must be a list of step ids.')
         else:
             errs += [rl + ': there is no fix step with the id "%s".' % y for y in x.get("steps", []) if y not in seen]
+    if not (isinstance(t.get("engineers", []), list) and all(isinstance(e, str) for e in t.get("engineers", []))):
+        errs.append("troubleshooting.engineers must be a list of names.")
     if "max_rounds" in t and not (isinstance(t["max_rounds"], int) and not isinstance(t["max_rounds"], bool) and t["max_rounds"] >= 0):
         errs.append("troubleshooting.max_rounds must be a whole number (0 = never escalate).")
     fb = t.get("feedback", {})
@@ -2074,6 +2151,11 @@ def validate_troubleshooting(cfg):
     return errs
 
 
+def ts_engineers():
+    e = tcfg().get("engineers")
+    return e if isinstance(e, list) else []
+
+
 def ts_max_rounds():
     m = tcfg().get("max_rounds", 3)
     return m if isinstance(m, int) and not isinstance(m, bool) and m >= 0 else 3
@@ -2083,10 +2165,10 @@ def ts_public():
     t = tcfg()
     return {
         "tests": [{"id": x.get("id"), "label": x.get("label"), "description": x.get("description", ""),
-                   "target_label": (x.get("target") or {}).get("label", "Unit"),
-                   "targets": _norm_options((x.get("target") or {}).get("options"))} for x in ts_tests()],
+                   "target_label": x["target"].get("label", "Unit"),
+                   "targets": _norm_options(x["target"].get("options"))} for x in ts_tests() if isinstance(x.get("target"), dict)],
         "actions": ts_actions(), "failure_rules": ts_rules(), "feedback": ts_feedback_cfg(), "max_rounds": ts_max_rounds(),
-        "outcomes": TS_OUTCOMES, "engineers": [str(e) for e in t.get("engineers", []) or []] + (["leads and admins"] if HOSTING else []),
+        "outcomes": TS_OUTCOMES, "engineers": [str(e) for e in ts_engineers()] + (["leads and admins"] if HOSTING else []),
     }
 
 
@@ -2295,33 +2377,57 @@ def _ts_test(body, test, target, tech, ssh, who, release):
             view = ts_view(con, test, target, ts_active_case(con, test["id"], target["value"]))   # resolved -> "none" + last case
         return {"passed": passed, "outcome": outcome, "case": view}
 
-    def after(result, output):
+    def after(result, output, job):
+        def nothing(why):
+            return "\n[%s Nothing was recorded. Your ticks and feedback are kept.]\n" % why
         if result.get("stopped") or result.get("error") or result.get("exit") is None:
-            yield "\n[Test did not finish, so nothing was recorded. Your ticks and feedback are kept - run it again.]\n"
+            yield nothing("The test did not finish.")
             return {}
-        passed = result.get("exit") == 0
-        rep = ts_report(output)
-        if passed and rep and rep["verdict"] == "FAIL":      # e.g. a wrapper script that always ends with exit code 0
-            passed = False
-            yield "\n[The command ended normally, but its log says FAIL. Counted as failed.]\n"
-        log = ""
-        if not passed and test.get("log_command"):
-            yield "\n----- new log -----\n" if case else "\n----- fail log -----\n"
-            why = ""
+        if result["exit"] in (126, 127):
+            yield nothing("The test did not start: the server did not find the test command, or this login may not run it (exit code %d)." % result["exit"])
+            return {"error": "The test did not start, so nothing was recorded"}
+        passed, log, why = result["exit"] == 0, "", ""
+        if test.get("log_command"):      # also after a pass: the log has the last word
+            yield "\n----- log -----\n" if passed else "\n----- new log -----\n" if case else "\n----- fail log -----\n"
+            code = None
             try:
-                code, log = run_sync(ssh, ts_fill(test["log_command"], target), 60)
+                code, log = run_sync(ssh, ts_fill(test["log_command"], target), 60, job)
                 if code is None:
                     why = "the connection dropped or it took too long"
+                elif code and not ts_report(log):
+                    why = "exit code %d" % code
             except (ConnectionError, paramiko.SSHException, OSError, EOFError) as e:
                 why = str(e)
-            if why:      # comparing half a log would record a false "partial improvement"
-                yield log + "\n[Could not read the log (%s), so nothing was recorded. Your ticks and feedback are kept - run it again.]\n" % why
+            yield log + ("" if log.endswith("\n") or not log else "\n")
+            if job["stopped"]:
+                yield nothing("Stopped while the log was being read.")
                 return {}
-            yield log + ("" if log.endswith("\n") else "\n")
+            if why and code and (passed or ts_report(output)):       # there is no such log: go by the output of the test
+                yield "\n[There is no log to read (%s), so the output of the test itself counts.]\n" % why
+                log = ""
+            elif why:                    # comparing half a log would record a false "partial improvement"
+                yield nothing("Could not read the log (%s)." % why)
+                return {"error": "The log could not be read, so nothing was recorded"}
+            if case and log and TS_TIME_RE.search(log) and ts_trim(log) == case["current_log"]:
+                yield nothing("This is exactly the log of the last run, with the same times: the test did not write a new one.")
+                return {"error": "The test did not write a new log, so nothing was recorded"}
+        rep = ts_report(log or output)
+        if passed and ts_failed(ts_report(output)):      # the test itself printed failures, e.g. a wrapper that always ends with exit code 0
+            passed, log, rep = False, output, ts_report(output)
+            yield "\n[The command ended normally, but its output says FAIL. Counted as failed.]\n"
+        elif passed and ts_failed(rep):                  # the log may well be an older one: don't guess
+            yield nothing("The test command says it passed, but the log says FAIL. Check that the log command reads the log of this run "
+                          "(%s)." % test.get("log_command", "")[:120])
+            return {"error": "The test and its log disagree, so nothing was recorded"}
+        elif passed and log and rep and rep["verdict"] is None and not rep["total"]:
+            yield nothing("The command ended normally, but its log stops before the final result.")
+            return {"error": "The log has no final result, so nothing was recorded"}
         log = log or output
-        rep = None if passed else ts_report(log)
-        if rep:
+        if rep and not passed:
             yield ts_summary(rep)
+        if job["stopped"]:
+            yield nothing("Stopped.")
+            return {}
         say = []
         res = record(passed, log, say)
         yield from say
@@ -2333,23 +2439,32 @@ def _ts_test(body, test, target, tech, ssh, who, release):
 
 @app.post("/api/trouble/close")
 def api_ts_close():
+    """Close an active case without a fix. case_id is enough: the test or unit may be gone from the settings by now."""
     body = request.get_json(silent=True) or {}
+    cid, tech = body.get("case_id"), _tech(body)
     test, target, err = _ts_args(body)
-    tech = _tech(body)
-    if err or tech is None:
+    if tech is None or cid is None and err:
         return jsonify(error=err or "Please pick your name first."), 400
+    engs = [str(e).lower() if HOSTING else str(e) for e in ts_engineers()]
+    if HOSTING and tech not in engs and role_of(tech) == "technician":      # signed-in people: engineers, leads and admins only
+        audit("DENIED", "-", note="close case", tech=tech, who=cur_who())
+        return jsonify(error="Only an engineer, a lead or an admin can close a case."), 403
+    if not HOSTING and engs and tech not in engs:        # one PC: names are picked, not signed in. Without engineers, anyone.
+        return jsonify(error="Only an engineer can close this case (%s)." % ", ".join(engs)), 403
     with _db_lock, _db() as con:
-        case = ts_active_case(con, test["id"], target["value"])
-        if not case or case["status"] != "escalated":
-            return jsonify(error="Only an escalated case can be closed."), 409
-        engs = [str(e).lower() if HOSTING else str(e) for e in tcfg().get("engineers", []) or []]
-        if HOSTING:                         # leads and admins can always close. With nobody on any of the lists, everyone can.
-            engs += sorted(_names("admins") | {u for u, x in PEOPLE.items() if x != "technician"})
-        if engs and tech not in engs:
-            return jsonify(error="Only an engineer%s can close this case (%s)." % (" or a lead" if HOSTING else "", ", ".join(engs))), 403
+        if cid is None:
+            case = ts_active_case(con, test["id"], target["value"])
+        else:
+            case = con.execute("SELECT * FROM ts_cases WHERE id=? AND status IN ('open','escalated')", (cid,)).fetchone() if isinstance(cid, int) else None
+        if not case:
+            return jsonify(error="This case is not open any more."), 409
+        with TS_RUN_LOCK:
+            if (case["test_id"], case["target"]) in TS_RUNNING:
+                return jsonify(error="The test is running on %s. Wait until it has finished." % case["target_label"]), 409
         con.execute("UPDATE ts_cases SET status='closed', closed=?, closed_by=? WHERE id=?", (_now(), tech, case["id"]))
-        audit("CASE_CLOSED", cur_ssh().target if cur_ssh() else "?", test["label"], note="case #%d by engineer" % case["id"], tech=tech, who=cur_who())
-        return jsonify(ok=True, case=ts_view(con, test, target, None))
+        audit("CASE_CLOSED", cur_ssh().target if cur_ssh() else "?", case["test_label"], note="case #%d on %s, was %s" % (case["id"], case["target"], case["status"]),
+              tech=tech, who=cur_who())
+        return jsonify(ok=True, case=None if err else ts_view(con, test, target, ts_active_case(con, test["id"], target["value"])))
 
 
 @app.get("/api/trouble/events.csv")
@@ -2584,7 +2699,7 @@ def save_content(content, base, note, user, dry=False):
             errs = check_content(content)
             if not errs:
                 cfg = with_content(content)
-                errs = validate_config(cfg)
+                errs = validate_config(cfg) + plain_values(cfg)
             if not errs:                 # everything that is built from it for the browser has to work
                 changes = describe_changes(content_of(CFG), content)
                 json.dumps(public_config(cfg, [], "technician"))
@@ -2978,6 +3093,11 @@ def main(argv):
         CONFIG_PATH = os.path.abspath(argv[argv.index("--config") + 1])
     CFG, CFG_ERRORS = load_config(CONFIG_PATH)
     h = hosting_cfg(CFG)
+    if "--service" in argv and not h:
+        os.makedirs(in_base("data"), exist_ok=True)
+        with open(os.path.join(in_base("data"), "server.log"), "a", encoding="utf-8") as f:
+            f.write("\n%s\nServer Console did not start: %s\n" % (_now(), " ".join(CFG_ERRORS + (['config.json has no "hosting" section.'] if CFG else []))))
+        return 2
     if h and isinstance(h["data_dir"], str):                 # everything the hosted app writes is in one folder
         data = in_base(h["data_dir"])
         if "--check" not in argv:
@@ -2997,6 +3117,8 @@ def main(argv):
         for e in CFG_ERRORS:
             print("  - " + e)
         print("Hosted mode does not start until config.json is fixed." if h else "The app will still open and show these errors.\n")
+    for note in plain_values(CFG) if not CFG_ERRORS else []:
+        print("  Note: " + note)
     if "--check" in argv:
         print("OK" if not CFG_ERRORS else "Config has errors.")
         return 0 if not CFG_ERRORS else 2
@@ -3013,7 +3135,7 @@ def main(argv):
         if "--trust" in argv:
             return trust_servers(CFG)
         HOSTING = h
-    history_init(int((CFG.get("app") or {}).get("history_days", 365) or 0) if isinstance(CFG, dict) else 365)
+    history_init(app_number("history_days", 365))
     print(" History: %s" % HISTORY_DB)
     ts_init()
     if HOSTING:
@@ -3026,7 +3148,7 @@ def main(argv):
         threading.Thread(target=SSH.watchdog, daemon=True).start()
 
     app_cfg = CFG.get("app", {}) if isinstance(CFG, dict) else {}
-    want = int(app_cfg.get("port", 5000))
+    want = app_number("port", 5000) or 5000
     srv = None
     for port in range(want, want + 20):
         try:
