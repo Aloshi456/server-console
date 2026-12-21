@@ -940,20 +940,20 @@ class SimBackend {
       const c = this.tsActive(t.id, g.value);
       if (!c) {
         if (passed) { emit("\n[PASSED]\n"); return { passed: true, case: this.tsView(t, g, null) }; }
-        const nc = { id: this.cases.length + 1, test_id: t.id, test_label: t.label, target: g.value, target_label: g.label, status: "open", round: 1, opened: this.now(), opened_by: tech, closed: null, closed_by: null, first_log: log.slice(-20000), current_log: log.slice(-20000) };
+        const nc = { id: this.cases.length + 1, test_id: t.id, test_label: t.label, target: g.value, target_label: g.label, status: "open", round: 1, opened: this.now(), opened_by: tech, closed: null, closed_by: null, first_log: SC.tsTrim(this.tcfg, log), current_log: SC.tsTrim(this.tcfg, log) };
         this.cases.push(nc); this.log("CASE_OPENED", { tech, label: t.label, note: "case #" + nc.id + " " + g.value });
         emit("\n[FAILED - case #" + nc.id + " opened. Tick the actions you take, write your feedback, then run the test again.]\n");
         return { passed: false, case: this.tsView(t, g, nc) };
       }
       const k = SC.tsClassify(this.tcfg, passed, c.current_log, log);
-      this.rounds.push({ case_id: c.id, round: c.round, technician: tech, started, finished: this.now(), software: rnd.software, hardware: rnd.hardware, feedback: rnd.feedback, outcome: k.outcome, gone: k.gone, new: k.new, before_log: c.current_log, after_log: log.slice(-20000) });
+      this.rounds.push({ case_id: c.id, round: c.round, technician: tech, started, finished: this.now(), software: rnd.software, hardware: rnd.hardware, feedback: rnd.feedback, outcome: k.outcome, gone: k.gone, new: k.new, before_log: c.current_log, after_log: SC.tsTrim(this.tcfg, log) });
       this.log("CASE_ROUND", { tech, label: t.label, note: "case #" + c.id + " round " + c.round + ": " + k.outcome });
       const OUT = (await this.troubleConfig()).outcomes;
       emit("\n[Round " + c.round + ": " + OUT[k.outcome] + "]\n");
       if (k.outcome === "different") { k.gone.slice(0, 8).forEach(x => emit("  gone: " + x + "\n")); k.new.slice(0, 8).forEach(x => emit("  new:  " + x + "\n")); }
       if (k.outcome === "resolved") { c.status = "resolved"; c.closed = this.now(); c.closed_by = tech; emit("[Case #" + c.id + " resolved in round " + c.round + ".]\n"); }
-      else if (this.tsMax() && c.round >= this.tsMax()) { c.status = "escalated"; c.current_log = log.slice(-20000); this.log("CASE_ESCALATED", { tech, label: t.label, note: "case #" + c.id + " after " + c.round + " rounds" }); emit("[Not fixed after " + c.round + " rounds. Case #" + c.id + " is escalated: STOP and call an engineer.]\n"); }
-      else { c.round++; c.current_log = log.slice(-20000); emit("[Round " + c.round + ": this new log is now the fail log. Tick what you do next and add feedback.]\n"); }
+      else if (this.tsMax() && c.round >= this.tsMax()) { c.status = "escalated"; c.current_log = SC.tsTrim(this.tcfg, log); this.log("CASE_ESCALATED", { tech, label: t.label, note: "case #" + c.id + " after " + c.round + " rounds" }); emit("[Not fixed after " + c.round + " rounds. Case #" + c.id + " is escalated: STOP and call an engineer.]\n"); }
+      else { c.round++; c.current_log = SC.tsTrim(this.tcfg, log); emit("[Round " + c.round + ": this new log is now the fail log. Tick what you do next and add feedback.]\n"); }
       return { passed, outcome: k.outcome, case: this.tsView(t, g, this.tsActive(t.id, g.value)) };
     };
     return this.execStream("Troubleshoot: " + t.label, cmd, shown, tech, t.timeout ?? ((this.cfg.app || {}).default_timeout ?? 300), onData, after, started);

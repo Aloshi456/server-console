@@ -1362,7 +1362,8 @@
         "test_command": "grep -q 'result: PASS' /exports/{target}/results/summary.txt && echo 'Test PASSED'",
         "log_command": "cat /exports/{target}/logs/last_run.log",
         "_log_command_help": "Must print the log of the LATEST test run only: the outcome is decided by comparing this log with the previous one.",
-        "timeout": 600
+        "timeout": 1800,
+        "_timeout_help": "Seconds. One real validation run took 875, so leave room."
       }
     ],
     "actions": {
@@ -1374,6 +1375,7 @@
         "AMC reset",
         "Re-flash BIOS",
         "Re-flash BMC",
+        "Re-flash AMC / accelerator firmware",
         "Re-flash CPLD (HPM / LBB)",
         "Restore BIOS defaults / re-apply ZTSA-701",
         "Reload drivers / re-run autorun",
@@ -1394,6 +1396,22 @@
         "Other hardware action (describe in feedback)"
       ]
     },
+    "failure_rules": [
+      {"area": "Leak detection", "words": ["LEAK"], "steps": ["check-coolant-connections"]},
+      {"area": "BIOS firmware", "words": ["SYSTEM FIRMWARE Version", "BIOS Version"], "steps": ["re-flash-bios"]},
+      {"area": "BMC firmware", "words": ["MANAGEMENT CONTROLLER Version", "BMC Version", "BMC_"], "steps": ["re-flash-bmc"]},
+      {"area": "CPLD firmware", "words": ["CPLD Version", "CPLD2 Version"], "steps": ["re-flash-cpld-hpm-lbb"]},
+      {"area": "AMC / accelerator firmware", "words": ["AMC_FW", "EROT_FW", "ROTCFG Version", "EAM_FPGA", "PHC_FPGA", "GPU_IFWI", "GPU_SEQUENCER", "PLDM_BUNDLE", "POWER_COMPONENTS"], "steps": ["re-flash-amc-accelerator-firmware"]},
+      {"area": "AINIC / network card", "words": ["AINIC", "NETWORK ADAPTER", "Network Controller", "Ethernet Controller"], "steps": ["reseat-ainic-card", "replace-ainic-card"]},
+      {"area": "Memory", "words": ["DIMM", "MEMORY MODULE", "P0 CHANNEL", "Memory Type"], "steps": ["reseat-dimm-s", "replace-dimm"]},
+      {"area": "NVMe drives", "words": ["NVMe", "STORAGE DRIVE", "Non-Volatile Memory", "Overall Drive", "Overall Storage", "Smart Check", "E1S"], "steps": ["reseat-nvme-drive", "replace-nvme-drive"]},
+      {"area": "PCIe / XGMI links", "words": ["BDF Device", "LSPCI", "xgmi", "Link Speed"], "steps": ["reseat-cables-power-pcie-mcio"]},
+      {"area": "Fans", "words": ["Fan"], "steps": []},
+      {"area": "Board data (FRU)", "words": ["FRU", "FIELD-REPLACEABLE UNIT"], "steps": []},
+      {"area": "Accelerator sensors (EAM)", "words": ["EAM", "ACCELERATOR"], "steps": []},
+      {"area": "Power", "words": ["PDB", "POWER DISTRIBUTION BOARD", "HSC", "PWR"], "steps": ["reseat-cables-power-pcie-mcio"]}
+    ],
+    "_failure_rules_help": "EXAMPLE - check these with your engineers. When a check of the validation test fails, the first entry with one of its \"words\" in the name of the check is shown to the technician, with its \"steps\" (ids of the actions above) marked as suggested. Nothing is ticked automatically.",
     "feedback": {
       "required": true,
       "min_length": 10,

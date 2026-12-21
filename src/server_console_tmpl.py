@@ -54,7 +54,7 @@ except ImportError as _e:  # friendly message for the "plain python" route
     input("Press Enter to close...")
     sys.exit(1)
 
-APP_VERSION = "3.1"
+APP_VERSION = "3.2"
 
 
 def _base_dir():
@@ -1848,6 +1848,14 @@ TS_OUTCOMES = {"same": "Option 1 - Same fail log, no improvement",
                "resolved": "Option 3 - Failure mode resolved"}
 
 
+def ts_rules(t=None):
+    """troubleshooting.failure_rules: [{"area": "Memory", "words": ["DIMM", "CHANNEL"], "steps": ["reseat-dimm-s"]}]. The first
+    rule with one of its words in the name of the failed check counts. The browser shows the area and the suggested steps."""
+    t = tcfg() if t is None else t
+    rules = t.get("failure_rules")
+    return [{"area": x["area"], "words": x["words"], "steps": x.get("steps") or []} for x in rules] if isinstance(rules, list) else []
+
+
 def ts_feedback_cfg():
     f = dict(TS_FEEDBACK_DEFAULT)
     if isinstance(tcfg().get("feedback"), dict):
@@ -1855,15 +1863,102 @@ def ts_feedback_cfg():
     return f
 
 
-def ts_signature(log):
-    """The failure 'fingerprint' of a log: its error lines, with timestamps and plain numbers (counts,
-    PIDs, durations) blanked so the same fault gives the same fingerprint. Names like DIMM_A2, rack03
-    and hex codes are kept, so a different part or code counts as a different failure."""
+# The validation test writes one line per check:  SUCCESS: <check> value [found] matches expected [a|b]
+#                                                 FAILED: <check> value [found] does not match expected [a|b]
+# and ends with "Total: 2755 Success: 2754 Failed: 1" and a block "--- Final Results ---" with "<part> Result : PASS|FAIL".
+TS_CHECK_RE = re.compile(r"^(SUCCESS|FAILED): (.+?) value \[(.*)\] (?:matches|does not match) expected \[(.*)\]\s*$")
+TS_TOTAL_RE = re.compile(r"^Total: (\d+) Success: (\d+) Failed: (\d+)\s*$")
+TS_RESULT_RE = re.compile(r"^(.+?) Result\s*: *(PASS|FAIL)\w*\s*$")
+TS_KEEP = 60000           # characters of a log kept with a case. The complete output is in History.
+
+
+def ts_report(log):
+    """What a validation log says, or None for any other kind of log. Mirrors SC.tsReport."""
+    checks, failed, parts, seen, total, verdict, final, errors, notes = 0, [], [], set(), None, None, False, [], 0
+    for line in clean(log or "").splitlines():
+        if line.startswith(("SUCCESS: ", "FAILED: ")):
+            m = TS_CHECK_RE.match(line)
+            checks += bool(m)
+            if line.startswith("FAILED: ") and line not in seen:       # it is printed again in the summary
+                seen.add(line)
+                failed.append({"check": m.group(2), "found": m.group(3), "expected": m.group(4)} if m
+                              else {"check": line[8:].strip(), "found": "", "expected": ""})
+        elif TS_TOTAL_RE.match(line):
+            total = [int(x) for x in TS_TOTAL_RE.match(line).groups()]
+        elif line.startswith("--- Final Results"):
+            final, parts = True, []
+        elif final and line.startswith("-----"):
+            final = False
+        elif final and TS_RESULT_RE.match(line):
+            name, res = TS_RESULT_RE.match(line).groups()
+            if name == "Overall":
+                verdict = res
+            else:
+                parts.append((name, res))
+        elif verdict is None and re.match(r"^RESULT: (PASS|FAIL)", line):
+            verdict = line[8:12]
+        elif "[ERROR]" in line and "Final Status" not in line:
+            errors.append(re.sub(r"\s+", " ", TS_TIME_RE.sub(" ", line)).replace("[ ]", "").strip())
+        elif "did not match Assembly Scan records" in line:
+            notes += 1
+    if not checks and not total and verdict is None:
+        return None
+    bad = [n for n, r in parts if r == "FAIL"]
+    if failed and parts and parts[0][1] == "FAIL":     # the first part is the checks themselves
+        bad = bad[1:]
+    return {"failed": failed, "parts": bad, "errors": errors, "total": total, "verdict": verdict, "scan_notes": notes}
+
+
+def ts_trim(log, keep=TS_KEEP):
+    """The part of a long log that is kept: every failure line, then the end. Two copies of one log are cut the same way,
+    so they still compare as the same."""
+    if len(log or "") <= keep:
+        return log or ""
+    tail = log[-(keep // 3):]
+    tail = tail[tail.find("\n") + 1:]
+    head, size, seen = [], 0, set()
+    plain, wanted = ts_report(log) is None, _sig_pattern()
+    for line in log[:len(log) - len(tail)].splitlines():
+        if (wanted.search(line) if plain else line.startswith("FAILED:")) and line not in seen and size + len(line) < keep * 2 // 3 - 200:
+            seen.add(line)
+            head.append(line)
+            size += len(line) + 1
+    return "\n".join(head) + "\n[... %d characters left out here, the complete output is in History ...]\n" % (len(log) - len(tail) - size) + tail
+
+
+def ts_summary(rep, most=20):
+    """The report as text, for the output window and History."""
+    if not rep["failed"] and not rep["parts"]:
+        return ""
+    n = rep["total"][2] if rep["total"] else len(rep["failed"])
+    out = "\n===== %d%s checks failed =====\n" % (n, " of %d" % rep["total"][0] if rep["total"] else "")
+    for x in rep["failed"][:most]:
+        out += "  x %s\n" % x["check"] + ("      found: %s   expected: %s\n" % (x["found"], x["expected"].replace("|", " or ")) if x["expected"] else "")
+    if len(rep["failed"]) > most:
+        out += "  ... and %d more\n" % (len(rep["failed"]) - most)
+    return out + "".join("  x %s: FAIL\n" % x for x in rep["parts"])
+
+
+def _sig_pattern():
     sig = tcfg().get("signature") if isinstance(tcfg().get("signature"), dict) else {}
     try:
-        keep = re.compile(sig.get("pattern") or TS_SIG_DEFAULT)
+        return re.compile(sig.get("pattern") or TS_SIG_DEFAULT)
     except re.error:
-        keep = re.compile(TS_SIG_DEFAULT)
+        return re.compile(TS_SIG_DEFAULT)
+
+
+def ts_signature(log):
+    """The failure 'fingerprint' of a log. For a validation log: the names of the failed checks. For any other log: its
+    error lines, with timestamps and plain numbers (counts, PIDs, durations) blanked so the same fault gives the same
+    fingerprint. Names like DIMM_A2, rack03 and hex codes are kept, so a different part or code counts as a different failure."""
+    sig = tcfg().get("signature") if isinstance(tcfg().get("signature"), dict) else {}
+    rep = None if sig.get("pattern") else ts_report(log)
+    if rep:
+        out = {x["check"] for x in rep["failed"]} | {x + ": FAIL" for x in rep["parts"]}
+        if not out and rep["verdict"] != "PASS":        # it stopped or failed without naming a check
+            out = set(rep["errors"]) or {"The test failed without a failed check"}
+        return sorted(out)
+    keep = _sig_pattern()
     ignore = None
     if sig.get("ignore"):
         try:
@@ -1888,6 +1983,7 @@ def ts_classify(passed, before_log, after_log):
     as the one the technician worked on, Option 2 if it changed. Returns (outcome, changes)."""
     if passed:
         return "resolved", {"gone": ts_signature(before_log), "new": []}
+    before_log, after_log = ts_trim(before_log), ts_trim(after_log)      # the stored log was cut: cut the new one the same way
     a, b = ts_signature(before_log), ts_signature(after_log)
     if not a and not b:   # no recognisable error lines: compare the (normalised) logs themselves
         norm = lambda x: re.sub(r"\s+", " ", TS_NUM_RE.sub("#", TS_TIME_RE.sub(" ", clean(x or "")))).strip()
@@ -1945,6 +2041,19 @@ def validate_troubleshooting(cfg):
             seen.add(x["id"])
     if tests and not seen:
         errs.append("troubleshooting.actions needs at least one software or hardware action.")
+    rules = t.get("failure_rules", [])
+    if not isinstance(rules, list):
+        errs.append("troubleshooting.failure_rules must be a list.")
+        rules = []
+    for i, x in enumerate(rules):
+        rl = "Failure type %d" % (i + 1) + (' "%s"' % x["area"] if isinstance(x, dict) and x.get("area") else "")
+        texts = lambda v: isinstance(v, list) and all(isinstance(y, str) and y.strip() for y in v)
+        if not isinstance(x, dict) or not isinstance(x.get("area"), str) or not x["area"].strip() or not texts(x.get("words")) or not x["words"]:
+            errs.append(rl + ': needs "area" (a name) and "words" (a list of texts to look for in the name of the failed check).')
+        elif not texts(x.get("steps", [])):
+            errs.append(rl + ': "steps" must be a list of step ids.')
+        else:
+            errs += [rl + ': there is no fix step with the id "%s".' % y for y in x.get("steps", []) if y not in seen]
     if "max_rounds" in t and not (isinstance(t["max_rounds"], int) and not isinstance(t["max_rounds"], bool) and t["max_rounds"] >= 0):
         errs.append("troubleshooting.max_rounds must be a whole number (0 = never escalate).")
     fb = t.get("feedback", {})
@@ -1976,7 +2085,7 @@ def ts_public():
         "tests": [{"id": x.get("id"), "label": x.get("label"), "description": x.get("description", ""),
                    "target_label": (x.get("target") or {}).get("label", "Unit"),
                    "targets": _norm_options((x.get("target") or {}).get("options"))} for x in ts_tests()],
-        "actions": ts_actions(), "feedback": ts_feedback_cfg(), "max_rounds": ts_max_rounds(),
+        "actions": ts_actions(), "failure_rules": ts_rules(), "feedback": ts_feedback_cfg(), "max_rounds": ts_max_rounds(),
         "outcomes": TS_OUTCOMES, "engineers": [str(e) for e in t.get("engineers", []) or []] + (["leads and admins"] if HOSTING else []),
     }
 
@@ -2156,14 +2265,14 @@ def _ts_test(body, test, target, tech, ssh, who, release):
                     return {"passed": True, "case": ts_view(con, test, target, None)}
                 cur = con.execute("INSERT INTO ts_cases (test_id, test_label, target, target_label, status, round, opened, opened_by, first_log, current_log) "
                                   "VALUES (?,?,?,?,?,?,?,?,?,?)", (test["id"], test["label"], target["value"], target["label"], "open", 1,
-                                                                   _now(), tech, log[-20000:], log[-20000:]))
+                                                                   _now(), tech, ts_trim(log), ts_trim(log)))
                 audit("CASE_OPENED", ssh.target, test["label"], note="case #%d %s" % (cur.lastrowid, target["value"]), tech=tech, who=who)
                 say.append("\n[FAILED - case #%d opened. Tick the actions you take, write your feedback, then run the test again.]\n" % cur.lastrowid)
                 return {"passed": False, "case": ts_view(con, test, target, ts_active_case(con, test["id"], target["value"]))}
             outcome, ch = ts_classify(passed, c["current_log"], log)
             con.execute("INSERT INTO ts_rounds (case_id, round, technician, started, finished, software, hardware, feedback, outcome, gone, new, before_log, after_log) "
                         "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", (c["id"], c["round"], tech, started, _now(), json.dumps(sw), json.dumps(hw), feedback,
-                                                               outcome, json.dumps(ch["gone"]), json.dumps(ch["new"]), (c["current_log"] or "")[-20000:], log[-20000:]))
+                                                               outcome, json.dumps(ch["gone"]), json.dumps(ch["new"]), c["current_log"] or "", ts_trim(log)))
             audit("CASE_ROUND", ssh.target, test["label"], note="case #%d round %d: %s" % (c["id"], c["round"], outcome), tech=tech, who=who)
             say.append("\n[Round %d: %s]\n" % (c["round"], TS_OUTCOMES[outcome]))
             if outcome == "different":
@@ -2171,15 +2280,17 @@ def _ts_test(body, test, target, tech, ssh, who, release):
                     say.append("  gone: %s\n" % x)
                 for x in ch["new"][:8]:
                     say.append("  new:  %s\n" % x)
+                if ch["new"] and not ch["gone"]:
+                    say.append("  CAREFUL: nothing was fixed, and there are new failures.\n")
             if outcome == "resolved":
                 con.execute("UPDATE ts_cases SET status='resolved', closed=?, closed_by=? WHERE id=?", (_now(), tech, c["id"]))
                 say.append("[Case #%d resolved in round %d.]\n" % (c["id"], c["round"]))
             elif ts_max_rounds() and c["round"] >= ts_max_rounds():
-                con.execute("UPDATE ts_cases SET status='escalated', current_log=? WHERE id=?", (log[-20000:], c["id"]))
+                con.execute("UPDATE ts_cases SET status='escalated', current_log=? WHERE id=?", (ts_trim(log), c["id"]))
                 audit("CASE_ESCALATED", ssh.target, test["label"], note="case #%d after %d rounds" % (c["id"], c["round"]), tech=tech, who=who)
                 say.append("[Not fixed after %d rounds. Case #%d is escalated: STOP and call an engineer.]\n" % (c["round"], c["id"]))
             else:
-                con.execute("UPDATE ts_cases SET round=?, current_log=? WHERE id=?", (c["round"] + 1, log[-20000:], c["id"]))
+                con.execute("UPDATE ts_cases SET round=?, current_log=? WHERE id=?", (c["round"] + 1, ts_trim(log), c["id"]))
                 say.append("[Round %d: this new log is now the fail log. Tick what you do next and add feedback.]\n" % (c["round"] + 1))
             view = ts_view(con, test, target, ts_active_case(con, test["id"], target["value"]))   # resolved -> "none" + last case
         return {"passed": passed, "outcome": outcome, "case": view}
@@ -2189,6 +2300,10 @@ def _ts_test(body, test, target, tech, ssh, who, release):
             yield "\n[Test did not finish, so nothing was recorded. Your ticks and feedback are kept - run it again.]\n"
             return {}
         passed = result.get("exit") == 0
+        rep = ts_report(output)
+        if passed and rep and rep["verdict"] == "FAIL":      # e.g. a wrapper script that always ends with exit code 0
+            passed = False
+            yield "\n[The command ended normally, but its log says FAIL. Counted as failed.]\n"
         log = ""
         if not passed and test.get("log_command"):
             yield "\n----- new log -----\n" if case else "\n----- fail log -----\n"
@@ -2204,6 +2319,9 @@ def _ts_test(body, test, target, tech, ssh, who, release):
                 return {}
             yield log + ("" if log.endswith("\n") else "\n")
         log = log or output
+        rep = None if passed else ts_report(log)
+        if rep:
+            yield ts_summary(rep)
         say = []
         res = record(passed, log, say)
         yield from say
@@ -2248,7 +2366,7 @@ def api_ts_csv():
                          r["finished"], "; ".join(_labels(json.loads(r["software"] or "[]"), "software")),
                          "; ".join(_labels(json.loads(r["hardware"] or "[]"), "hardware")), _cell(r["feedback"]), TS_OUTCOMES.get(r["outcome"], r["outcome"]),
                          _cell(" | ".join(json.loads(r["gone"] or "[]"))), _cell(" | ".join(json.loads(r["new"] or "[]"))),
-                         _cell((r["before_log"] or "")[-16000:]), _cell((r["after_log"] or "")[-16000:])])
+                         _cell(ts_trim(r["before_log"], 16000)), _cell(ts_trim(r["after_log"], 16000))])
     name = "troubleshooting_rounds_%s.csv" % datetime.datetime.now().strftime("%Y%m%d_%H%M")
     return Response("\ufeff" + buf.getvalue(), mimetype="text/csv; charset=utf-8",
                     headers={"Content-Disposition": "attachment; filename=" + name})
@@ -2355,7 +2473,7 @@ def admin_init():
 
 # Checks for content that comes from a browser. validate_config() then checks what it means.
 _TEXT_KEYS = {"label", "name", "description", "placeholder", "hint", "pattern", "command", "id", "test_command", "log_command",
-              "preset", "role", "type", "prompt", "ignore"}
+              "preset", "role", "type", "prompt", "ignore", "area"}
 _LONG_TEXT = {"description", "hint", "placeholder", "command", "test_command", "log_command", "confirm", "prompt"}
 _BAD_CHARS = re.compile("[\\x00-\\x08\\x0b-\\x1f\\x7f\\u2028\\u2029]")
 
@@ -2412,7 +2530,9 @@ def _content_items(content):
     t = content.get("troubleshooting") or {}
     for x in t.get("tests") or []:
         add('Test "%s"' % x.get("label"), {k: v for k, v in x.items() if k != "label"})
-    add("Troubleshooting settings", {k: v for k, v in t.items() if k not in ("tests", "actions")})
+    add("Troubleshooting settings", {k: v for k, v in t.items() if k not in ("tests", "actions", "failure_rules")})
+    for x in t.get("failure_rules") or []:
+        add('Failure type "%s"' % x.get("area"), {k: v for k, v in x.items() if k != "area"})
     return out
 
 
@@ -2441,7 +2561,11 @@ def describe_changes(old, new):
         out += ['Renamed: %s step "%s" is now "%s"' % (kind, was[i], now[i]) for i in now if i in was and was[i] != now[i]]
         if [i for i in was if i in now] != [i for i in now if i in was]:
             out.append("Changed: the order of the %s steps" % kind)
-    moved = [k for k in a if k in b and not k.startswith("Shared input")] != [k for k in b if k in a and not k.startswith("Shared input")]
+    kinds = [k for k in a if k in b and k.startswith("Failure type")], [k for k in b if k in a and k.startswith("Failure type")]
+    if kinds[0] != kinds[1]:
+        out.append("Changed: the order of the failure types")
+    other = ("Shared input", "Failure type")
+    moved = [k for k in a if k in b and not k.startswith(other)] != [k for k in b if k in a and not k.startswith(other)]
     if moved or not out and old != new:
         out.append("Changed: the order of the buttons" if moved else "Changed: small details")
     return out

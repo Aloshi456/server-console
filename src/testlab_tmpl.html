@@ -535,6 +535,18 @@ const TESTS = [
     assert(SC.tsClassify(t, true, a, "").outcome === "resolved", "pass = resolved");
     return "same / different / resolved as expected";
   }],
+  ["Validation log: failed checks, suggestions, long logs", async () => {
+    const t = DEFAULT_CONFIG.troubleshooting, mk = (fails, n) => { const L = []; for (let i = 0; i < 2600; i++) L.push("SUCCESS: EAM_" + i % 4 + " SENSOR " + i + " Error Count value [OK] matches expected [OK]"); const F = fails.map(x => "FAILED: " + x + " value [1.2] does not match expected [1.3|1.4]");
+      return [L[0]].concat(F, L, F, ["Total: " + (2601 + F.length) + " Success: 2601 Failed: " + F.length, "--- Final Results ---", "VALIDATION Result   : " + (F.length ? "FAIL" : "PASS"), "Overall Result   : " + (F.length ? "FAIL" : "PASS"), "---------------------", "INFO: Total of " + n + " seconds elapsed"]).join("\n") + "\n"; };
+    const a = mk(["Redfish EROT_FW Version"], 875), r = SC.tsReport(a), kept = SC.tsTrim(t, a);
+    assert(r.failed.length === 1 && r.failed[0].expected === "1.3|1.4" && r.total[2] === 1 && r.verdict === "FAIL", JSON.stringify(r).slice(0, 200));
+    assert(a.length > 120000 && kept.length <= 60000 && SC.tsTrim(t, kept) === kept, "kept " + kept.length);
+    assert(SC.tsClassify(t, false, kept, mk(["Redfish EROT_FW Version"], 901)).outcome === "same", "same check again");
+    const d = SC.tsClassify(t, false, kept, mk(["P0 CHANNEL C"], 1)); assert(d.outcome === "different" && d.gone[0] === "Redfish EROT_FW Version" && d.new[0] === "P0 CHANNEL C", JSON.stringify(d));
+    assert(SC.tsRule(t, "P0 CHANNEL C").area === "Memory" && SC.tsRule(t, "Redfish EROT_FW Version").steps.length === 1 && SC.tsRule(t, "lsusb Count") === null, "rules");
+    assert(SC.tsReport("ERROR memtest FAIL: DIMM_A2") === null, "other logs");
+    return "1 of 2,602 checks found; long logs compare correctly";
+  }],
   ["Screen: Troubleshoot follows the flow (fail log → actions + feedback → new log → outcome)", async () => {
     const env = await makeEnv(); await env.login(); env.s.settings.faults.rack03 = "once";
     const host = $("offscreen"); host.innerHTML = '<div style="height:760px"></div>';
@@ -544,7 +556,7 @@ const TESTS = [
     assert(R.tsActs.hidden && !R.tsRun.disabled, "before a fail: no checklist, test runnable");
     R.tsRun.click(); await until(() => u.tsState.view && u.tsState.view.status === "open" && !u.tsState.running, 4000, "case opened");
     assert(/DIMM_A2/.test(R.tsLog.textContent) && R.tsRun.disabled && /Tick at least one/.test(R.tsLock.textContent), "fail log / lock: " + R.tsLock.textContent);
-    const boxes = R.tsActs.querySelectorAll("input[type=checkbox]"); assert(boxes.length === 22, boxes.length + " checkboxes");
+    const boxes = R.tsActs.querySelectorAll("input[type=checkbox]"); assert(boxes.length === 23, boxes.length + " checkboxes");
     [...boxes].find(b => b.value === "reseat-dimm-s").click();
     assert(R.tsRun.disabled && /feedback/.test(R.tsLock.textContent), "feedback not required: " + R.tsLock.textContent);
     R.tsFeedback.value = "Reseated DIMM_A2 firmly"; R.tsFeedback.dispatchEvent(new Event("input"));

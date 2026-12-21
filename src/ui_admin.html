@@ -243,13 +243,23 @@ function AdminUI(box, api, hooks) {
           // keep the id, so past rounds still know which step this was
           c.oninput = () => { const now = list[n]; list[n] = typeof now === "object" ? Object.assign({}, now, { label: c.value }) : now ? { id: SC.tsActions({ actions: { software: [now] } }).software[0].id, label: c.value } : c.value; changed(); };
           c.onkeydown = e => { if (e.key === "Enter") { list.splice(n + 1, 0, ""); changed(); draw1(n + 1); } };
-          part.append(el("div", { className: "sa-row" }, c, btn("↑", () => { if (n) { list.splice(n - 1, 0, list.splice(n, 1)[0]); changed(); draw1(); } }, { ariaLabel: "Move up", disabled: !n }), btn("Remove", () => { list.splice(n, 1); changed(); draw1(); })));
+          part.append(el("div", { className: "sa-row" }, c, btn("↑", () => { if (n) { list.splice(n - 1, 0, list.splice(n, 1)[0]); changed(); draw1(); } }, { ariaLabel: "Move up", disabled: !n }), btn("Remove", () => { const id = (SC.tsActions({ actions: { software: [list[n]] } }).software[0] || {}).id; list.splice(n, 1); (Array.isArray(t.failure_rules) ? t.failure_rules : []).forEach(r => { if (Array.isArray(r.steps)) r.steps = r.steps.filter(x => x !== id); }); changed(); draw(); })));
           if (focus === n) c.focus();
         });
         part.append(btn("+ Add a step", () => { list.push(""); draw1(list.length - 1); }));
       };
       draw1(); f.append(el("h3", { textContent: title }), part);
     });
+    f.append(el("h3", { textContent: "Failure types and suggested steps" }), el("p", { className: "sc-desc", textContent: "When a check fails, the first type with one of its words in the name of the check is shown, with its steps marked “suggested”. Nothing is ticked for the technician." }));
+    const rules = Array.isArray(t.failure_rules) ? t.failure_rules : [], stepId = x => (SC.tsActions({ actions: { software: [x] } }).software[0] || {}).id;
+    rules.forEach(r => {
+      const w = { v: (r.words || []).join(", ") }, steps = [...t.actions.software, ...t.actions.hardware].map(x => [stepId(x), typeof x === "object" ? x.label : x]).filter(x => x[0]), sum = el("summary", { textContent: r.area || "New type" });
+      f.append(el("details", { className: "sa-box", open: r === drawSteps.rule }, sum,
+        el("div", { className: "sc-form" }, text(r, "area", "Kind of failure", { keep: true, after: c => { sum.textContent = c.value || "New type"; } }), text(w, "v", "Words in the name of the check", { wide: true, hint: "Separated by commas. Capitals do not matter.", after: () => { r.words = (w.v || "").split(",").map(x => x.trim()).filter(Boolean); } })),
+        el("div", { className: "sc-hint", textContent: "Suggested steps" }), el("div", { className: "sc-form" }, steps.map(([id, name]) => tick(name, (r.steps || []).includes(id), v => { r.steps = (r.steps || []).filter(x => x !== id); if (v) r.steps.push(id); }))),
+        el("div", { className: "sa-row" }, btn("↑ Up", () => { drawSteps.rule = r; move(rules, r, -1); }, { disabled: rules.indexOf(r) === 0 }), btn("Delete", () => remove(rules, r, r.area)))));
+    });
+    f.append(btn("+ Add a failure type", () => { const r = { area: uniq("New type", rules.map(x => x.area)), words: ["part of the check name"], steps: [] }; rules.push(r); t.failure_rules = rules; drawSteps.rule = r; changed(); draw(); }));
     f.append(el("h3", { textContent: "Tests" }));
     t.tests.forEach(x => {
       x.target = x.target || {};
@@ -263,7 +273,7 @@ function AdminUI(box, api, hooks) {
     f.append(el("h3", { textContent: "Rules" }), el("div", { className: "sc-form" }, text(t, "max_rounds", "Rounds before an engineer is needed", { number: true, hint: "0 = never" }), text(fb, "min_length", "Shortest feedback (characters)", { number: true }),
       text(eng, "v", "Engineers who can close an escalated case", { area: 3, hint: "Usernames, one per line. Leads and admins always can.", after: () => { t.engineers = (eng.v || "").split(/[\n,]/).map(x => x.trim()).filter(Boolean); } }),
       text(fb, "prompt", "Text in the empty feedback box", { area: 2 }),
-      text(sg, "pattern", "Lines in a log that count as failures (regular expression)", sig({ hint: "Empty = lines with error, fail, critical, timeout and similar words. Two logs are “the same failure” when these lines are the same." })),
+      text(sg, "pattern", "Lines in a log that count as failures (regular expression)", sig({ hint: "Best left empty: validation logs are compared by their FAILED checks, other logs by lines with error, fail, critical, timeout and similar words." })),
       text(sg, "ignore", "Parts to ignore when comparing (regular expression)", sig({ hint: "For example a run number that is different every time." }))));
   }
 

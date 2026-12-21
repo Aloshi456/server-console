@@ -244,6 +244,8 @@ for name, change, says in [
         ("tests as an object", lambda x: x["troubleshooting"].update(tests={}), "must be a list"),
         ("test id as a list", lambda x: x["troubleshooting"]["tests"][0].update(id=["a"]), "must be text"),
         ("no steps", lambda x: x["troubleshooting"].update(actions={"software": [], "hardware": []}), "at least one"),
+        ("rule with an unknown step", lambda x: x["troubleshooting"]["failure_rules"][0].update(steps=["nope"]), "no fix step"),
+        ("rule words as text", lambda x: x["troubleshooting"]["failure_rules"][0].update(words="LEAK"), 'needs "area"'),
         ("very deep", lambda x: b0(x).update(x=json.loads("[" * 200 + "]" * 200)), "too deep"),
         ("null", lambda x: x.update(groups=None), "must be a list")]:
     code, error = broken(change)
@@ -284,9 +286,11 @@ say["groups"][0]["buttons"][1]["command"] = "echo other"
 say["troubleshooting"]["actions"]["hardware"][0] = {"id": sc.ts_actions(old["troubleshooting"])["hardware"][0]["id"], "label": "Reseat the DIMM"}
 say["troubleshooting"]["max_rounds"] = 5
 del say["input_presets"]["lines"]
+say["troubleshooting"]["failure_rules"][6]["words"].append("RAM")
+say["troubleshooting"]["failure_rules"].insert(0, say["troubleshooting"]["failure_rules"].pop(1))
 check(sorted(x.split("\n")[0] for x in sc.describe_changes(old, say)) == sorted([
     "Changed: Power › Power status, command", "Changed: the order of the buttons", 'Removed: Shared input "lines"',
-    "Changed: Troubleshooting settings, max rounds", 'Renamed: hardware step "Reseat DIMM(s)" is now "Reseat the DIMM"']), sc.describe_changes(old, say))
+    'Changed: Failure type "Memory", words', "Changed: the order of the failure types", "Changed: Troubleshooting settings, max rounds", 'Renamed: hardware step "Reseat DIMM(s)" is now "Reseat the DIMM"']), sc.describe_changes(old, say))
 check(sc.describe_changes(old, copy.deepcopy(old)) == [], "no change")
 
 # ------------------------------------------------------------------ 7. versions, going back, restart

@@ -125,6 +125,8 @@ EVERY DAY
   Wrong passwords: after 4 in 10 minutes for one account, that account has to wait. This is meant to
     keep it from being locked. Ask IT after how many wrong passwords an account is locked: if that
     is 4 or fewer, tell whoever maintains Server Console.
+  Failed checks: which fix steps are suggested is set in Admin > Fix steps > Failure types. The list
+    that comes with the program is an example: go through it with your engineers.
   Troubleshoot: engineers (Admin > Fix steps) are usernames here.
   History, cases and logs from everybody are visible to everybody who can sign in.
 
@@ -139,6 +141,8 @@ EVERY DAY
 
   UPDATE: end the task, replace every file except config.json, cert.pem, key.pem and data,
     then start the task. Coming from 3.0: also add  "admins": ["your username"]  to "hosting".
+    Coming from 3.1 with buttons saved on the Admin page: the suggestions are not there yet. Add them
+    in Admin > Fix steps, and raise the time limit of the test if it is still 600 seconds.
   REMOVE:  powershell -ExecutionPolicy Bypass -File install_server.ps1 -Uninstall
 
 

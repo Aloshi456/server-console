@@ -78,7 +78,7 @@ D = {"software": ["ac-cycle"], "hardware": ["reseat-dimm-s"], "feedback": "Resea
 
 # config view
 r = c.get("/api/trouble/config", headers=H, base_url="http://127.0.0.1:5000").get_json()
-check(len(r["actions"]["software"]) == 10 and len(r["actions"]["hardware"]) == 12 and r["max_rounds"] == 3 and r["feedback"]["min_length"] == 10, r)
+check(len(r["actions"]["software"]) == 11 and len(r["actions"]["hardware"]) == 12 and r["max_rounds"] == 3 and r["feedback"]["min_length"] == 10, r)
 
 # open a case, then refusals
 SCRIPT["rack02"] = ["A", "A", "A", "A", "A"]
@@ -133,4 +133,73 @@ old["troubleshooting"] = {"tests": old["troubleshooting"]["tests"], "attempts": 
     {"name": "Attempt %d: %s" % (i + 1, n), "steps": [{"text": "x"}]} for i, n in enumerate(["Reboot", "Reseat", "Replace"])]}
 check(sc.validate_config(old) == [], sc.validate_config(old))
 check([x["label"] for x in sc.ts_actions(old["troubleshooting"])["hardware"]] == ["Reboot", "Reseat", "Replace"], sc.ts_actions(old["troubleshooting"]))
+# ------------------------------------------------------------------ validation logs: thousands of checks, much longer than what is kept
+def validation(fails=(), parts=(), extra=0, verdict=None, found="[1.2]"):
+    """A made-up log in the format of the validation test."""
+    names = ["Redfish EROT_FW Version", "P0 CHANNEL C", "Overall Uncorrected Errors Test", "Smart Critical Warning", "SGPIO0 Error Count Health"] + ["EAM_%d SENSOR %d State" % (k % 4, k) for k in range(2600 + extra)]
+    line = lambda n: ("FAILED: %s value [%s] does not match expected [[1.3]|[1.4]]" % (n, found)) if n in fails else "SUCCESS: %s value [Enabled] matches expected [Enabled]" % n
+    bad = [n for n in names if n in fails]
+    out = ["[2026-12-01 02:%02d:31] [INFO] start" % (extra % 60)] + [line(n) for n in names]
+    if bad:
+        out += ["===== FAILED SUMMARY (GOLDENSPEC ORDER) ====="] + [line(n) for n in bad]
+    out += ["Total: %d Success: %d Failed: %d" % (len(names), len(names) - len(bad), len(bad)), "Component StockCode  with SN DUMMY1 did not match Assembly Scan records"] + ["padding line %d" % k for k in range(40)]
+    ok_ = lambda x: "FAIL" if x else "PASS"
+    out += ["--- Final Results ---", "SYSTEM VALIDATION TEST Result   : " + ok_(bad), "Asbuilt Result   : " + ok_("Asbuilt" in parts), "MAC Dup Result   : PASS",
+            "Overall Result   : " + (verdict or ok_(bad or parts)), "---------------------", "INFO: Total of %d seconds elapsed for process" % (870 + extra)]
+    return "\n".join(out) + "\n"
+
+
+EROT, MEM = "Redfish EROT_FW Version", "P0 CHANNEL C"
+one = validation([EROT])
+check(len(one) > 2 * sc.TS_KEEP and sc.ts_report(runlog("A", "x")) is None, "the test log should be long; other logs are no validation logs")
+rep = sc.ts_report(one)
+check(rep["failed"] == [{"check": EROT, "found": "[1.2]", "expected": "[1.3]|[1.4]"}] and rep["total"] == [2605, 2604, 1] and rep["verdict"] == "FAIL" and rep["parts"] == [] and rep["scan_notes"] == 1, rep)
+check(sc.ts_signature(one) == [EROT], "passed checks with words like Error Count are no failures: %s" % sc.ts_signature(one)[:4])
+kept = sc.ts_trim(one)
+check(len(kept) <= sc.TS_KEEP and sc.ts_trim(kept) == kept and kept.startswith("FAILED: " + EROT) and sc.ts_report(kept)["total"][2] == 1, kept[:200])
+check(sc.ts_classify(False, kept, validation([EROT], extra=3, found="[9.9]"))[0] == "same", "the same check failed again")
+check(sc.ts_classify(False, kept, validation([MEM])) == ("different", {"gone": [EROT], "new": [MEM]}), "another check")
+check(sc.ts_signature(validation(parts=["Asbuilt"])) == ["Asbuilt: FAIL"], "a later part failed")
+check(sc.ts_signature("SUCCESS: a value [1] matches expected [1]\n[2026-12-01 02:00:00] [ERROR] lost contact with BMC\n") == ["[ERROR] lost contact with BMC"], "stopped halfway")
+many = validation(["EAM_%d SENSOR %d State" % (k % 4, k) for k in range(700)])
+check(len(sc.ts_trim(many)) <= sc.TS_KEEP and sc.ts_classify(False, sc.ts_trim(many), many)[0] == "same", "hundreds of failures")
+plain = "x INFO fine\n" * 9000 + "ERROR nic down\n" + "x INFO fine\n" * 9000
+check("ERROR nic down" in sc.ts_trim(plain) and sc.ts_classify(False, sc.ts_trim(plain), plain)[0] == "same", "an error in the middle of another long log")
+
+# through the app: fail, same again, better but one new, wrapper that hides the failure behind exit code 0, fixed
+VAL, real_open = [], FakeSSH.open
+FakeSSH.open = lambda self, cmd, pty=True: (Chan("", VAL[0][1]) if cmd.startswith("grep") and VAL[0][1] else Chan(VAL[0][0], 0)) if VAL else real_open(self, cmd, pty)
+
+
+def go(log, code, **extra):
+    VAL[:] = [(log, code)]
+    r_ = c.post("/api/trouble/test", json=dict({"test": "rack-test", "target": "rack08", "technician": "Ana"}, **extra), headers=H)
+    return r_.get_data(as_text=True), json.loads(r_.get_data(as_text=True).split("\x1e")[1])
+
+
+DO = {"software": ["re-flash-amc-accelerator-firmware"], "hardware": [], "feedback": "Flashed the AMC bundle again."}
+text, r = go(one, 1)
+check("1 of 2605 checks failed" in text and "found: [1.2]   expected: [1.3] or [1.4]" in text and r["case"]["fail_log"] == kept, text[-600:])
+text, r = go(validation([EROT], extra=5), 1, **DO)
+check(r["outcome"] == "same", r["outcome"])
+text, r = go(validation([EROT, MEM]), 1, **DO)
+check(r["outcome"] == "different" and "CAREFUL: nothing was fixed" in text, text[-500:])
+text, r = go(validation([MEM]), 0, **DO)
+check(r["passed"] is False and r["outcome"] == "different" and "its log says FAIL" in text, "exit code 0 hid a failure: %s" % text[-400:])
+sheet = c.get("/api/trouble/events.csv", headers=H).get_data(as_text=True)
+check("FAILED: " + MEM in sheet and len(sheet) < 200000, "CSV")
+for con_ in [sc._db()]:
+    con_.execute("UPDATE ts_cases SET status='open' WHERE target='rack08'"); con_.commit(); con_.close()
+text, r = go(validation(), 0, **DO)
+check(r["passed"] and r["outcome"] == "resolved", text[-300:])
+VAL.clear()
+
+# suggestions
+rules = c.get("/api/trouble/config", headers=H).get_json()["failure_rules"]
+area = lambda n: next((x["area"] for x in rules if any(w.lower() in n.lower() for w in x["words"])), None)
+check([area(n) for n in (EROT, MEM, "Redfish SDR [System] LEAK Alert Health", "[LBB_AINIC] NETWORK ADAPTER #0 Firmware Version", "Redfish BMC Version", "lsusb Count")] ==
+      ["AMC / accelerator firmware", "Memory", "Leak detection", "AINIC / network card", "BMC firmware", None], "areas")
+for bad, says in (("x", "must be a list"), ([{"area": "a"}], "needs"), ([{"area": "a", "words": []}], "needs"), ([{"area": "a", "words": ["b"], "steps": ["nope"]}], "no fix step with the id"), ([{"area": "a", "words": ["b"], "steps": [["x"]]}], "list of step ids"), (["x"], "needs")):
+    cfg_ = json.loads(json.dumps(sc.CFG)); cfg_["troubleshooting"]["failure_rules"] = bad
+    check(says in " ".join(sc.validate_config(cfg_)), (bad, sc.validate_config(cfg_)))
 print("troubleshooting API checks passed:", ok)

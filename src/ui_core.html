@@ -167,6 +167,11 @@
 .sc-tsfail{flex:.9}.sc-tsmid{flex:1.15}.sc-tsright{flex:1}
 .sc-tslog{flex:1;min-height:120px;font-size:12px}
 .sc-tsright .sc-out{min-height:120px}
+.sc-find{border:1px solid rgba(239,68,68,.35);background:var(--err-soft);border-radius:8px;padding:10px 12px;font-size:13px;max-height:46%;overflow:auto;flex:none}
+.sc-find[hidden]{display:none}.sc-findh{font-weight:600;color:var(--err-text)}
+.sc-findi{margin-top:8px;padding-top:8px;border-top:1px solid var(--line2)}.sc-findi b{display:block;font-weight:600;overflow-wrap:anywhere}
+.sc-findi span{display:block;color:var(--muted);overflow-wrap:anywhere}.sc-findi .sug{color:var(--accent-text)}
+.sc-sug{font-size:11px;padding:0 6px;border-radius:999px;border:1px solid var(--accent);color:var(--accent-text);flex:none}
 .sc-flow{display:flex;align-items:stretch;gap:8px;flex-wrap:wrap}
 .sc-flowbox{display:flex;flex-direction:column;padding:6px 14px;border:1px solid var(--line2);border-radius:8px;background:var(--panel);min-width:120px;color:var(--faint)}
 .sc-flowbox b{font-size:13px;font-weight:600;color:var(--muted)}.sc-flowbox span{font-size:12px}
@@ -284,9 +289,44 @@ const SC = (() => {
   const TS_SIG_DEFAULT = "(?i)\\b(error|errors|fail|failed|failure|fatal|critical|uncorrectable|timeout|timed out|mismatch|degraded|not found|hang)\\b";
   const TS_TIME_RE = /\b\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?\b|\b[A-Z][a-z]{2} +\d{1,2} \d\d:\d\d:\d\d\b|\b\d\d:\d\d:\d\d(?:\.\d+)?\b/g;
   const TS_NUM_RE = /(?<![A-Za-z_0-9])\d+(?:\.\d+)?(?![A-Za-z_0-9])/g;
+  // Validation logs: one SUCCESS/FAILED line per check, totals, "--- Final Results ---" (see ts_report in server_console.py)
+  const TS_CHECK_RE = /^(SUCCESS|FAILED): (.+?) value \[(.*)\] (?:matches|does not match) expected \[(.*)\]\s*$/, TS_KEEP = 60000;
+  function tsReport(log) {
+    let checks = 0, total = null, verdict = null, final = false, notes = 0, parts = [], m; const failed = [], seen = new Set(), errors = [];
+    clean(log || "").split("\n").forEach(line => {
+      if (line.startsWith("SUCCESS: ") || line.startsWith("FAILED: ")) {
+        m = TS_CHECK_RE.exec(line); if (m) checks++;
+        if (line.startsWith("FAILED: ") && !seen.has(line)) { seen.add(line); failed.push(m ? { check: m[2], found: m[3], expected: m[4] } : { check: line.slice(8).trim(), found: "", expected: "" }); }
+      } else if ((m = /^Total: (\d+) Success: (\d+) Failed: (\d+)\s*$/.exec(line))) total = [+m[1], +m[2], +m[3]];
+      else if (line.startsWith("--- Final Results")) { final = true; parts = []; }
+      else if (final && line.startsWith("-----")) final = false;
+      else if (final && (m = /^(.+?) Result\s*: *(PASS|FAIL)\w*\s*$/.exec(line))) { if (m[1] === "Overall") verdict = m[2]; else parts.push([m[1], m[2]]); }
+      else if (verdict === null && /^RESULT: (PASS|FAIL)/.test(line)) verdict = line.slice(8, 12);
+      else if (line.includes("[ERROR]") && !line.includes("Final Status")) errors.push(line.replace(TS_TIME_RE, " ").replace(/\s+/g, " ").replace(/\[ \]/g, "").trim());
+      else if (line.includes("did not match Assembly Scan records")) notes++;
+    });
+    if (!checks && !total && verdict === null) return null;
+    let bad = parts.filter(x => x[1] === "FAIL").map(x => x[0]); if (failed.length && parts.length && parts[0][1] === "FAIL") bad = bad.slice(1);
+    return { failed, parts: bad, errors, total, verdict, scan_notes: notes };
+  }
+  function sigPattern(t) { const sg = t && t.signature && typeof t.signature === "object" ? t.signature : {}; try { return pyRe(sg.pattern || TS_SIG_DEFAULT); } catch (e) { return pyRe(TS_SIG_DEFAULT); } }
+  function tsTrim(t, log, max) {
+    log = log || ""; max = max || TS_KEEP; if (log.length <= max) return log;
+    let tail = log.slice(-Math.floor(max / 3)); tail = tail.slice(tail.indexOf("\n") + 1);
+    const plain = tsReport(log) === null, want = sigPattern(t), head = [], seen = new Set(); let size = 0;
+    log.slice(0, log.length - tail.length).split("\n").forEach(line => { if ((plain ? want.test(line) : line.startsWith("FAILED:")) && !seen.has(line) && size + line.length < Math.floor(max * 2 / 3) - 200) { seen.add(line); head.push(line); size += line.length + 1; } });
+    return head.join("\n") + "\n[... " + (log.length - tail.length - size) + " characters left out here, the complete output is in History ...]\n" + tail;
+  }
+  // Which kind of failure a check is, and the fix steps to suggest: the first rule with one of its words in the name.
+  function tsRule(t, check) { const c = String(check).toLowerCase(); return ((t && Array.isArray(t.failure_rules) && t.failure_rules) || []).find(r => r && Array.isArray(r.words) && r.words.some(w => c.includes(String(w).toLowerCase()))) || null; }
   function tsSignature(t, log) {
-    const sg = t && t.signature && typeof t.signature === "object" ? t.signature : {};
-    let keep, ign = null; try { keep = pyRe(sg.pattern || TS_SIG_DEFAULT); } catch (e) { keep = pyRe(TS_SIG_DEFAULT); }
+    const sg = t && t.signature && typeof t.signature === "object" ? t.signature : {}, rep = sg.pattern ? null : tsReport(log);
+    if (rep) {
+      const o = new Set(rep.failed.map(x => x.check).concat(rep.parts.map(x => x + ": FAIL")));
+      if (!o.size && rep.verdict !== "PASS") (rep.errors.length ? rep.errors : ["The test failed without a failed check"]).forEach(x => o.add(x));
+      return [...o].sort();
+    }
+    const keep = sigPattern(t); let ign = null;
     if (sg.ignore) { try { const r = pyRe(sg.ignore); ign = new RegExp(r.source, r.flags + "g"); } catch (e) {} }
     const out = new Set();
     clean(log || "").split("\n").forEach(line => {
@@ -297,6 +337,7 @@ const SC = (() => {
     return [...out].sort();
   }
   function tsClassify(t, passed, before, after) {
+    before = tsTrim(t, before); after = tsTrim(t, after);
     if (passed) return { outcome: "resolved", gone: tsSignature(t, before), new: [] };
     const a = tsSignature(t, before), b = tsSignature(t, after);
     if (!a.length && !b.length) { const n = x => clean(x || "").replace(TS_TIME_RE, " ").replace(TS_NUM_RE, "#").replace(/\s+/g, " ").trim(); return { outcome: n(before) === n(after) ? "same" : "different", gone: [], new: [] }; }
@@ -378,6 +419,14 @@ const SC = (() => {
         const ta = tsActions(ts), seen = new Set();
         ["software", "hardware"].forEach(k => ta[k].forEach(x => { if (seen.has(x.id)) errs.push('troubleshooting.actions: duplicate action "' + x.label + '".'); seen.add(x.id); }));
         if (tests.length && !seen.size) errs.push("troubleshooting.actions needs at least one software or hardware action.");
+        const isTexts = v => Array.isArray(v) && v.every(y => typeof y === "string" && y.trim()), rules = ts.failure_rules === undefined ? [] : ts.failure_rules;
+        if (!Array.isArray(rules)) errs.push("troubleshooting.failure_rules must be a list.");
+        else rules.forEach((x, i) => {
+          const rl = "Failure type " + (i + 1) + (x && x.area ? ' "' + x.area + '"' : "");
+          if (!x || typeof x !== "object" || typeof x.area !== "string" || !x.area.trim() || !isTexts(x.words) || !x.words.length) errs.push(rl + ': needs "area" (a name) and "words" (a list of texts to look for in the name of the failed check).');
+          else if (!isTexts(x.steps === undefined ? [] : x.steps)) errs.push(rl + ': "steps" must be a list of step ids.');
+          else (x.steps || []).filter(y => !seen.has(y)).forEach(y => errs.push(rl + ': there is no fix step with the id "' + y + '".'));
+        });
         if (ts.max_rounds !== undefined && !(Number.isInteger(ts.max_rounds) && ts.max_rounds >= 0)) errs.push("troubleshooting.max_rounds must be a whole number (0 = never escalate).");
         const fb = ts.feedback === undefined ? {} : ts.feedback;
         if (!fb || typeof fb !== "object" || Array.isArray(fb)) errs.push("troubleshooting.feedback must be an object.");
@@ -487,7 +536,7 @@ const SC = (() => {
   }
   const ANSI_RE = /\x1b\[[0-?]*[ -\/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)|\x1b[()][A-Za-z0-9]|\x1b[=>]/g;
   function clean(t) { return t.replace(ANSI_RE, "").replace(/\r\n/g, "\n").replace(/\r/g, "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, ""); }
-  return { gateways, SAFE_RE, quote, normOptions, resolveInputs, splitList, findRunnable, validateConfig, validateValues, build, publicConfig, clean, tsActions, tsSignature, tsClassify };
+  return { gateways, SAFE_RE, quote, normOptions, resolveInputs, splitList, findRunnable, validateConfig, validateValues, build, publicConfig, clean, tsActions, tsReport, tsTrim, tsRule, tsSignature, tsClassify };
 })();
 
 /* ---------- The console UI. `backend` provides getConfig/getStatus/connect/reconnect/run/stop ---------- */
@@ -531,6 +580,7 @@ function ConsoleUI(root, backend, opts) {
       <div class="sc-tsgrid">
         <section class="sc-card sc-tscol sc-tsfail">
           <h3>1 · Fail log</h3><div class="sc-hint" data-r="tsLogInfo"></div>
+          <div class="sc-find" data-r="tsFind" hidden></div>
           <pre class="sc-out sc-tslog" data-r="tsLog"></pre>
         </section>
         <section class="sc-card sc-tscol sc-tsmid">
@@ -941,6 +991,25 @@ function ConsoleUI(root, backend, opts) {
     R.tsClose.hidden = v.status !== "escalated"; R.tsClose.textContent = "Engineer: close case";
     // 1. fail log
     R.tsLog.textContent = v.fail_log || (v.status === "none" ? "No fail log yet. Run the test on " + v.target_label + "." : "");
+    // what failed, in words, with the fix steps the leads chose for this kind of failure. Only a hint: nothing is ticked.
+    const rep = v.fail_log ? SC.tsReport(v.fail_log) : null, sug = new Set(), label = {};
+    ["software", "hardware"].forEach(k => ((T.cfg.actions || {})[k] || []).forEach(a => (label[a.id] = a.label)));
+    R.tsFind.innerHTML = ""; R.tsFind.hidden = !(rep && (rep.failed.length || rep.parts.length));
+    if (!R.tsFind.hidden) {
+      const add = (p, tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; e.textContent = text; p.appendChild(e); return e; }, num = n => n.toLocaleString("en-US");
+      const n = rep.total ? rep.total[2] : rep.failed.length;
+      add(R.tsFind, "div", "sc-findh", rep.failed.length ? num(n) + (rep.total ? " of " + num(rep.total[0]) : "") + (n === 1 && !rep.total ? " check failed" : " checks failed") : "The checks passed, but a later part failed");
+      rep.failed.forEach((x, i) => {
+        const r = SC.tsRule(T.cfg, x.check), steps = ((r && r.steps) || []).filter(s => label[s]); steps.forEach(s => sug.add(s));
+        if (i >= 15) return;
+        const d = add(R.tsFind, "div", "sc-findi", ""); add(d, "b", "", x.check);
+        if (x.expected) add(d, "span", "", "Found " + (x.found || "nothing") + " · expected " + x.expected.split("|").join(" or "));
+        if (r) add(d, "span", steps.length ? "sug" : "", r.area + (steps.length ? " → try: " + steps.map(s => label[s]).join("; ") : ""));
+      });
+      if (rep.failed.length > 15) add(R.tsFind, "div", "sc-findi", "… and " + num(rep.failed.length - 15) + " more, listed in the log below.");
+      rep.parts.forEach(x => add(add(R.tsFind, "div", "sc-findi", ""), "b", "", x + ": FAIL"));
+      if (rep.scan_notes) add(R.tsFind, "div", "sc-findi", num(rep.scan_notes) + " component scan(s) did not match the assembly records. The test did not count this as a failure.");
+    }
     R.tsLogInfo.textContent = v.status === "none" ? "" : v.round > 1 ? "The log from the end of round " + (v.round - 1) + " (what you are fixing now)." : "From the test that opened case #" + v.case_id + ".";
     // 2. actions + feedback
     let draft = null; if (v.status === "open") { try { draft = JSON.parse(localStorage.getItem(draftKey(v)) || "null"); } catch (e) {} }
@@ -953,7 +1022,7 @@ function ConsoleUI(root, backend, opts) {
         const lb = document.createElement("label"); lb.className = "sc-actitem";
         const cb = document.createElement("input"); cb.type = "checkbox"; cb.value = a.id; cb.dataset.kind = kind; cb.disabled = !editable;
         cb.checked = !!(draft && (draft[kind] || []).includes(a.id)); cb.onchange = tsSaveDraft;
-        const sp = document.createElement("span"); sp.textContent = a.label; lb.append(cb, sp); fs.appendChild(lb);
+        const sp = document.createElement("span"); sp.textContent = a.label; lb.append(cb, sp); if (sug.has(a.id)) { const g = document.createElement("span"); g.className = "sc-sug"; g.textContent = "suggested"; lb.appendChild(g); } fs.appendChild(lb);
       });
       R.tsActs.appendChild(fs);
     });
@@ -979,7 +1048,7 @@ function ConsoleUI(root, backend, opts) {
     // 3/4. outcome panel shows the last round's option
     const last = v.rounds && v.rounds.length ? v.rounds[v.rounds.length - 1] : null;
     const shown = T.lastOutcome || (last ? last.outcome : null);
-    tsOutcome(shown, shown === "different" && last ? "Changed: " + (last.gone.length ? "gone " + last.gone.length + " error line(s)" : "") + (last.gone.length && last.new.length ? ", " : "") + (last.new.length ? "new " + last.new.length + " error line(s)" : "") : "");
+    tsOutcome(shown, shown === "different" && last && last.new.length && !last.gone.length ? "⚠ Careful: nothing was fixed, and " + last.new.length + " new failure(s) appeared: " + last.new.slice(0, 5).join("; ") : shown === "different" && last ? "Changed: " + (last.gone.length ? "gone " + last.gone.length + " error line(s)" : "") + (last.gone.length && last.new.length ? ", " : "") + (last.new.length ? "new " + last.new.length + " error line(s)" : "") : "");
     tsFlow(v.status === "none" ? (T.lastOutcome === "resolved" ? 4 : 1) : v.status === "escalated" ? 5 : T.running ? 3 : 2);
     tsGate();
   }

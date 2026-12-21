@@ -1,5 +1,12 @@
-SERVER CONSOLE  (version 3.1)
+SERVER CONSOLE  (version 3.2)
 =============================
+
+NEW IN 3.2
+  - Troubleshoot reads the logs of the validation test: it lists the failed checks (found and
+    expected), and marks the fix steps your team chose for that kind of failure as "suggested".
+    Edit them in config.json: troubleshooting > failure_rules (on the server: Admin > Fix steps).
+  - Long logs were compared wrongly: the same failure could count as "partial improvement".
+  - If a test ends normally but its log says FAIL, it counts as failed.
 
 NEW IN 3.1
   - Server version only: roles (technician, lead, admin) and an Admin page to change buttons, fix
