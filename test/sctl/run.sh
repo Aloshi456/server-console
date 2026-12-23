@@ -276,6 +276,45 @@ t "shared IP: rack trays"         2 "ZTSW03 +SKIPPED"                -- rack-tra
 t "shared IP: rack trays, rest"   2 "ZTSAME .*up .*on"               -- rack-trays RKNEW
 CALLS="0:8460|10.20.1.46" t "shared IP: rack switches" 2 "slot 6  ZTSW03  SKIPPED"              -- rack-switches RKNEW
 sync
+# ---- sctl logs: test log files on the server OS (Troubleshoot tab). The ssh stub serves work/os as /os
+G=/os/logs/ZT25411_gpu_stress
+t "logs: not configured"      4 "NOT CONFIGURED: the folders"        -- logs $SN list "${G}_*.log"
+export SCTL_ENV="$W/sctl/sctl3.env"      # LOG_DIRS="/os/logs /os/zc/"
+CALLS="0:ssh" t "logs: outside LOG_DIRS"   2 "not in one of the LOG_DIRS"   -- logs $SN cat /etc/shadow
+CALLS="0:ssh" t "logs: /os/logsX != /os/logs" 2 "not in one of the LOG_DIRS" -- logs $SN cat /os/logsX/ZT25411_x.log
+CALLS="0:ssh" t "logs: .. refused"         2 "not a plain absolute path"    -- logs $SN cat /os/logs/../secret/shadow
+CALLS="0:ssh" t "logs: ; refused"          2 "not a plain absolute path"    -- logs $SN cat "${G}_PASS_20261201.log;id"
+CALLS="0:ssh" t 'logs: $( refused'         2 "not a plain absolute path"    -- logs $SN cat '/os/logs/$(id).log'
+CALLS="0:ssh" t "logs: space refused"      2 "not a plain absolute path"    -- logs $SN cat "/os/logs/a b.log"
+CALLS="0:ssh" t "logs: backtick refused"   2 "not a plain absolute path"    -- logs $SN cat '/os/logs/`id`.log'
+CALLS="0:ssh" t "logs: newline refused"    2 "not a plain absolute path"    -- logs $SN cat $'/os/logs/a.log\nid'
+CALLS="0:ssh" t "logs: relative refused"   2 "not a plain absolute path"    -- logs $SN cat os/logs/a.log
+CALLS="0:ssh" t "logs: list without *"     2 "list needs a file pattern"    -- logs $SN list "${G}_PASS_20261201.log"
+CALLS="0:ssh" t "logs: list * in folder"   2 "list needs a file pattern"    -- logs $SN list "/os/logs/*/ZT25411_*.log"
+CALLS="0:ssh" t "logs: cat with *"         2 "cat needs one file"           -- logs $SN cat "${G}_*.log"
+CALLS="0:ssh" t "logs: bad action"         2 "Use: sctl logs SERVER"        -- logs $SN rm "${G}_PASS_20261201.log"
+CALLS="0:ssh" t "logs: unknown server"     2 "was not found in the rack scans" -- logs NOPE123 list "${G}_*.log"
+CALLS="0:ssh" t "logs: no OS IP"           2 "No OS IP known for ZTNA1"     -- logs ZTNA1 list /os/logs/ZTNA1_*.log
+CALLS="0:ssh" SCTL_ENV="$W/sctl/sctl4.env" t "logs: LOG_DIRS with *" 2 "is not a plain absolute folder" -- logs $SN list "${G}_*.log"
+NOT="ZT25412|_old.log" t "logs: list, this server only" 0 "^${G}_FAIL_20261215.log$" -- logs $SN list "${G}_*.log"
+NOT='.' t "logs: list, nothing matches" 0 '^$'                      -- logs $SN list /os/logs/NOPE_*.log
+NOT='^\$ ' t "logs: cat, no \$ line"     0 "GPU3 ECC error"             -- logs $SN cat "${G}_FAIL_20261215.log"
+t "logs: LOG_DIRS entry with /"  0 "zc report"                      -- logs $SN cat /os/zc/ZT25411_ZC_Report_prezc_PASS.csv
+t "logs: cat missing file"       2 "is not a file on the server OS" -- logs $SN cat "${G}_nothere.log"
+t "logs: cat a folder"           2 "is not a file on the server OS" -- logs $SN cat "${G}_old.log"
+t "logs: list, OS unreachable"   3 "Server OS 10.20.1.91 is unreachable" -- logs ZTDEAD1 list /os/logs/ZTDEAD1_*.log
+t "logs: cat, OS unreachable"    3 "Server OS 10.20.1.91 is unreachable" -- logs ZTDEAD1 cat /os/logs/ZTDEAD1_a.log
+if [ -e "$W/link_ok" ]; then
+  NOT="SECRET" t "logs: link out of LOG_DIRS"  2 "is a link to .*not in one of the LOG_DIRS" -- logs $SN cat /os/logs/ZT25411_evil.log
+  NOT="SECRET" t "logs: folder link out"       2 "is a link to .*not in one of the LOG_DIRS" -- logs $SN cat /os/logs/ZT25411_evildir/shadow
+  t "logs: link inside LOG_DIRS"               0 "RESULT: FAIL"                               -- logs $SN cat /os/logs/ZT25411_in_link.log
+else echo "SKIP  logs: symlink cases (symlinks cannot be made here)"; fi
+sync
+o="$("$S" logs $SN list "${G}_*.log" 2>&1)"
+[ "$o" = "$(printf '%s\n' "${G}_FAIL_20261215.log" "${G}_20261210.log" "${G}_PASS_20261201.log")" ]; ok $? "logs: list = only the file names, newest first"
+"$S" logs $SN cat "${G}_FAIL_20261215.log" > "$W/res/logs.out" 2> "$W/res/logs.err"
+cmp -s "$W/res/logs.out" "$W/os/logs/ZT25411_gpu_stress_FAIL_20261215.log" && [ ! -s "$W/res/logs.err" ]; ok $? "logs: cat = exactly the file, nothing on stderr"
+export SCTL_ENV="$W/sctl/sctl.env"
 # regression: echoed commands must not end up inside saved files
 echo 'CPLD_DUMP_CMD="cat /proc/cpld"' >> "$W/sctl/sctl.env"
 rm -f "$W"/collect/ZT25411/cpld/*

@@ -284,64 +284,344 @@ const SC = (() => {
       else if (x && typeof x === "object" && x.label) out[k].push({ id: String(x.id || slug(x.label)), label: String(x.label) }); }); });
     return out;
   }
-  // Python-style "(?i)" prefix -> JS flag
+  // Python-style "(?i)" prefix -> JS flag (quick check of a pattern; pyRx below gives Python's exact meaning)
   function pyRe(src) { let f = ""; src = String(src); if (src.startsWith("(?i)")) { f = "i"; src = src.slice(4); } return new RegExp(src, f); }
+  /* ---- Python's "re" in JS. The log formats in config.json are written for Python, and the page must read a log exactly
+     like the server does: there \w \d \s \b know every alphabet, . and $ stop only at \n, and patterns use (?P<name>...),
+     \A, \Z, {,n}. pyRx translates a Python pattern into a JS RegExp ("u" mode) with that meaning.
+     o.multi false = compiled without re.M; o.i = re.I; o.full = re.fullmatch. ---- */
+  const PY_SPACE = "\t\n\v\f\r\x1c\x1d\x1e\x1f \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000";
+  const PY_SET = { w: "\\p{L}\\p{N}_", d: "\\p{Nd}", s: "\\t\\n\\v\\f\\r\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000" };
+  const PY_ASCII = { w: "A-Za-z0-9_", d: "0-9", s: "\\t\\n\\v\\f\\r " };
+  function pyRx(src, extra, o) {
+    src = String(src); let i = 0, out = "", ng = 0, m;
+    o = o || {}; const fl = { i: !!o.i, s: false, x: false, a: false, m: o.multi !== false }, stack = [], parents = [0], caps = [0];
+    while ((m = /^\(\?([aiLmsux]+)\)/.exec(src.slice(i)))) { for (const c of m[1]) { if (c === "L") throw new SyntaxError("(?L) is only for bytes"); fl[c] = true; } i += m[0].length; }
+    const top = fl.i, cur = [Object.assign({}, fl)], F = () => cur[cur.length - 1];
+    const sets = () => (F().a ? PY_ASCII : PY_SET), hex = n => "\\u{" + n.toString(16) + "}";
+    const lit = (c, inCls) => ("^$\\.*+?()[]{}|/".includes(c) || (inCls && c === "-") ? "\\" + c : c);
+    function escape(inCls) {   // after a backslash: [kind, text]; kind "set" = \w \d \s, "not" = \W \D \S
+      const c = src[i++];
+      if (c === undefined) throw new SyntaxError("bad escape (end of pattern)");
+      if ("wdsWDS".includes(c)) return ["wds".includes(c) ? "set" : "not", sets()[c.toLowerCase()]];
+      const one = { n: 10, t: 9, r: 13, f: 12, v: 11, a: 7 };
+      if (c in one) return ["chr", hex(one[c])];
+      if (c === "x") { const h = /^[0-9a-fA-F]{2}/.exec(src.slice(i)); if (!h) throw new SyntaxError("bad escape \\x"); i += 2; return ["chr", hex(parseInt(h[0], 16))]; }
+      if (c === "u" || c === "U") { const n = c === "u" ? 4 : 8, h = new RegExp("^[0-9a-fA-F]{" + n + "}").exec(src.slice(i)); if (!h) throw new SyntaxError("bad escape \\" + c); i += n; return ["chr", hex(parseInt(h[0], 16))]; }
+      if (/[0-7]/.test(c) && (c === "0" || inCls || /^[0-7]{2}/.test(src.slice(i)))) {     // octal: \0, \012, or three digits
+        let n = c; while (n.length < 3 && /[0-7]/.test(src[i] || "")) n += src[i++];
+        if (parseInt(n, 8) > 0o377) throw new SyntaxError("octal escape value outside of range"); return ["chr", hex(parseInt(n, 8))];
+      }
+      if (/[0-9]/.test(c)) { if (inCls) throw new SyntaxError("bad escape \\" + c); let d = c; if (/[0-9]/.test(src[i] || "")) d += src[i++]; return ["raw", "\\" + d + "(?:)"]; }
+      if (inCls && c === "b") return ["chr", hex(8)];
+      if (!inCls && "AZbB".includes(c)) {
+        const W = "[" + sets().w + "]";
+        return ["raw", c === "A" ? "(?<![\\s\\S])" : c === "Z" ? "(?![\\s\\S])" : c === "b" ? "(?:(?<=" + W + ")(?!" + W + ")|(?<!" + W + ")(?=" + W + "))" : "(?:(?<=" + W + ")(?=" + W + ")|(?<!" + W + ")(?!" + W + "))"];
+      }
+      if (/[A-Za-z0-9]/.test(c)) throw new SyntaxError("bad escape \\" + c);
+      const cp = src.codePointAt(i - 1); if (cp > 0xffff) i++;
+      return ["chr", lit(String.fromCodePoint(cp), inCls)];
+    }
+    function cls() {   // just after "[": a set; \S \W \D inside it become a union (or, negated, an intersection)
+      let neg = false, body = "", first = true; const nots = [];
+      if (src[i] === "^") { neg = true; i++; }
+      while (i < src.length && (src[i] !== "]" || first)) {
+        first = false; const c = src[i++];
+        if (c === "\\") { const [k, t] = escape(true); if (k === "not") nots.push(t); else body += t; }
+        else body += c === "[" || c === "]" ? "\\" + c : c;
+      }
+      if (i >= src.length) throw new SyntaxError("unterminated character set"); i++;
+      if (!nots.length) return "[" + (neg ? "^" : "") + body + "]";
+      if (!neg) return "(?:" + [body ? "[" + body + "]" : ""].concat(nots.map(n => "[^" + n + "]")).filter(Boolean).join("|") + ")";
+      return "(?:" + (body ? "(?![" + body + "])" : "") + nots.slice(0, -1).map(n => "(?=[" + n + "])").join("") + "[" + nots[nots.length - 1] + "]" + ")";
+    }
+    function quant() {   // after something repeatable: lazy is fine, possessive (Python 3.11) has no JS form
+      if (src[i] === "?") out += src[i++];
+      if (src[i] === "+") throw new SyntaxError("possessive repeat is not supported here");
+    }
+    while (i < src.length) {
+      const c = src[i++];
+      if (F().x && " \t\n\r\v\f".includes(c)) continue;
+      if (F().x && c === "#") { while (i < src.length && src[i] !== "\n") i++; continue; }
+      if (c === "\\") { const [k, t] = escape(false); out += k === "set" ? "[" + t + "]" : k === "not" ? "[^" + t + "]" : t; continue; }
+      if (c === "[") { out += cls(); continue; }
+      if (c === "(") {
+        const r = src.slice(i), f2 = Object.assign({}, F()); let open = "(?:", cap = false;
+        if ((m = /^\?P<([^>]*)>/.exec(r))) { if (!/^[\p{L}_][\p{L}\p{N}_]*$/u.test(m[1])) throw new SyntaxError("bad group name " + m[1]); open = "(?<" + m[1] + ">"; cap = true; }
+        else if ((m = /^\?P=([^)]*)\)/.exec(r))) { i += m[0].length; out += "\\k<" + m[1] + ">"; continue; }
+        else if ((m = /^\?(?::|=|!|<=|<!)/.exec(r))) open = "(" + m[0];
+        else if ((m = /^\?#[^)]*\)/.exec(r))) { i += m[0].length; continue; }
+        else if ((m = /^\?([aimsux]*)(?:-([imsx]*))?:/.exec(r)) && (m[1] || m[2])) {
+          for (const x of m[1]) f2[x] = true; for (const x of m[2] || "") f2[x] = false;
+          open = f2.i === F().i ? "(?:" : f2.i ? "(?i:" : "(?-i:";
+        } else if (r[0] === "?") throw new SyntaxError("unknown extension (" + r.slice(0, 3));
+        else { m = [""]; cap = true; open = "("; }
+        i += m[0].length; out += open; cur.push(f2);
+        if (cap) { ng++; parents[ng] = caps[caps.length - 1]; }
+        stack.push(cap ? ng : -1); if (cap) caps.push(ng);
+        continue;
+      }
+      if (c === ")") { if (!stack.length) throw new SyntaxError("unbalanced parenthesis"); if (stack.pop() > 0) caps.pop(); cur.pop(); out += ")"; continue; }
+      if (c === "{") {
+        const q = /^(\d*)(?:(,)(\d*))?\}/.exec(src.slice(i));
+        if (q && src.slice(i, i + 1) !== "}") { i += q[0].length; out += "{" + (q[1] || "0") + (q[2] ? "," + q[3] : "") + "}"; quant(); continue; }
+        out += "\\{"; continue;
+      }
+      if ("*+?".includes(c)) { out += c; quant(); continue; }
+      if (c === ".") { out += F().s ? "[\\s\\S]" : "[^\\n]"; continue; }
+      if (c === "^") { out += F().m ? "(?<![^\\n])" : "(?<![\\s\\S])"; continue; }
+      if (c === "$") { out += F().m ? "(?![^\\n])" : "(?=\\n?(?![\\s\\S]))"; continue; }
+      if (c === "|") { out += c; continue; }
+      const cp = src.codePointAt(i - 1); if (cp > 0xffff) i++;
+      out += lit(String.fromCodePoint(cp), false);
+    }
+    if (stack.length) throw new SyntaxError("missing ), unterminated subpattern");
+    if (o.full) out = "(?<![\\s\\S])(?:" + out + ")(?![\\s\\S])";
+    const rx = new RegExp(out, "u" + (top ? "i" : "") + (extra || ""));
+    rx.pyParents = parents; return rx;
+  }
+  const NOM = { multi: false };              // compiled without re.M
+  const pyFull = src => pyRx(src, "", { multi: false, full: true });       // re.fullmatch
+  // Python's m.lastindex: the matched group that closed last (needs the "d" flag)
+  function pyLastIndex(rx, m) {
+    let best = 0;
+    for (let k = 1; k < m.length; k++) {
+      if (m[k] === undefined) continue;
+      let up = rx.pyParents[k]; while (up && up !== best) up = rx.pyParents[up];
+      if (!best || m.indices[k][1] > m.indices[best][1] || m.indices[k][1] === m.indices[best][1] && up !== best) best = k;
+    }
+    return best;
+  }
+  function pyGroups(m) { const g = Object.create(null); if (m && m.groups) for (const k of Object.keys(m.groups)) g[k] = m.groups[k] === undefined ? null : m.groups[k]; return g; }
+  const PY_WS_G = pyRx("\\s+", "g"), PY_SPLIT = pyRx("[,;\\s]+", "g"), PY_KEY_G = pyRx("\\{(\\w+)\\}", "g"), PY_ND = pyRx("^\\d+$", "", { multi: false });
+  function pyStrip(s, chars) { const set = chars === undefined ? PY_SPACE : chars; let a = 0, b = s.length; while (a < b && set.includes(s[a])) a++; while (b > a && set.includes(s[b - 1])) b--; return s.slice(a, b); }
+  const pyWs = s => s.replace(PY_WS_G, " ");
+  function pyBool(v) { return !(v === null || v === undefined || v === false || v === 0 || v === "" || typeof v === "object" && (Array.isArray(v) ? !v.length : !Object.keys(v).length)); }
+  function pyIter(v) {   // what Python's "for x in v" gives
+    if (Array.isArray(v)) return v; if (typeof v === "string") return [...v];
+    if (v && typeof v === "object") return Object.keys(v); throw new TypeError("not a list");
+  }
+  const pyStr = v => (typeof v === "string" ? v : v === null || v === undefined ? "None" : v === true ? "True" : v === false ? "False" : String(v));
+  function pyInt(s) {   // int() of a string of (any alphabet's) decimal digits
+    let n = 0; for (const ch of s) { const cp = ch.codePointAt(0); let z = cp; while (PY_ND.test(String.fromCodePoint(z - 1))) z--; n = n * 10 + (cp - z) % 10; } return n;
+  }
+  function pySplitlines(s) { const l = s.split(/\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/); if (l[l.length - 1] === "") l.pop(); return l; }
+  // Python counts characters (code points), JS counts UTF-16 units: they differ only for emoji and the like
+  const SURR = /[\ud800-\udfff]/;
+  const cpLen = s => (SURR.test(s) ? [...s].length : s.length);
+  const cpSlice = (s, a, b) => (SURR.test(s) ? [...s].slice(a, b).join("") : s.slice(a, b));
+  function cpCmp(a, b) {
+    if (SURR.test(a) || SURR.test(b)) { const x = [...a], y = [...b]; for (let k = 0; k < Math.min(x.length, y.length); k++) { const d = x[k].codePointAt(0) - y[k].codePointAt(0); if (d) return d; } return x.length - y.length; }
+    return a < b ? -1 : a > b ? 1 : 0;
+  }
+  const pySorted = it => [...it].sort(cpCmp);
   const TS_SIG_DEFAULT = "(?i)\\b(error|errors|fail|failed|failure|fatal|critical|uncorrectable|timeout|timed out|mismatch|degraded|not found|hang)\\b";
-  const TS_TIME_RE = /\b\d{4}-\d\d-\d\d[ T]\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?\b|\b[A-Z][a-z]{2} +\d{1,2} \d\d:\d\d:\d\d\b|\b\d\d:\d\d:\d\d(?:\.\d+)?\b/g;
-  const TS_NUM_RE = /(?<![A-Za-z_0-9])\d+(?:\.\d+)?(?![A-Za-z_0-9])/g;
+  const TS_TIME_RE = pyRx("\\b\\d{4}-\\d\\d-\\d\\d[ T]\\d\\d:\\d\\d:\\d\\d(?:[.,]\\d+)?(?:Z|[+-]\\d\\d:?\\d\\d)?\\b|\\b[A-Z][a-z]{2} +\\d{1,2} \\d\\d:\\d\\d:\\d\\d\\b|\\b\\d\\d:\\d\\d:\\d\\d(?:\\.\\d+)?\\b", "g", NOM);
+  const TS_NUM_RE = pyRx("(?<![A-Za-z_0-9])\\d+(?:\\.\\d+)?(?![A-Za-z_0-9])", "g", NOM);
   // Validation logs: one SUCCESS/FAILED line per check, totals, "--- Final Results ---" (see ts_report in server_console.py)
-  const TS_CHECK_RE = /^(SUCCESS|FAILED): (.+?) value \[(.*)\] (?:matches|does not match) expected \[(.*)\]\s*$/, TS_KEEP = 60000;
-  function tsReport(log) {
+  const TS_CHECK_RE = pyRx("^(SUCCESS|FAILED): (.+?) value \\[(.*)\\] (?:matches|does not match) expected \\[(.*)\\]\\s*$", "", NOM), TS_KEEP = 60000;
+  const TS_TOTAL_RE = pyRx("^Total: (\\d+) Success: (\\d+) Failed: (\\d+)\\s*$", "", NOM), TS_RESULT_RE = pyRx("^(.+?) Result\\s*: *(PASS|FAIL)\\w*\\s*$", "", NOM), TS_RESULT2_RE = pyRx("^RESULT: (PASS|FAIL)", "", NOM);
+  /* ---- log formats (mirrors "log formats" in server_console.py: fmt_report, log_format_for, ts_report) ---- */
+  const LOG_MATCH_MAX = 5000, TRIM_MARK = "[... ";
+  const LOG_PASS_WORDS = ["pass", "passed", "success", "successful", "ok", "all pass", "completed successfully", "y"], LOG_FAIL_WORDS = ["fail", "failed", "failure", "error", "errors", "n"];
+  const LOG_NOISE = [["<[\\w .]+ object at 0x[0-9a-fA-F]+>", "<object>"], ["\\b0x[0-9a-fA-F]{9,}\\b", "<addr>"], ["\\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\\b", "<MAC>"],
+    ["(?<![0-9])\\d{4}-?\\d\\d-?\\d\\d[_T-]\\d{6}(?![0-9])", "<time>"]].map(([p, to]) => [pyRx(p, "g", NOM), to]);
+  const LOG_NAME_RESULT_RE = pyRx("(?i)_(PASS|FAIL)(?=[_.])", "", NOM), LOG_NAME_TIME_RE = pyRx("(\\d{4})-?(\\d\\d)-?(\\d\\d)[_T-](\\d{6})", "", NOM);
+  function fmtCompile(f) {   // one log_formats entry -> rules (throws on a bad entry, like _fmt_compile)
+    const fl = pyBool(f.ignore_case) ? "i" : "";
+    const rx = (p, x) => (typeof p === "string" && p ? pyRx(p, x, { i: !!fl }) : null);
+    const need = (p, x) => { const r = rx(p, x); if (!r) throw new TypeError("a pattern is empty or not a text"); return r; };   // Python would stop with an error on it later
+    if (!f || typeof f !== "object" || Array.isArray(f)) throw new TypeError("not an object");
+    if (!("id" in f) || !("detect" in f)) throw new TypeError("missing id or detect");
+    function rule(r) {
+      r = typeof r === "string" ? { pattern: r } : r;
+      if (!r || typeof r !== "object" || Array.isArray(r) || !("pattern" in r)) throw new TypeError("a rule needs a pattern");
+      const get = (k, d) => (k in r ? r[k] : d);
+      return { rx: need(r.pattern), next: rx(get("next")), key: get("key", "{check}"), split: get("split", null), found: get("found", "{found}"), expected: get("expected", "{expected}"), sep: get("expected_sep", null) };
+    }
+    const tables = pyIter(f.tables === undefined ? [] : f.tables).map(t => {
+      if (!t || typeof t !== "object" || Array.isArray(t) || !("row" in t) || !("start" in t)) throw new TypeError("a table needs row and start");
+      const row = t.row && typeof t.row === "object" && !Array.isArray(t.row) ? t.row : Object.assign({ pattern: t.row }, ...["key", "found", "expected", "expected_sep", "split"].filter(k => k in t).map(k => ({ [k]: t[k] })));
+      return Object.assign(rule(row), { start: need(t.start), end: need(pyBool(t.end) ? t.end : "^\\s*-{5,}\\s*$"), skip: rx(t.skip) });
+    });
+    const words = (v, d) => pyIter(v === undefined ? d : v).map(w => { if (typeof w !== "string") throw new TypeError("a word is not a text"); return w.toLowerCase(); });
+    const list = k => pyIter(f[k] === undefined ? [] : f[k]);
+    const c = f.csv;
+    let csv = c;
+    if (pyBool(c)) {
+      if (typeof c !== "object" || Array.isArray(c) || !("header" in c)) throw new TypeError("csv needs a header");
+      const g = (k, d) => (k in c ? c[k] : d);
+      csv = { header: rx(c.header), status: g("status", "status"), fail: pyIter(g("fail", ["FAILED", "FAIL"])).map(v => pyStr(v).toUpperCase()), pass: pyIter(g("pass", ["SUCCESS", "PASS", "PASSED", "OK"])).map(v => pyStr(v).toUpperCase()),
+        check: g("check", "key"), found: g("found", null), expected: g("expected", null), sep: g("expected_sep", null) };
+    }
+    return { id: f.id, label: "label" in f ? f.label : f.id, detect: rx(f.detect), file_name: rx(f.file_name), strip: list("strip").map(p => need(p)),
+      verdict: list("verdict").map(p => need(p, "d")), pass: words(f.pass_words, LOG_PASS_WORDS), fail: words(f.fail_words, LOG_FAIL_WORDS),
+      failures: list("failures").map(rule), tables, total: rx(f.total), where: rx(f.where), complete: rx(f.complete), ignore: list("ignore").map(p => need(p)),
+      normalize: list("normalize").map(p => need(p, "g")), derive: pyBool(f.derive_verdict) || pyBool(c), csv: pyBool(c) ? csv : null };
+  }
+  let fmtCache = { key: null, list: [] };
+  function logFormats(t) {   // the compiled formats of a troubleshooting config (bad entries are skipped, as on the server)
+    const raw = t && Array.isArray(t.log_formats) ? t.log_formats : [], key = JSON.stringify(raw);
+    if (fmtCache.key !== key) fmtCache = { key, list: raw.map(f => { try { return fmtCompile(f); } catch (e) { return null; } }).filter(Boolean) };
+    return fmtCache.list;
+  }
+  function logFormatFor(t, log) { return logFormats(t).find(f => f.detect && f.detect.test(log || "")) || null; }
+  const fillKey = (tmpl, g) => pyStr(tmpl).replace(PY_KEY_G, (_, k) => pyStr(g[k] || ""));
+  function normKey(f, s) {
+    s = s.replace(TS_TIME_RE, " "); LOG_NOISE.forEach(([rx, to]) => { s = s.replace(rx, to); });
+    (f ? f.normalize : []).forEach(rx => { s = s.replace(rx, ""); });
+    return pyStrip(pyWs(s), " :-,");
+  }
+  function verdictWord(f, w) { w = pyStrip(pyWs(pyStr(w || ""))).toLowerCase(); return f.pass.includes(w) ? "PASS" : f.fail.includes(w) || w ? "FAIL" : null; }
+  function addFailure(f, rule, groups, out, seen) {
+    const gs = Object.create(null); Object.keys(groups).forEach(k => { if (groups[k] !== null && groups[k] !== undefined) gs[k] = groups[k]; });
+    if (!("check" in gs)) gs.check = "item" in gs ? gs.item : "";
+    let parts = [null];
+    if (pyBool(rule.split) && pyBool(gs[rule.split])) { parts = gs[rule.split].split(PY_SPLIT).filter(p => pyStrip(p, " .")); if (!parts.length) parts = [null]; }
+    parts.forEach(p => {
+      const g = Object.assign(Object.create(null), gs); if (p !== null) g[rule.split] = pyStrip(p, " .");
+      const key = normKey(f, fillKey(rule.key, g)); if (!key || seen.has(key)) return; seen.add(key);
+      let exp = fillKey(rule.expected, g); if (pyBool(rule.sep)) exp = exp.split(pyStr(rule.sep)).map(x => pyStrip(x)).join("|");
+      out.push({ check: key, found: pyStrip(fillKey(rule.found, g)), expected: pyStrip(exp) });
+    });
+  }
+  function csvRow(line) {   // one line through Python's csv.reader (excel dialect)
+    const row = []; let v = "", st = 0;   // 0 start of a field, 1 in a field, 2 in quotes, 3 a quote in quotes
+    for (const c of line) {
+      if (st === 2) { if (c === '"') st = 3; else v += c; }
+      else if (c === "," && st !== 2) { row.push(v); v = ""; st = 0; }
+      else if (st === 3) { if (c === '"') { v += c; st = 2; } else { v += c; st = 1; } }
+      else if (st === 0 && c === '"') st = 2;
+      else { v += c; st = 1; }
+    }
+    row.push(v); return row;
+  }
+  // What a log of format f says, in the same shape as tsReport: failed checks, verdict, and whether it was cut off.
+  function fmtReport(f, log) {
+    const text = clean(log || "").replace(/^\ufeff+/, ""), lines = text.split("\n");
+    const failed = [], seen = new Set(), keep = new Set(), verdicts = new Map(); let total = null, where = "", badRows = 0, complete, m;
+    const strip = s => { f.strip.forEach(rx => { s = s.replace(rx, ""); }); return s; };
+    if (f.csv) {
+      const c = f.csv; let hdr = null, ix = new Map();
+      lines.forEach((line, i) => {
+        if (line.startsWith(TRIM_MARK) || !pyStrip(line)) return;
+        const row = csvRow(line);
+        if (hdr === null) { if (c.header && c.header.test(line)) { hdr = row.map(h => pyStrip(h).toLowerCase()); ix = new Map(hdr.map((h, n) => [h, n])); keep.add(i); } return; }
+        if (row.length !== hdr.length) { badRows++; return; }
+        const col = k => (pyBool(k) && ix.has(pyStr(k).toLowerCase()) ? row[ix.get(pyStr(k).toLowerCase())] : "");
+        if (c.fail.includes(pyStrip(col(c.status)).toUpperCase())) {
+          keep.add(i);
+          addFailure(f, { key: "{check}", found: "{found}", expected: "{expected}", sep: c.sep }, { check: col(c.check), found: col(c.found), expected: col(c.expected) }, failed, seen);
+        }
+      });
+      complete = hdr !== null && !badRows && text.endsWith("\n");     // a cut-off file ends mid-row
+    } else {
+      let table = null;
+      lines.forEach((line, i) => {
+        if (cpLen(line) > LOG_MATCH_MAX || line.startsWith(TRIM_MARK)) return;
+        const s = strip(line);
+        if (f.ignore.some(rx => rx.test(s))) return;
+        if (table) {
+          if (table.end.test(s)) { table = null; keep.add(i); }
+          else if (!(table.skip && table.skip.test(s)) && (m = table.rx.exec(s))) { keep.add(i); addFailure(f, table, pyGroups(m), failed, seen); }
+          return;
+        }
+        const t = f.tables.find(x => x.start.test(s));
+        if (t) { table = t; keep.add(i); return; }
+        f.verdict.forEach((rx, n) => { const v = rx.exec(s); if (v) { verdicts.set(n, pyGroups(v).result || v[pyLastIndex(rx, v)]); keep.add(i); } });
+        if (f.total && (m = f.total.exec(s))) {
+          const g = new Map(), gd = pyGroups(m); Object.keys(gd).forEach(k => { if (gd[k] && PY_ND.test(gd[k])) g.set(k, pyInt(gd[k])); });
+          const get = (k, d) => (g.has(k) ? g.get(k) : d), bad = get("failed", 0) + get("missing", 0);
+          total = [get("total", get("passed", 0) + bad), get("passed", get("total", 0) - bad), bad]; keep.add(i);
+        }
+        if (f.where && (m = f.where.exec(s))) { where = pyStrip(pyGroups(m).where || m[0]); keep.add(i); }
+        for (const r of f.failures) {
+          if (!(m = r.rx.exec(s))) continue;
+          const g = pyGroups(m);
+          if (r.next && i + 1 < lines.length) {
+            const m2 = r.next.exec(cpSlice(strip(lines[i + 1]), 0, LOG_MATCH_MAX));
+            if (m2) { const g2 = pyGroups(m2); Object.keys(g2).forEach(k => { if (g2[k] !== null) g[k] = g2[k]; }); keep.add(i + 1); }
+          }
+          keep.add(i); addFailure(f, r, g, failed, seen); break;
+        }
+      });
+      complete = !f.complete || f.complete.test(text);
+    }
+    if (f.detect && (m = f.detect.exec(text))) keep.add(text.slice(0, m.index).split("\n").length - 1);
+    const first = [...verdicts.keys()].sort((a, b) => a - b)[0];
+    let verdict = first !== undefined ? verdictWord(f, verdicts.get(first)) : null;
+    if (verdict === null && f.derive) verdict = failed.length ? "FAIL" : complete ? "PASS" : null;
+    else if (verdict === "PASS" && failed.length) verdict = "FAIL";       // a line says PASS, but a check failed: never call that a pass
+    return { failed, parts: [], errors: [], total, verdict, scan_notes: 0, format: f.id, format_label: f.label, interrupted: verdict === null, where,
+      keep: [...keep].sort((a, b) => a - b), bad_rows: badRows };
+  }
+  // What a log says, or null when no format knows it. t = the troubleshooting config: its log_formats first, then the built-in validation log.
+  function tsReport(log, t) {
+    const f = log ? logFormatFor(t, clean(log)) : null;
+    return f ? fmtReport(f, log) : validationReport(log);
+  }
+  function validationReport(log) {
     let checks = 0, total = null, verdict = null, final = false, notes = 0, parts = [], m; const failed = [], seen = new Set(), errors = [];
-    clean(log || "").split("\n").forEach(line => {
+    pySplitlines(clean(log || "")).forEach(line => {
       if (line.startsWith("SUCCESS: ") || line.startsWith("FAILED: ")) {
-        m = TS_CHECK_RE.exec(line); if (m) checks++;
-        if (line.startsWith("FAILED: ") && !seen.has(line)) { seen.add(line); failed.push(m ? { check: m[2], found: m[3], expected: m[4] } : { check: line.slice(8).trim(), found: "", expected: "" }); }
-      } else if ((m = /^Total: (\d+) Success: (\d+) Failed: (\d+)\s*$/.exec(line))) total = [+m[1], +m[2], +m[3]];
+        m = cpLen(line) <= LOG_MATCH_MAX ? TS_CHECK_RE.exec(line) : null; if (m) checks++;
+        if (line.startsWith("FAILED: ") && !seen.has(line)) { seen.add(line); failed.push(m ? { check: m[2], found: m[3], expected: m[4] } : { check: pyStrip(line.slice(8)), found: "", expected: "" }); }
+      } else if ((m = TS_TOTAL_RE.exec(line))) total = [pyInt(m[1]), pyInt(m[2]), pyInt(m[3])];
       else if (line.startsWith("--- Final Results")) { final = true; parts = []; }
       else if (final && line.startsWith("-----")) final = false;
-      else if (final && (m = /^(.+?) Result\s*: *(PASS|FAIL)\w*\s*$/.exec(line))) { if (m[1] === "Overall") verdict = m[2]; else parts.push([m[1], m[2]]); }
-      else if (verdict === null && /^RESULT: (PASS|FAIL)/.test(line)) verdict = line.slice(8, 12);
-      else if (line.includes("[ERROR]") && !line.includes("Final Status")) errors.push(line.replace(TS_TIME_RE, " ").replace(/\s+/g, " ").replace(/\[ \]/g, "").trim());
+      else if (final && (m = TS_RESULT_RE.exec(line))) { if (m[1] === "Overall") verdict = m[2]; else parts.push([m[1], m[2]]); }
+      else if (verdict === null && TS_RESULT2_RE.test(line)) verdict = cpSlice(line, 8, 12);
+      else if (line.includes("[ERROR]") && !line.includes("Final Status")) errors.push(pyStrip(pyWs(line.replace(TS_TIME_RE, " ")).split("[ ]").join("")));
       else if (line.includes("did not match Assembly Scan records")) notes++;
     });
     if (!checks && !total && verdict === null) return null;
     let bad = parts.filter(x => x[1] === "FAIL").map(x => x[0]); if (failed.length && parts.length && parts[0][1] === "FAIL") bad = bad.slice(1);
     return { failed, parts: bad, errors, total, verdict, scan_notes: notes };
   }
-  function sigPattern(t) { const sg = t && t.signature && typeof t.signature === "object" ? t.signature : {}; try { return pyRe(sg.pattern || TS_SIG_DEFAULT); } catch (e) { return pyRe(TS_SIG_DEFAULT); } }
+  function sigPattern(t) { const sg = t && t.signature && typeof t.signature === "object" ? t.signature : {}; try { return pyRx(pyBool(sg.pattern) ? sg.pattern : TS_SIG_DEFAULT, "", NOM); } catch (e) { return pyRx(TS_SIG_DEFAULT, "", NOM); } }
+  // The part of a long log that is kept: every failure line, then the end. Two copies of one log are cut the same way (ts_trim).
   function tsTrim(t, log, max) {
-    log = log || ""; max = max || TS_KEEP; if (log.length <= max) return log;
-    let tail = log.slice(-Math.floor(max / 3)); tail = tail.slice(tail.indexOf("\n") + 1);
-    const plain = tsReport(log) === null, want = sigPattern(t), head = [], seen = new Set(); let size = 0;
-    log.slice(0, log.length - tail.length).split("\n").forEach(line => { if ((plain ? want.test(line) : line.startsWith("FAILED:")) && !seen.has(line) && size + line.length < Math.floor(max * 2 / 3) - 200) { seen.add(line); head.push(line); size += line.length + 1; } });
-    return head.join("\n") + "\n[... " + (log.length - tail.length - size) + " characters left out here, the complete output is in History ...]\n" + tail;
+    log = log || ""; max = max || TS_KEEP; if (cpLen(log) <= max) return log;
+    const rep = tsReport(log, t), room = Math.floor(max * 2 / 3) - 200, head = []; let size = 0;
+    const note = n => "\n[... " + n + " characters left out here, the complete output is in History ...]\n";
+    if (rep && rep.format) {           // a known format: keep the lines its rules use, so the cut log reads the same
+      const text = clean(log); let tail = cpSlice(text, -Math.floor(max / 3)); tail = tail.slice(tail.indexOf("\n") + 1);
+      const cut = cpLen(text) - cpLen(tail), lines = text.split("\n"), pos = []; let at = 0;
+      lines.forEach(l => { pos.push(at); at += cpLen(l) + 1; });
+      rep.keep.forEach(n => { if (pos[n] < cut && size + cpLen(lines[n]) < room) { head.push(cpSlice(lines[n], 0, LOG_MATCH_MAX)); size += cpLen(head[head.length - 1]) + 1; } });
+      return head.join("\n") + note(cut - size) + tail;
+    }
+    let tail = cpSlice(log, -Math.floor(max / 3)); tail = tail.slice(tail.indexOf("\n") + 1);
+    const plain = rep === null, want = sigPattern(t), seen = new Set();
+    pySplitlines(log.slice(0, log.length - tail.length)).forEach(line => { if ((plain ? want.test(line) : line.startsWith("FAILED:")) && !seen.has(line) && size + cpLen(line) < room) { seen.add(line); head.push(line); size += cpLen(line) + 1; } });
+    return head.join("\n") + note(cpLen(log) - cpLen(tail) - size) + tail;
   }
   // Which kind of failure a check is, and the fix steps to suggest: the first rule with one of its words in the name.
   function tsRule(t, check) { const c = String(check).toLowerCase(); return ((t && Array.isArray(t.failure_rules) && t.failure_rules) || []).find(r => r && Array.isArray(r.words) && r.words.some(w => c.includes(String(w).toLowerCase()))) || null; }
   function tsSignature(t, log) {
-    const sg = t && t.signature && typeof t.signature === "object" ? t.signature : {}, rep = sg.pattern ? null : tsReport(log);
+    const sg = t && t.signature && typeof t.signature === "object" ? t.signature : {}, rep = pyBool(sg.pattern) ? null : tsReport(log, t);
     if (rep) {
       const o = new Set(rep.failed.map(x => x.check).concat(rep.parts.map(x => x + ": FAIL")));
-      if (!o.size && rep.verdict !== "PASS") (rep.errors.length ? rep.errors : ["The test failed without a failed check"]).forEach(x => o.add(x));
-      return [...o].sort();
+      if (!o.size && rep.verdict !== "PASS") (rep.errors.length ? rep.errors : ["The test failed without a failed check"]).forEach(x => o.add(x));     // it stopped or failed without naming a check
+      return pySorted(o);
     }
     const keep = sigPattern(t); let ign = null;
-    if (sg.ignore) { try { const r = pyRe(sg.ignore); ign = new RegExp(r.source, r.flags + "g"); } catch (e) {} }
+    if (pyBool(sg.ignore)) { try { ign = pyRx(sg.ignore, "g", NOM); } catch (e) {} }
     const out = new Set();
-    clean(log || "").split("\n").forEach(line => {
+    pySplitlines(clean(log || "")).forEach(line => {
       if (!keep.test(line)) return;
-      let x = line.replace(TS_TIME_RE, " "); if (ign) x = x.replace(ign, " ");
-      x = x.replace(TS_NUM_RE, "#").replace(/\s+/g, " ").trim().toLowerCase(); if (x) out.add(x);
+      let x = line.replace(TS_TIME_RE, " "); LOG_NOISE.forEach(([rx, to]) => { x = x.replace(rx, to); }); if (ign) x = x.replace(ign, " ");
+      x = pyStrip(pyWs(x.replace(TS_NUM_RE, "#"))).toLowerCase(); if (x) out.add(x);
     });
-    return [...out].sort();
+    return pySorted(out);
   }
   function tsClassify(t, passed, before, after) {
-    before = tsTrim(t, before); after = tsTrim(t, after);
     if (passed) return { outcome: "resolved", gone: tsSignature(t, before), new: [] };
+    before = tsTrim(t, before); after = tsTrim(t, after);       // the stored log was cut: cut the new one the same way
     const a = tsSignature(t, before), b = tsSignature(t, after);
-    if (!a.length && !b.length) { const n = x => clean(x || "").replace(TS_TIME_RE, " ").replace(TS_NUM_RE, "#").replace(/\s+/g, " ").trim(); return { outcome: n(before) === n(after) ? "same" : "different", gone: [], new: [] }; }
-    return { outcome: a.join("\n") === b.join("\n") ? "same" : "different", gone: a.filter(x => !b.includes(x)), new: b.filter(x => !a.includes(x)) };
+    if (!a.length && !b.length) { const n = x => pyStrip(pyWs(clean(x || "").replace(TS_TIME_RE, " ").replace(TS_NUM_RE, "#"))); return { outcome: n(before) === n(after) ? "same" : "different", gone: [], new: [] }; }
+    const same = a.length === b.length && a.every((x, k) => x === b[k]);
+    return { outcome: same ? "same" : "different", gone: a.filter(x => !b.includes(x)), new: b.filter(x => !a.includes(x)) };
   }
   function checkRole(errs, bl, b) { if (b.role !== undefined && !["technician", "lead"].includes(b.role)) errs.push(bl + ': "role" must be "technician" (everyone) or "lead" (leads and admins only).'); }
   function checkRunnable(errs, bl, b, cfg) {
@@ -411,7 +691,10 @@ const SC = (() => {
           else if (ids.has(x.id)) errs.push(tl + ': duplicate id "' + x.id + '".'); ids.add(x.id);
           ["label", "test_command"].forEach(k => { if (!x[k] || typeof x[k] !== "string") errs.push(tl + ': missing "' + k + '".'); });
           if (x.timeout !== undefined && !(typeof x.timeout === "number" && x.timeout >= 0 && x.timeout < 1e7)) errs.push(tl + ": timeout must be a number of seconds (0 = no limit).");
-          if (!x.target || typeof x.target !== "object" || !Array.isArray(x.target.options) || !x.target.options.length) errs.push(tl + ': "target" needs an "options" list (the units a technician can pick, e.g. racks).');
+          if (!x.target || typeof x.target !== "object" || !(Array.isArray(x.target.options) && x.target.options.length || x.target.pattern)) errs.push(tl + ': "target" needs an "options" list (the units a technician can pick, e.g. racks) or a "pattern" (units typed or scanned, e.g. "^[0-9]{12}$" for a serial).');
+          else if (x.target.pattern) { try { pyRe(x.target.pattern); } catch (e) { errs.push(tl + ': target "pattern" is not a valid regular expression.'); } }
+          if (x.log_find !== undefined && (!x.log_find || typeof x.log_find !== "object" || typeof x.log_find.list !== "string" || !x.log_find.list.trim() || !String(x.log_find.read === undefined ? "cat {file}" : x.log_find.read).includes("{file}")))
+            errs.push(tl + ': "log_find" needs "list" (a command that prints the log files, newest first) and "read" (a command with {file}, e.g. "cat {file}").');
         });
         const acts = ts.actions;
         if (acts !== undefined) {
@@ -437,6 +720,18 @@ const SC = (() => {
         else ["min_length", "max_length"].forEach(k => { if (k in fb && !(Number.isInteger(fb[k]) && fb[k] >= 0)) errs.push("troubleshooting.feedback." + k + " must be a whole number."); });
         const sg = ts.signature;
         if (sg && typeof sg === "object") ["pattern", "ignore"].forEach(k => { if (sg[k]) { try { pyRe(sg[k]); } catch (e) { errs.push("troubleshooting.signature." + k + " is not a valid regular expression."); } } });
+        const fmts = ts.log_formats === undefined ? [] : ts.log_formats, fids = new Set();      // same checks as validate_troubleshooting
+        if (!Array.isArray(fmts)) errs.push("troubleshooting.log_formats must be a list.");
+        else fmts.forEach((f, i) => {
+          const isObj = f && typeof f === "object" && !Array.isArray(f), fl = "Log format " + (i + 1) + (isObj && f.id ? ' "' + f.id + '"' : "");
+          if (!isObj || !f.id || typeof f.detect !== "string" || !f.detect) { errs.push(fl + ': needs "id" and "detect" (a regular expression that only this kind of log matches).'); return; }
+          if (fids.has(f.id)) errs.push(fl + ": duplicate id."); fids.add(f.id);
+          try { fmtCompile(f); } catch (e) { errs.push(fl + (e instanceof SyntaxError ? ": a regular expression is not valid (" + e.message + ")." : ": wrong shape (" + e.message + "). See log_formats._help.")); }
+        });
+        if (ts.redact !== undefined && ts.redact !== null) {
+          if (!Array.isArray(ts.redact)) errs.push("troubleshooting.redact must be a list of regular expressions.");
+          else ts.redact.forEach(p => { try { if (typeof p !== "string") throw new TypeError(); pyRx(p, "", NOM); } catch (e) { errs.push("troubleshooting.redact: " + JSON.stringify(p) + " is not a valid regular expression."); } });
+        }
       }
     }
     const ap = cfg.app || {};
@@ -553,7 +848,8 @@ const SC = (() => {
   }
   const ANSI_RE = /\x1b\[[0-?]*[ -\/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)|\x1b[()][A-Za-z0-9]|\x1b[=>]/g;
   function clean(t) { return t.replace(ANSI_RE, "").replace(/\r\n/g, "\n").replace(/\r/g, "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, ""); }
-  return { gateways, SAFE_RE, quote, normOptions, resolveInputs, splitList, findRunnable, validateConfig, plainValues, validateValues, build, publicConfig, clean, tsActions, tsReport, tsTrim, tsRule, tsSignature, tsClassify };
+  return { gateways, SAFE_RE, quote, normOptions, resolveInputs, splitList, findRunnable, validateConfig, plainValues, validateValues, build, publicConfig, clean, tsActions, tsReport, tsTrim, tsRule, tsSignature, tsClassify,
+    pyRx, pyFull, logFormats, logFormatFor, LOG_NAME_RESULT_RE, LOG_NAME_TIME_RE };
 })();
 
 /* ---------- The console UI. `backend` provides getConfig/getStatus/connect/reconnect/run/stop ---------- */
@@ -936,17 +1232,42 @@ function ConsoleUI(root, backend, opts) {
     if (T.cfg.tests.some(t => t.id === cur)) R.tsTest.value = cur;
     tsTargets();
   }
+  const tsTest = () => T.cfg.tests.find(x => x.id === R.tsTest.value) || T.cfg.tests[0];
+  // A unit from the list, or typed / scanned (tests with a "pattern", e.g. a 12-digit serial). Same rule as ts_target.
+  function tsTargetOk(t, v) {
+    if (!t || !v) return false;
+    if ((t.targets || []).some(o => o.value === v)) return true;
+    if (!t.target_pattern || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v)) return false;
+    try { return SC.pyFull(t.target_pattern).test(v); } catch (e) { return false; }
+  }
+  function tsTargetEl(tag) {   // swap the list for a text box (or back) when the test changes
+    if (R.tsTarget.tagName.toLowerCase() === tag) return;
+    const e = document.createElement(tag); e.dataset.r = "tsTarget";
+    if (tag === "input") { e.type = "text"; e.autocomplete = "off"; e.spellcheck = false; e.size = 16; }
+    e.onchange = R.tsTarget.onchange; R.tsTarget.replaceWith(e); R.tsTarget = e;
+  }
   function tsTargets() {
-    const t = T.cfg.tests.find(x => x.id === R.tsTest.value) || T.cfg.tests[0], cur = R.tsTarget.value;
-    R.tsTargetLabel.textContent = t.target_label; R.tsTarget.innerHTML = "";
+    const t = tsTest(), cur = R.tsTarget.value;
+    R.tsTargetLabel.textContent = t.target_label;
+    if (t.target_pattern) {
+      tsTargetEl("input"); R.tsTarget.placeholder = t.target_hint || "Type or scan"; R.tsTarget.title = t.target_hint || "";
+      R.tsTarget.value = tsTargetOk(t, cur) ? cur : ""; return;
+    }
+    tsTargetEl("select"); R.tsTarget.innerHTML = "";
     t.targets.forEach(o => { const op = document.createElement("option"); op.value = o.value; op.textContent = o.label; R.tsTarget.appendChild(op); });
     if (t.targets.some(o => o.value === cur)) R.tsTarget.value = cur;
   }
   R.tsTest.onchange = () => { tsTargets(); tsRefresh(); };
-  R.tsTarget.onchange = () => { R.tsOut.textContent = ""; R.tsInfo.textContent = "Run the test to get a log"; R.tsInfo.className = "sc-runinfo"; T.lastOutcome = null; tsRefresh(); };
+  R.tsTarget.onchange = () => { R.tsTarget.value = R.tsTarget.value.trim(); R.tsOut.textContent = ""; R.tsInfo.textContent = "Run the test to get a log"; R.tsInfo.className = "sc-runinfo"; T.lastOutcome = null; tsRefresh(); };
   async function tsRefresh() {
     if (!T.cfg || !T.cfg.tests.length) return;
-    try { tsRender(await backend.troubleCase(R.tsTest.value, R.tsTarget.value)); } catch (e) { R.tsLock.textContent = e.message; }
+    const t = tsTest(), unit = R.tsTarget.value;
+    if (!tsTargetOk(t, unit)) {    // nothing typed yet, or not a serial: show no case at all, never the last unit's
+      tsRender({ test: t.id, target: "", target_label: "the " + t.target_label.toLowerCase(), status: "none", last: null, rounds: [], fail_log: "", report: null });
+      R.tsLock.textContent = "🔒 " + (unit ? "\"" + unit + "\" is not a valid " + t.target_label.toLowerCase() + ". " : "") + (t.target_hint || "Pick the unit first.");
+      tsCases(); return;
+    }
+    try { tsRender(await backend.troubleCase(R.tsTest.value, unit)); } catch (e) { R.tsLock.textContent = e.message; }
     tsCases();
   }
   async function tsCases() {
@@ -957,7 +1278,7 @@ function ConsoleUI(root, backend, opts) {
     open.forEach(c => {
       const b = document.createElement("button"); b.className = "sc-chip " + c.status;
       b.textContent = "#" + c.id + " " + c.target_label + " · " + (c.status === "escalated" ? "engineer" : "round " + c.round + (r.max_rounds ? "/" + r.max_rounds : ""));
-      b.title = c.test_label; b.onclick = () => { const known = T.cfg.tests.find(t => t.id === c.test_id); if (!known || !known.targets.some(o => o.value === c.target)) return closeCase(c); R.tsTest.value = c.test_id; tsTargets(); R.tsTarget.value = c.target; T.lastOutcome = null; tsRefresh(); };
+      b.title = c.test_label; b.onclick = () => { const known = T.cfg.tests.find(t => t.id === c.test_id); if (!known || !tsTargetOk(known, c.target)) return closeCase(c); R.tsTest.value = c.test_id; tsTargets(); R.tsTarget.value = c.target; T.lastOutcome = null; tsRefresh(); };
       R.tsOpen.appendChild(b);
     });
     tsHold(!!T.running);
@@ -975,7 +1296,8 @@ function ConsoleUI(root, backend, opts) {
   function tsGate() {   // enable "Run test" only when the diagram's step 2 is complete
     const v = T.view; if (!v) return;
     let why = "";
-    if (v.status === "escalated") why = v.lock_reason;
+    if (!v.target) why = tsTest().target_hint || "Pick the unit first.";
+    else if (v.status === "escalated") why = v.lock_reason;
     else if (v.status === "open") {
       const d = tsDraft(), fb = T.cfg.feedback || {}, min = Math.max(1, fb.min_length || 1), len = d.feedback.trim().length;
       if (!d.software.length && !d.hardware.length) why = "Tick at least one action you did.";
@@ -1017,7 +1339,8 @@ function ConsoleUI(root, backend, opts) {
     // 1. fail log
     R.tsLog.textContent = v.fail_log || (v.status === "none" ? "No fail log yet. Run the test on " + v.target_label + "." : "");
     // what failed, in words, with the fix steps the leads chose for this kind of failure. Only a hint: nothing is ticked.
-    const rep = v.fail_log ? SC.tsReport(v.fail_log) : null, sug = new Set(), label = {};
+    // the server (and the Test Lab) read the log with the formats in config.json and send "report"; else the built-in reader
+    const rep = v.report !== undefined ? v.report : v.fail_log ? SC.tsReport(v.fail_log, T.cfg) : null, sug = new Set(), label = {};
     ["software", "hardware"].forEach(k => ((T.cfg.actions || {})[k] || []).forEach(a => (label[a.id] = a.label)));
     R.tsFind.innerHTML = ""; R.tsFind.hidden = !(rep && (rep.failed.length || rep.parts.length));
     if (!R.tsFind.hidden) {
@@ -1035,7 +1358,8 @@ function ConsoleUI(root, backend, opts) {
       rep.parts.forEach(x => add(add(R.tsFind, "div", "sc-findi", ""), "b", "", x + ": FAIL"));
       if (rep.scan_notes) add(R.tsFind, "div", "sc-findi", num(rep.scan_notes) + " component scan(s) did not match the assembly records. The test did not count this as a failure.");
     }
-    R.tsLogInfo.textContent = v.status === "none" ? "" : v.round > 1 ? "The log from the end of round " + (v.round - 1) + " (what you are fixing now)." : "From the test that opened case #" + v.case_id + ".";
+    R.tsLogInfo.textContent = (v.status === "none" ? "" : v.round > 1 ? "The log from the end of round " + (v.round - 1) + " (what you are fixing now)." : "From the test that opened case #" + v.case_id + ".")
+      + (v.log_file ? " File: " + v.log_file + "." : "") + (rep && rep.format_label ? " Read as: " + rep.format_label + "." : "");
     // 2. actions + feedback
     let draft = null; if (v.status === "open") { try { draft = JSON.parse(localStorage.getItem(draftKey(v)) || "null"); } catch (e) {} }
     R.tsActs.innerHTML = "";
@@ -1102,7 +1426,7 @@ function ConsoleUI(root, backend, opts) {
   R.tsClose.onclick = () => { const v = T.view; if (v && v.case_id) closeCase({ id: v.case_id, test_id: v.test, target: v.target, target_label: v.target_label, status: v.status }); };
   async function closeCase(c) {
     if (!(await needTech())) return;
-    const gone = !T.cfg.tests.some(t => t.id === c.test_id && t.targets.some(o => o.value === c.target)), who = (T.cfg.engineers || []).length ? "\nAllowed: " + T.cfg.engineers.join(", ") : "";
+    const gone = !T.cfg.tests.some(t => t.id === c.test_id && tsTargetOk(t, c.target)), who = (T.cfg.engineers || []).length ? "\nAllowed: " + T.cfg.engineers.join(", ") : "";
     const r = await modal({ title: "Close case #" + c.id + "?", text: (gone ? c.target_label + " is not in the list of units any more, so this case can't be tested again.\n" : c.status === "escalated" ? "Only an engineer should do this, after reviewing every round and fixing the unit. It unlocks the test for " + c.target_label + ".\n" : "The case ends without a fix. " + c.target_label + " has not passed the test.\n") + "Your name is recorded." + who, okText: "Close case", danger: true });
     if (!r.ok) return;
     try { const v = await backend.troubleClose(c.test_id, c.target, S.tech, c.id); if (v && T.view && v.target === T.view.target && v.test === T.view.test) tsRender(v); toast("Case #" + c.id + " is closed"); } catch (e) { toast(e.message); }

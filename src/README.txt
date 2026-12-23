@@ -1,5 +1,22 @@
-SERVER CONSOLE  (version 3.4)
+SERVER CONSOLE  (version 3.5)
 =============================
+
+NEW IN 3.5
+  - Troubleshoot reads the real test logs: Server FW Prep (Helios-R and Helios-M), the ZConform
+    CSV report and the NC (ANC stress) summaries. Each kind of log is described in config.json
+    (troubleshooting > log_formats), not in the program, so a new kind of log is a new block there.
+  - Try the formats on a folder of real logs on your own PC, nothing is sent anywhere:
+        run.bat --check-logs C:\path\to\logs            (add --details for every failed check)
+    It lists each file, the kind of log, PASS / FAIL / interrupted, and the kinds no format knows yet.
+  - A run that stopped half way (no final result, or no PASS/FAIL in the file name) is
+    "interrupted": it is not scored and the case stays as it was. Run the test again.
+  - Tests can read the newest log FILE of a server ("log_find"), and the unit can be a typed or
+    scanned serial instead of a list ("target" > "pattern"). PASS/FAIL comes from the file name
+    when the test writes it there; if the name and the log disagree it counts as FAIL.
+  - Logins printed in logs (curl -u user:password, Password: [...]) are masked before a log is
+    saved or shown.
+  - Hosted mode: the self-made certificate lasts 2 years, with a warning 30 days before it ends.
+  - Copy the new jumphost/sctl to the jump host too (new: "sctl logs", set LOG_DIRS in sctl.env).
 
 NEW IN 3.4
   - Racks with more than one power shelf: "Update PMC", "Update PSUs" and "Check rack PMC / PSU"
@@ -274,17 +291,44 @@ name, the options they picked, the exact command and the full output.
   "Export rounds (CSV)" gives one row per round: unit, technician, software actions, hardware
   actions, feedback, outcome, error lines gone/new, both logs. This is the feedback data.
 
-  How "same" is decided: the error lines of both logs (lines with error / fail / fatal /
-  critical / timeout / uncorrectable / mismatch / degraded / not found / hang) are compared,
-  ignoring timestamps and plain numbers (counts, PIDs). Names and codes like DIMM_A2, slot
-  names and 0x1F are kept, so DIMM_A2 -> DIMM_B1 counts as a different failure.
+  How "same" is decided: logs that a format in "log_formats" knows are compared by the names of
+  their failed checks (e.g. "gpu3 xgmi_link_status", "GPU_IFWI", "Primary BMC: SSHError"), so
+  new times, run numbers and measured values do not matter. A validation log (one SUCCESS: /
+  FAILED: line per check) is compared by its failed checks too. Any other log: its error lines
+  (lines with error / fail / fatal / critical / timeout / uncorrectable / mismatch / degraded /
+  not found / hang) are compared, ignoring timestamps, plain numbers, run stamps in file names,
+  memory addresses and MACs. Names and codes like DIMM_A2, slot names and 0x1F are kept, so
+  DIMM_A2 -> DIMM_B1 counts as a different failure.
   Tune it with "signature": {"pattern": "...", "ignore": "..."} if your logs need it.
+
+  A run is NOT scored ("interrupted", the case stays as it was) when its log has no final
+  result, when a log_find test reads a file whose name should carry PASS/FAIL and does not,
+  or when it is the same file as the last round.
+
+  ADDING A KIND OF LOG ("log_formats"): copy the block of the format most like it and change the
+  patterns (regular expressions). "detect" = a line only this kind of log has. "verdict" = where
+  the final result is, with (?P<result>...). "failures" = the lines that name a failure, with
+  (?P<check>...) or a "key" built from groups. "tables" = a failure table (start / row / end),
+  "csv" = a report with one row per check. "strip" = prefixes (time, level) removed from each
+  line first. No verdict line = interrupted. Then check it on real logs:
+      run.bat --check-logs C:\path\to\logs --details
+  Do it until no kind is left under "Kinds of log no format knows yet". The full list of keys is
+  in config.json > troubleshooting > _log_formats_help.
 
   Settings in "troubleshooting":
     "tests":       the test. "test_command" passes when its exit code is 0. "target" = the
                    click-only list of units. "log_command" = prints the log of the LATEST
                    run only (it is what gets compared). {target} = the unit picked.
                    THE INCLUDED TEST IS AN EXAMPLE - replace it with your real test.
+                   "target": {"label": "Server serial", "pattern": "^[0-9]{12}$", "hint": "..."}
+                   lets the technician type or scan the unit instead of picking it.
+                   "log_find": {"list": "...", "read": "... {file}"} reads the unit's newest
+                   log FILE instead of "log_command": list prints the files, read prints one.
+                   "result_in_name": true = PASS/FAIL is in the file name (ZConform, NC tests).
+                   "new_file": false = the test runs at the station and this only reads the
+                   newest result. The four included log_find tests use EXAMPLE folders.
+    "log_formats": the kinds of log the Troubleshoot tab can read (see above).
+    "redact":      extra patterns for logins to mask in logs (group 1 = the part that stays).
     "actions":     {"software": [...], "hardware": [...]}: the tick lists. Plain text, or
                    {"id": "reseat-dimm", "label": "Reseat DIMM(s)"} so reports stay stable
                    if you reword a label later. THE INCLUDED LISTS ARE EXAMPLES.

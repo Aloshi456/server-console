@@ -1,0 +1,137 @@
+[2026-01-01 08:00:00] [INFO] Moving 2 previous log item(s) to old_logs: /root/anc-gpu-stress/old_logs/SN0000004/2026-01-01_080000
+
+[2026-01-01 08:00:00] [INFO] ================================================================================
+[2026-01-01 08:00:00] [INFO] ANC-GPU TEST SUITE
+[2026-01-01 08:00:00] [INFO] ================================================================================
+[2026-01-01 08:00:00] [INFO] Date               : 2026-01-01 08:00:00
+[2026-01-01 08:00:00] [INFO] Serial Number      : SN0000004
+[2026-01-01 08:00:00] [INFO] Job Order          : JO000004
+[2026-01-01 08:00:00] [INFO] Board Serial       : BRD0000004
+[2026-01-01 08:00:00] [INFO] SKU / SS-Code      : SS-EXAMPLE-001A
+[2026-01-01 08:00:00] [INFO] SR-Code            : SR-00000-001
+[2026-01-01 08:00:00] [INFO] Model              : EXAMPLE COMPUTE TRAY
+[2026-01-01 08:00:00] [INFO] Profile Name       : SR-00000-001 ANC-GPU Stress Test Profile
+[2026-01-01 08:00:00] [INFO] Checkpoint ID      : 7
+[2026-01-01 08:00:00] [INFO] UUT Host           : root@host-04
+[2026-01-01 08:00:00] [INFO] Log Directory      : /root/anc-gpu-stress/logs
+[2026-01-01 08:00:00] [INFO] Main Log           : /root/anc-gpu-stress/logs/SN0000004_anc-gpu_stress_summary_result_2026-01-01_080000.log
+[2026-01-01 08:00:00] [INFO] Test Parallel      : 0
+[2026-01-01 08:00:00] [INFO] Stop On Fail       : 0
+
+[2026-01-01 08:00:00] [INFO] ================================================================================
+[2026-01-01 08:00:00] [INFO] SELECTED TEST PLAN
+[2026-01-01 08:00:00] [INFO] ================================================================================
+[2026-01-01 08:00:00] [INFO] Dashboard Duration: 240 minutes
+STATE  GROUP    TIMEOUT    CONTINUE  CLEAN  FUNCTION                           TITLE
+------ -------- ---------- --------- ------ ---------------------------------- ------------------------------
+RUN    seq      03:00:00   0         0      gpu_anc_gpu_mfg_l10                GPU ANC GPU MFG L10 Stress
+[2026-01-01 08:00:00] [INFO] Posting trace.py status=running checkpoint=7 action=01 serial=SN0000004
+[2026-01-01 08:00:00] [SUCCESS] trace.py status posted: running
+
+[2026-01-01 08:00:00] [INFO] ------------------------------------------------------------
+[2026-01-01 08:00:00] [INFO]  STARTING TEST: GPU ANC GPU MFG L10 Stress
+[2026-01-01 08:00:00] [INFO]  FUNCTION     : gpu_anc_gpu_mfg_l10
+[2026-01-01 08:00:00] [INFO]  TIMEOUT      : 03:00:00
+[2026-01-01 08:00:00] [INFO] ------------------------------------------------------------
+[2026-01-01 08:00:00] [INFO] Wrapper Timeout   : 03:00:00
+
+[2026-01-01 08:00:00] [INFO] ================================================================================
+[2026-01-01 08:00:00] [INFO] GPU ANC gpu_mfg_l10 STRESS
+[2026-01-01 08:00:00] [INFO] ================================================================================
+[2026-01-01 08:00:00] [INFO] Command           : /opt/amdtools/anc/anc.py -g gpu_mfg_l10 --console-basic --log-bundle
+[2026-01-01 08:00:00] [INFO] ANC Log Suffix    : 20260101-080001
++------------------------------------------------------------------------------+
+| BDF                        GPU-Name | Mem-Uti   Temp   UEC       Power-Usage |
+|=====================================+========================================|
+| 0001:01:00.0    AMD Radeon Graphics | 0 %      51 °C   0          800/2500 W |
+|   0       0       0        SPX/NPS1 | 0 %        N/A           168/442368 MB |
+| 0002:01:00.0    AMD Radeon Graphics | 0 %      53 °C   0          800/2500 W |
+|   1       1       1        SPX/NPS1 | 0 %        N/A           168/442368 MB |
+| 0003:01:00.0    AMD Radeon Graphics | 0 %      52 °C   0          800/2500 W |
+|   2       2       2        SPX/NPS1 | 0 %        N/A           168/442368 MB |
+| 0004:01:00.0    AMD Radeon Graphics | 0 %      50 °C   0          800/2500 W |
+|   3       3       3        SPX/NPS1 | 0 %        N/A           168/442368 MB |
++-------------------------------------+----------------------------------------+
+[2026-01-01 08:00:00] [SUCCESS] Found 4/4 GPU
+[2026-01-01 08:00:12] [ERROR] System appears to have crashed during a previous ANC run (bootagent=1).
+[2026-01-01 08:00:12] [INFO] Dumping AMC crash logs...
+[2026-01-01 08:00:30] [INFO] Setting bootagent to 1 to track potential crashes.
+[2026-01-01 08:00:31] [INFO] ANC Version : Release Name: anc-release-example Release Version: 1.9.0
+Start Time: 2026-01-01 08:00:31
+Devices discovered:
+  Device     Num  Features        Mode         Checks                           
+  MI455X     4    256CU/442368MB  BM SPX NPS1  dmesg+ cper+ ras- badpages+ aer+ 
++========================================================================================+
+The following items will be run:
+Inst Item                        Title                          Device           Est. Time
+g001 -gpu_mfg_l10
+i001  |-xgmi_link_status         XGMI link status               MI455X            00:00:20
+i002  |-memrocker_2_2            MemROCker 2.2                  MI455X            00:08:00
+i003  |-computerocker_dist001_.. computeROCker DIST001.000      MI455X            00:00:04
+i004  |-xgmi_link_status         XGMI link status               MI455X            00:00:20
+i006  |-pcie_link_status         PCIe link status               MI455X            00:01:00
+i007  |-ualink_status            UAlink status                  MI455X            00:01:00
+i008  |-oblex_trad               HBM exerciser                  MI455X            00:10:00
+i009  |-gemm_bf16_trig           RVS GEMM BF16 Trig             MI455X            00:02:00
+i010  |-xgmi_link_status         XGMI link status               MI455X            00:00:20
+The following items will not be run:
+Inst Item                    Reason
+i005 xgmi_gpu_rx_margin      Skipped via --item-skip
++========================================================================================+
+Executing items:
+State       Inst Item                                         Elapsed Time       
+RUNNING     i001 xgmi_link_status                          [00:00:00/00:00:20]
+PASSED      i001 xgmi_link_status                          [00:00:20/00:00:20]
+OVERALL     1/10                                          [00:09:00/02:30:00]
+RUNNING     i002 memrocker_2_2                             [00:00:00/00:08:00]
+PASSED      i002 memrocker_2_2                             [00:08:00/00:08:00]
+OVERALL     2/10                                          [00:18:00/02:30:00]
+RUNNING     i003 computerocker_dist001_000                 [00:00:00/00:00:04]
+PASSED      i003 computerocker_dist001_000                 [00:00:04/00:00:04]
+OVERALL     3/10                                          [00:27:00/02:30:00]
+RUNNING     i004 xgmi_link_status                          [00:00:00/00:00:20]
+PASSED      i004 xgmi_link_status                          [00:00:20/00:00:20]
+OVERALL     4/10                                          [00:36:00/02:30:00]
+NOT_RUN     i005 xgmi_gpu_rx_margin                        [00:00:00/00:05:00]
+RUNNING     i006 pcie_link_status                          [00:00:00/00:01:00]
+PASSED      i006 pcie_link_status                          [00:01:00/00:01:00]
+OVERALL     5/10                                          [00:45:00/02:30:00]
+RUNNING     i007 ualink_status                             [00:00:00/00:01:00]
+PASSED      i007 ualink_status                             [00:01:00/00:01:00]
+OVERALL     6/10                                          [00:54:00/02:30:00]
+RUNNING     i008 oblex_trad                                [00:00:00/00:10:00]
+PASSED      i008 oblex_trad                                [00:10:00/00:10:00]
+OVERALL     7/10                                          [00:03:00/02:30:00]
+RUNNING     i009 gemm_bf16_trig                            [00:00:00/00:02:00]
+PASSED      i009 gemm_bf16_trig                            [00:02:00/00:02:00]
+OVERALL     8/10                                          [00:12:00/02:30:00]
+RUNNING     i010 xgmi_link_status                          [00:00:00/00:00:20]
+PASSED      i010 xgmi_link_status                          [00:00:20/00:00:20]
+OVERALL     9/10                                          [00:21:00/02:30:00]
++========================================================================================+
+Summary:
+  Total Time: 02:20:00
+  Items: 10 Total | 9 PASSED, 0 COMPLETED, 0 FAILED, 1 NOT_RUN
+Log Directory: /root/anc-gpu-stress/logs/SN0000004_anc-gpu_stress_artifacts_2026-01-01_080000/anc/SN0000004_gpu_mfg_l10_20260101-080001
+Program exiting with return code ANC_SUCCESS [0]
+[2026-01-01 10:21:00] [INFO] Clearing bootagent crash flag (setting to 0).
+[2026-01-01 10:21:00] [SUCCESS] ANC gpu_mfg_l10 passed
+[2026-01-01 10:21:01] [SUCCESS] TEST [GPU ANC GPU MFG L10 Stress] => PASSED elapsed=02:21:01 log=/root/anc-gpu-stress/logs/SN0000004_gpu_anc_gpu_mfg_l10_2026-01-01_080000.log
+
+
++--- FINAL TEST RESULTS ---+
+- GPU ANC GPU MFG L10 Stress : PASSED elapsed=02:21:01
+  Log: /root/anc-gpu-stress/logs/SN0000004_gpu_anc_gpu_mfg_l10_2026-01-01_080000.log
+-----------------------
+- Test Result : PASSED
+-----------------------
+
+[2026-01-01 10:27:03] [INFO] ================================================================================
+[2026-01-01 10:27:03] [INFO] FINAL RESULT
+[2026-01-01 10:27:03] [INFO] ================================================================================
+[2026-01-01 10:27:03] [INFO] Total Runtime: 02:21:01
+
+[2026-01-01 10:27:03] [INFO] ================================================================================
+[2026-01-01 10:27:03] [INFO] STAGE LOGS
+[2026-01-01 10:27:03] [INFO] ================================================================================
+[2026-01-01 10:27:03] [INFO] cp -f /root/anc-gpu-stress/logs/SN0000004_anc-gpu_stress_summary_result_2026-01-01_080000.log /root/anc-gpu-stress/logs/SN0000004_anc-gpu_stress_summary_result_PASS_2026-01-01_080000.log

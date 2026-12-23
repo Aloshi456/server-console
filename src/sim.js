@@ -13,6 +13,89 @@ function humanB(b) { if (b < 1024) return String(b); return humanKB(Math.ceil(b 
 
 const FAULT_SCRIPTS = { pass: [], once: ["A"], partial: ["A", "B"], same2: ["A", "A"], always: ["A*"] };
 const FAULT_LABELS = [["pass", "Pass"], ["once", "Fail once (same log), then pass"], ["partial", "Fail, then a different failure, then pass"], ["same2", "Same failure twice, then pass"], ["always", "Always the same failure (escalates)"]];
+// Test logs on the servers' OS, for the log_find tests of the Troubleshoot tab ("sctl logs SERVER list|cat PATH").
+// Made-up serials and values, written like the real logs (see test/logs/). Every unit has a script per kind of log: the first
+// run is in its folder from the start, each later test of the unit is a new run at the station that writes the next step.
+// F = fail (what failed), P = pass, CUT = the run stopped before its result (interrupted), SAME = no new run,
+// LIE = the file name says PASS but the log inside says FAIL. The last step repeats.
+const LAB_LOG_DIRS = ["/root/anc-gpu-stress/logs", "/root/anc-cpu-stress/logs", "/root/anc-dimm-stress/logs", "/EXAMPLE"];
+const LAB_LOG_UNITS = {
+  "100000000001": { anc: [["F", "gpu1 i001", "gpu2 i004"], ["F", "gpu1 i001", "gpu2 i004"], ["P"]], hr: [["F", "GPU_IFWI", "PLDM_BUNDLE"], ["F", "GPU_IFWI"], ["P"]], hm: [["F", "Primary BMC"], ["F", "Secondary BMC"], ["P"]], zc: [["F", "dimm", "pcie"], ["F", "dimm", "pcie"], ["P"]] },
+  "100000000002": { anc: [["F", "gpu1 i001"], ["CUT"], ["F", "gpu3 i003"], ["P"]], hr: [["CUT"], ["F", "PLDM_BUNDLE"], ["P"]], hm: [["F", "Primary BMC"], ["CUT"], ["P"]], zc: [["F", "pcie"], ["CUT"], ["P"]] },
+  "100000000003": { anc: [["LIE", "gpu2 i004"], ["P"]], zc: [["LIE", "dimm"], ["P"]], hr: [["P"]], hm: [["P"]] },
+  "100000000004": { anc: [["F", "gpu5 i002"], ["SAME"], ["P"]], hr: [["F", "GPU_IFWI"], ["SAME"], ["P"]], hm: [["F", "Secondary BMC"], ["SAME"], ["P"]], zc: [["F", "dimm"], ["SAME"], ["P"]] },
+  "100000000005": { anc: [["P"]], hr: [["P"]], hm: [["P"]], zc: [["P"]] },
+};
+const LAB_LOG_HELP = "Serials with test logs (Server FW Prep, Pre ZConform, NC GPU): 100000000001 fails, fails again (same or different), then passes · "
+  + "100000000002 fails, then a run that stopped (interrupted), then a different failure · 100000000003 the file name says PASS but the log says FAIL · "
+  + "100000000004 no new run after the first fail · 100000000005 passes. Any other 12-digit serial has no logs.";
+const LAB_LOG_KINDS = { anc: "_anc-gpu_stress_summary_result_", hr: "_linux_firmware_update_outband_", hm: "_Helios-M_OOB_Update_", zc: "_ZC_Report_prezc_" };
+const utc = d => d.toISOString().slice(0, 19).replace("T", " ");     // 2026-12-20 08:00:00
+const ANC_ITEMS = { i001: ["xgmi_link_status", "XGMI link status"], i002: ["memrocker_2_2", "MemROCker 2.2"], i003: ["pcie_link_status", "PCIe link status"], i004: ["oblex_trad", "HBM exerciser"], i005: ["gemm_bf16_trig", "RVS GEMM BF16 Trig"] };
+// One run of a unit: [[path, text], ...] (a finished ANC run leaves its log twice: as it was written, then copied to a _PASS_/_FAIL_ name)
+function labRun(kind, sn, step, d) {
+  const t = utc(d), st = t.replace(" ", "_").replace(/:/g, ""), fails = step.slice(1), cut = step[0] === "CUT", bad = step[0] === "F" || step[0] === "LIE";
+  const res = step[0] === "LIE" ? "PASS" : bad ? "FAIL" : "PASS", later = s => utc(new Date(d.getTime() + s * 1000));
+  if (kind === "anc") {
+    const p = "/root/anc-gpu-stress/logs/" + sn + "_anc-gpu_stress_summary_result_", ts = l => "[" + t + "] [" + l + "] ", eq = "=".repeat(80), failed = {};
+    fails.forEach(f => { const [dev, inst] = f.split(" "); failed[inst] = dev; });
+    const L = [ts("INFO") + eq, ts("INFO") + "ANC-GPU TEST SUITE", ts("INFO") + eq, ts("INFO") + "Serial Number      : " + sn, ts("INFO") + "Log Directory      : /root/anc-gpu-stress/logs",
+      ts("INFO") + "Main Log           : " + p + st + ".log", "", "Executing items:", "State       Inst Item                                         Elapsed Time"];
+    for (const inst of Object.keys(ANC_ITEMS)) {
+      L.push(("RUNNING     " + inst + " " + ANC_ITEMS[inst][0]).padEnd(59) + "[00:00:00/00:10:00]");
+      if (cut && inst === "i004") return [[p + st + ".log", L.join("\n") + "\n"]];        // the host rebooted here
+      L.push(((failed[inst] ? "FAILED" : "PASSED").padEnd(12) + inst + " " + ANC_ITEMS[inst][0]).padEnd(59) + "[00:10:00/00:10:00]");
+      if (failed[inst]) L.push("            -> ANC_ITEM_STATE_FAIL");
+    }
+    const n = fails.length;
+    L.push("Summary:", "  Items: 5 Total | " + (5 - n) + " PASSED, 0 COMPLETED, " + n + " FAILED, 0 NOT_RUN", "  Results Details:", "  -----------", "  State       Inst Item                                     Device           Return Code", "  Summary", "  -----------");
+    Object.keys(failed).forEach(inst => L.push(("  FAILED      " + inst + " " + ANC_ITEMS[inst][0]).padEnd(57) + "MI455X           ANC_ITEM_STATE_FAIL", "  " + ANC_ITEMS[inst][1] + " test failed on: " + failed[inst] + ".", "  -----------"));
+    L.push("Program exiting with return code " + (n ? "ANC_PROG_FAIL_IN_ITEM [19]" : "ANC_PROG_PASS [0]"), "[" + later(50) + "] [" + (n ? "ERROR" : "INFO") + "] TEST [GPU ANC GPU MFG L10 Stress] => " + (n ? "FAILED rc=19" : "PASSED rc=0"),
+      "", "+--- FINAL TEST RESULTS ---+", "-----------------------", "- Test Result : " + (n ? "FAILED" : "PASSED"), "-----------------------", "[" + later(51) + "] [INFO] cp -f " + p + st + ".log " + p + res + "_" + st + ".log");
+    const text = L.join("\n") + "\n"; return [[p + st + ".log", text], [p + res + "_" + st + ".log", text]];
+  }
+  if (kind === "hr") {
+    const ts = l => "[" + t + "] [" + l + "] ", lg = (s, l, w) => later(s) + ".000 +00:00 | " + l.padEnd(8) + " | " + w + " - ", run = lg(60, "INFO", "_server_updates:run_json:201"), done = lg(61, "INFO", "_script_handler:master_script_handler:144");
+    const eq = "=".repeat(80), L = [eq, "                         Outband Firmware Update", "                                  Wrapper", eq, ts("INFO") + "Starting linux_update.sh", ts("INFO") + "SN:       " + sn, "",
+      eq, "RUN PACKAGE outband_updates/run.sh", eq, "", run + "Running script bmc.sh.", lg(60, "INFO", "_helper_functions:run_cmd:197") + "[INFO] RF Password: [********]", done + "Script bmc.sh returned with exit code 0.", run + "Running script amc.sh."];
+    if (cut) return [["/EXAMPLE/fwprep/logs/" + sn + "_linux_firmware_update_outband_" + st + ".log", L.join("\n") + "\n" + lg(90, "INFO", "_helper_functions:run_cmd:197") + "[INFO] [AMC Update] AMC update attempt [1/3]"]];
+    const ep = { GPU_IFWI: ["N/A", "7.7.100,7.7.101"], PLDM_BUNDLE: ["5.5.5.90", "5.5.5.11"] }, v = lg(300, fails.length ? "ERROR" : "SUCCESS", "_helper_functions:run_cmd:194"), row = lg(300, "INFO", "_helper_functions:run_cmd:197");
+    L.push(done + "Script amc.sh returned with exit code 0.", run + "Running script validate_fw_inventory.sh.", v + "[AUTOMATION] VALIDATION: " + (fails.length ? "FAIL Pass: [" + (6 - fails.length) + "], Fail: [" + fails.length + "], Missing: [0]" : "ALL PASS Pass: [6]"));
+    if (fails.length) {
+      L.push(row + "--- FAILURE SUMMARY ---", row + "BMC IP          | Endpoint                            | Actual               | Expected");
+      fails.forEach(f => L.push(row + "10.0.0.11       | " + f.padEnd(35) + " | " + ep[f][0].padEnd(20) + " | " + ep[f][1])); L.push(row + "-----------------------");
+    }
+    L.push((fails.length ? lg(301, "ERROR", "_script_handler:master_script_handler:140") : done) + "Script validate_fw_inventory.sh returned with exit code " + (fails.length ? 1 : 0) + ".", "", eq, "FINAL RESULT", eq,
+      fails.length ? ts("ERROR") + "Outband firmware update failed for SN [" + sn + "]" : ts("SUCCESS") + "Outband firmware update completed successfully for SN [" + sn + "]", ts(fails.length ? "ERROR" : "SUCCESS") + "Final Status [" + (fails.length ? "FAIL" : "PASS") + "]");
+    return [["/EXAMPLE/fwprep/logs/" + sn + "_linux_firmware_update_outband_" + st + ".log", L.join("\n") + "\n"]];
+  }
+  if (kind === "hm") {
+    const ts = s => "[" + later(s) + "] ", eq = "=".repeat(100), name = "/EXAMPLE/fwprep/logs/" + sn + "_Helios-M_OOB_Update_" + st.replace(/-/g, "") + ".log";
+    const err = { "Primary BMC": "(SSHError('Unable to establish connection to [10.0.0.2]'), <traceback object at 0x7f0000000001>)", "Secondary BMC": "(TimeoutError('The BMC did not come back after 600 seconds'),)" };
+    const L = [ts(0) + eq, ts(0) + "Script Name    : Helios-M OOB Updates via RSCM", ts(0) + "Script Version : 9.9.99", ts(0) + "Server SN      : " + sn, ts(0) + eq, "Final Execution List: ['Primary BMC', 'Secondary BMC', 'BIOS']"];
+    let s = 10;
+    for (const part of ["Primary BMC", "Secondary BMC", "BIOS"]) {
+      L.push(ts(s) + "-".repeat(80), ts(s) + "Starting   : " + part.toUpperCase(), ts(s) + "-".repeat(80), ts(s) + "=== Starting " + part + " Update ===");
+      if (cut && part === "Secondary BMC") return [[name, L.join("\n") + "\n"]];
+      s += 120;
+      if (fails.includes(part)) { L.push(ts(s) + "ERROR during " + part + " phase: " + err[part], ts(s) + "SCRIPT FAILED: " + part + " update failed: " + err[part]); break; }
+      L.push(ts(s) + part + " update completed successfully.");
+    }
+    L.push(ts(s + 1) + eq, ts(s + 1) + "Update Status : " + (fails.length ? "FAIL" : "PASS"), ts(s + 1) + "Duration      : 0:0" + Math.floor(s / 60) + ":00", ts(s + 1) + eq);
+    return [[name, L.join("\n") + "\n"]];
+  }
+  if (kind === "zc") {
+    const rows = ["status,optional,key,gold,config,module,gold_duplicate_count,config_duplicate_count", "SUCCESS,,CPU Found,1,1,prezc,1,1", "SUCCESS,,CPU Speed,3000 MHz,3000 MHz,prezc,1,1",
+      "SUCCESS,,Redfish FRU ID 0 Board Part Number,PN-1000-02|PN-1000-01,PN-1000-01,prezc,1,1", "SUCCESS,,Overall Drive Quantity,5,5,prezc,1,1",
+      (fails.includes("dimm") ? "FAILED,,Redfish DIMM P0_CHANNEL_C Status Health,OK,Critical" : "SUCCESS,,Redfish DIMM P0_CHANNEL_C Status Health,OK,OK") + ",prezc,1,1",
+      "SUCCESS,,AMD GPU Count,4,4,prezc,1,1", '"SUCCESS",,AMD GPU Link Speed,"Speed 32GT/s, Width x16","Speed 32GT/s, Width x16",prezc,1,1',
+      (fails.includes("pcie") ? 'FAILED,,BDF Device Speed/Width 0009.11.00.0,"Speed 64GT/s, Width x8","Speed 64GT/s, Width x2 (downgraded)"' : 'SUCCESS,,BDF Device Speed/Width 0009.11.00.0,"Speed 64GT/s, Width x8","Speed 64GT/s, Width x8"') + ",prezc,1,1",
+      "SUCCESS,,Redfish BMC Firmware Version,9.9.9,9.9.9,prezc,1,1", "SUCCESS,,nicctl [0] firmware_version,1.0.0-E-1,1.0.0-E-1,prezc,1,1"];
+    const p = "/EXAMPLE/zc/reports/" + sn + "_ZC_Report_prezc_TID1_", text = rows.join("\r\n") + "\r\n";
+    return cut ? [[p + st + ".csv", text.slice(0, text.length - 60)]] : [[p + res + "_" + st + ".csv", text]];
+  }
+  return [];
+}
 class SimServer {
   constructor() {
     this.settings = { latency: 120, password: "test123", rejectLogins: false, networkDown: false, speed: 1, faults: { rack03: "once", rack05: "partial", rack06: "always" }, siteConfigured: false, gatewayPassword: "gw123", gatewayDown: false, gatewayNoRoute: false };
@@ -46,6 +129,24 @@ class SimServer {
     this.writeFile(fs, "/etc/hostname", this.hostname + "\n", now - 86400000 * 200);
     this.writeFile(fs, "/etc/os-release", 'NAME="Ubuntu"\nVERSION="22.04.4 LTS (Jammy Jellyfish)"\n', now - 86400000 * 200);
     this.fs = fs; this.hw = new Map(); this.faultPos = {}; this.rnd = rnd; this.bootTime = now - (12 * 86400 + 3 * 3600 + 41 * 60) * 1000;
+    this.unitLogs = new Map(); this.logRuns = {}; this.logTested = {}; this.logClock = now - 86400000;
+    Object.keys(LAB_LOG_UNITS).forEach(sn => Object.keys(LAB_LOG_UNITS[sn]).forEach(k => this.stationRun(k, sn)));
+  }
+  // A run of a test at the station: the unit's next log (LAB_LOG_UNITS) appears in its folder on the server OS.
+  stationRun(kind, sn) {
+    const scr = (LAB_LOG_UNITS[sn] || {})[kind]; if (!scr) return;
+    const n = this.logRuns[kind + sn] = (this.logRuns[kind + sn] === undefined ? -1 : this.logRuns[kind + sn]) + 1, step = scr[Math.min(n, scr.length - 1)];
+    if (step[0] === "SAME") return;
+    if (!this.unitLogs.has(sn)) this.unitLogs.set(sn, new Map());
+    const d = new Date(Date.UTC(2026, 11, 20, 6 + 2 * n, 7 * Number(sn.slice(-1)), 0));
+    labRun(kind, sn, step, d).forEach(([path, text]) => { this.logClock = Math.max(this.logClock + 1000, Date.now()); this.unitLogs.get(sn).set(path, { content: text, mtime: this.logClock }); });
+  }
+  // Troubleshoot ran a log_find test: the first time it reads the run already there; after that each test is a new run.
+  // A test that writes its own log (new_file) makes a new one every time.
+  stationTest(listCmd, sn, always) {
+    const kind = Object.keys(LAB_LOG_KINDS).find(k => String(listCmd).includes(LAB_LOG_KINDS[k])); if (!kind) return;
+    if (always || this.logTested[kind + sn]) this.stationRun(kind, sn);
+    this.logTested[kind + sn] = true;
   }
   // Troubleshooting demo. faults[unit] = a script name (FAULT_SCRIPTS): each test run takes the next step.
   // "A" = memory ECC failure, "B" = a different failure (PCIe link), "pass" = passes. A step ending in * repeats forever.
@@ -443,7 +544,7 @@ const SITE = (() => {
   });
   return rows;
 })();
-const SCTL_HELP = [["ips", "SERVER", "BMC, OS and USB-drive IPs [1]"], ["fru", "SERVER ipmi|redfish|both", "FRU data [8]"], ["fru85", "SERVER", "FRU 85 Board Extra [56]"], ["cpu-rev", "SERVER", "CPU revision / stepping [22]"], ["cfgowner", "SERVER", "CFGOWNER BIOS attribute [34]"], ["rf-discover", "SERVER", "Redfish resources [31]"], ["scan", "assembly|offline SERVER", "Assembly / offline scan [6][7]"], ["sensors", "SERVER ipmi|redfish|both", "Sensors [5]"], ["leak", "SERVER", "Leak detection [23]"], ["leak-watch", "SECONDS SERVERS...", "Leak monitoring [30]"], ["eam-state", "SERVER", "EAM state [24]"], ["eam-thermal", "SERVER", "EAM thermal [25]"], ["amc", "SERVER", "AMC status [26]"], ["power", "SERVER status|on|off|soft|dc-cycle|ac-cycle", "Power [13]"], ["power-multi", "OP SERVERS...", "Power many servers [47][48]"], ["bmc-reset", "SERVER", "BMC cold reset [19]"], ["amc-reset", "SERVER", "AMC reset [20]"], ["boot-show", "SERVER", "Boot options [12]"], ["boot-set", "SERVER TARGET Once|Continuous", "Change boot device [12]"], ["boot-bios", "SERVER next|now", "Boot to BIOS setup [55]"], ["nopost", "SERVER", "No-POST diagnostics [9]"], ["postcodes", "SERVER COUNT", "POST codes / XGMI hang [28]"], ["ztsa701", "check|apply SERVERS...", "OCI BIOS setting ZTSA-701 [57][58][59]"], ["fw-list", "SERVER", "Firmware versions [4]"], ["fw-update", "SERVER COMPONENT/IMAGE", "Firmware update BMC/BIOS/CPLD/AMC [15][16]"], ["rack-fw-update", "RACK pmc|psu/IMAGE [all|SHELF]", "PMC / PSU update, every power shelf one at a time [17][18]"], ["fw-inband", "SERVER", "In-band update commands [32]"], ["cpld-dump", "SERVER", "CPLD dump [14]"], ["cpld-compare", "SERVER [SERVER2]", "Compare CPLD dumps [33]"], ["asiccc", "SERVERS...", "asiccc FW/driver check [60]"], ["console", "SERVER LINES once|follow", "Server STDOUT (host console) [2]"], ["bmc-journal", "SERVER boot|errors|latest LINES", "BMC journal [10]"], ["amc-journal", "SERVER LINES", "AMC journal [11]"], ["cper-get", "SERVER", "Download AMC CPER files [35]"], ["cper-decode", "SERVER", "Decode CPER files [36]"], ["eam-logs", "SERVER", "Collect EAM logs [37]"], ["ainic", "SERVER", "AINIC (Vulcano) cards [27]"], ["ainic-diag", "SERVER", "AINIC full diagnostics [38]"], ["i2c", "SERVER list|BUS", "I2C devices [21]"], ["autorun", "SERVER", "Start autorun [3]"], ["autorun-log", "SERVER LINES", "Follow autorun log [3]"], ["test-route", "SERVER", "Test route [29]"], ["rackscan", "RACK", "Rack scan [40]"], ["rack-trays", "RACK", "Node / switch trays [45]"], ["rack-power", "RACK [all|SHELF]", "Rack PMC / PSU, every power shelf [41]"], ["rack-switches", "RACK", "Rack switch trays [42]"], ["arc-json", "RACK", "Create ARC json [43]"], ["rack-nvme", "RACK", "NVMe of all servers in rack [44]"], ["rack-ac-cycle", "RACK", "AC cycle whole rack [46]"], ["switch-ac-cycle", "OS_IPS...", "AC cycle switch trays [49]"], ["status", "SERVERS...", "Latest status of servers [39]"], ["ips-multi", "SERVERS...", "Server IPs [52]"], ["fw-multi", "SERVERS...", "Server firmware, mismatches marked [53]"], ["drivers-multi", "SERVERS...", "Server drivers, mismatches marked [54]"], ["selftest", "", "Check this helper's setup"], ["help", "", "This list [61]"]];
+const SCTL_HELP = [["ips", "SERVER", "BMC, OS and USB-drive IPs [1]"], ["logs", "SERVER list|cat PATH", "Test logs on the server OS (Troubleshoot tab)"], ["fru", "SERVER ipmi|redfish|both", "FRU data [8]"], ["fru85", "SERVER", "FRU 85 Board Extra [56]"], ["cpu-rev", "SERVER", "CPU revision / stepping [22]"], ["cfgowner", "SERVER", "CFGOWNER BIOS attribute [34]"], ["rf-discover", "SERVER", "Redfish resources [31]"], ["scan", "assembly|offline SERVER", "Assembly / offline scan [6][7]"], ["sensors", "SERVER ipmi|redfish|both", "Sensors [5]"], ["leak", "SERVER", "Leak detection [23]"], ["leak-watch", "SECONDS SERVERS...", "Leak monitoring [30]"], ["eam-state", "SERVER", "EAM state [24]"], ["eam-thermal", "SERVER", "EAM thermal [25]"], ["amc", "SERVER", "AMC status [26]"], ["power", "SERVER status|on|off|soft|dc-cycle|ac-cycle", "Power [13]"], ["power-multi", "OP SERVERS...", "Power many servers [47][48]"], ["bmc-reset", "SERVER", "BMC cold reset [19]"], ["amc-reset", "SERVER", "AMC reset [20]"], ["boot-show", "SERVER", "Boot options [12]"], ["boot-set", "SERVER TARGET Once|Continuous", "Change boot device [12]"], ["boot-bios", "SERVER next|now", "Boot to BIOS setup [55]"], ["nopost", "SERVER", "No-POST diagnostics [9]"], ["postcodes", "SERVER COUNT", "POST codes / XGMI hang [28]"], ["ztsa701", "check|apply SERVERS...", "OCI BIOS setting ZTSA-701 [57][58][59]"], ["fw-list", "SERVER", "Firmware versions [4]"], ["fw-update", "SERVER COMPONENT/IMAGE", "Firmware update BMC/BIOS/CPLD/AMC [15][16]"], ["rack-fw-update", "RACK pmc|psu/IMAGE [all|SHELF]", "PMC / PSU update, every power shelf one at a time [17][18]"], ["fw-inband", "SERVER", "In-band update commands [32]"], ["cpld-dump", "SERVER", "CPLD dump [14]"], ["cpld-compare", "SERVER [SERVER2]", "Compare CPLD dumps [33]"], ["asiccc", "SERVERS...", "asiccc FW/driver check [60]"], ["console", "SERVER LINES once|follow", "Server STDOUT (host console) [2]"], ["bmc-journal", "SERVER boot|errors|latest LINES", "BMC journal [10]"], ["amc-journal", "SERVER LINES", "AMC journal [11]"], ["cper-get", "SERVER", "Download AMC CPER files [35]"], ["cper-decode", "SERVER", "Decode CPER files [36]"], ["eam-logs", "SERVER", "Collect EAM logs [37]"], ["ainic", "SERVER", "AINIC (Vulcano) cards [27]"], ["ainic-diag", "SERVER", "AINIC full diagnostics [38]"], ["i2c", "SERVER list|BUS", "I2C devices [21]"], ["autorun", "SERVER", "Start autorun [3]"], ["autorun-log", "SERVER LINES", "Follow autorun log [3]"], ["test-route", "SERVER", "Test route [29]"], ["rackscan", "RACK", "Rack scan [40]"], ["rack-trays", "RACK", "Node / switch trays [45]"], ["rack-power", "RACK [all|SHELF]", "Rack PMC / PSU, every power shelf [41]"], ["rack-switches", "RACK", "Rack switch trays [42]"], ["arc-json", "RACK", "Create ARC json [43]"], ["rack-nvme", "RACK", "NVMe of all servers in rack [44]"], ["rack-ac-cycle", "RACK", "AC cycle whole rack [46]"], ["switch-ac-cycle", "OS_IPS...", "AC cycle switch trays [49]"], ["status", "SERVERS...", "Latest status of servers [39]"], ["ips-multi", "SERVERS...", "Server IPs [52]"], ["fw-multi", "SERVERS...", "Server firmware, mismatches marked [53]"], ["drivers-multi", "SERVERS...", "Server drivers, mismatches marked [54]"], ["selftest", "", "Check this helper's setup"], ["help", "", "This list [61]"]];
 const SITE_ENV = { ZTSA701_ATTRS: '{"SmtMode":"Disabled","XgmiSpeed":"32G"} (example)', XGMI_HANG_CODES: "0xB2 0xB3 (example)", AMC_JOURNAL_CMD: "ssh root@amc journalctl --no-pager -n {N}", CPLD_DUMP_CMD: "cpldtool dump (example)", EAM_LOG_CMD: "eamtool logs (example)", AINIC_DIAG_CMD: "nicctl show card (example)", AUTORUN_CMD: "/opt/autorun/run.sh (example)", TEST_ROUTE_CMD: "mes-route {SN} (example)", ASICCC_CMD: "/opt/asiccc/asiccc --bmc {BMC} (example)", INBAND_UPDATE_CMDS: "sudo amd-fwupd --all (example)", SCAN_DIR: "/data/scans (example)" };
 
 function simHw(sim, sn) {
@@ -687,6 +788,26 @@ CMDS["~/sctl/sctl"] = async function* (args, stdin, ctx) {
       if (!(T = S(a[0])) || !needBmc(T)) return; await wait(300);
       if (a[1] === "list") { yield hr("I2C on the BMC of " + who(T)) + show("ssh root@" + T.bmc + " 'i2cdetect -l'") + Array.from({ length: 8 }, (_, i) => "i2c-" + i + "\ti2c       \t1e78a" + (0x080 + i * 0x80).toString(16) + ".i2c-bus\tI2C adapter").join("\n") + "\n"; return; }
       yield hr("I2C on the BMC of " + who(T)) + show("ssh root@" + T.bmc + " 'i2cdetect -y " + a[1] + "'") + "     0  1  2  3  4  5  6  7  8  9  a  b  c  d  e  f\n00:                         -- -- -- -- -- -- -- --\n10: -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --\n20: -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --\n40: -- -- -- -- -- -- -- -- 48 49 -- -- -- -- -- --\n50: 50 -- -- -- -- -- -- -- -- -- -- -- -- -- -- --\n70: -- -- -- -- -- -- -- --\n"; return;
+    case "logs": {     // SERVER list|cat PATH: test log files on the server OS (the unit's logs: LAB_LOG_UNITS)
+      const p = a[2] || "", mine = sim.unitLogs.get(a[0] || "");
+      if (!(T = mine ? { sn: a[0], os: "10.30.0." + Number(a[0].slice(-3)) } : S(a[0]))) return;
+      if (!/^\/[A-Za-z0-9._\/*+-]+$/.test(p) || p.includes("..")) return sctlErr(ctx, "'" + p + "' is not a plain absolute path (letters, digits, . _ - + / and * only).", 2);
+      if (!LAB_LOG_DIRS.some(d => p.startsWith(d.replace(/\/$/, "") + "/"))) return sctlErr(ctx, "'" + p + "' is not in one of the LOG_DIRS folders (" + LAB_LOG_DIRS.join(" ") + ").", 2);
+      const files = [...(mine || new Map()).entries()];
+      if (a[1] === "list") {
+        const name = p.split("/").pop();
+        if (!name.includes("*") || p.slice(0, -name.length).includes("*")) return sctlErr(ctx, "list needs a file pattern with * in the name only, e.g. /root/logs/SN_*.log", 2);
+        const re = globToRe(p, true); await wait(150);
+        yield files.filter(([f]) => re.test(f)).sort((x, y) => y[1].mtime - x[1].mtime).map(([f]) => f + "\n").join(""); return;     // ls -1t: newest first
+      }
+      if (a[1] === "cat") {
+        if (p.includes("*")) return sctlErr(ctx, "cat needs one file, not a pattern.", 2);
+        const f = (mine || new Map()).get(p); await wait(150);
+        if (!f) { ctx.err("cat: " + p + ": No such file or directory\n"); ctx.code = 1; return; }
+        yield f.content; return;
+      }
+      return sctlErr(ctx, "Use: sctl logs SERVER list|cat PATH", 2);
+    }
     case "autorun": case "autorun-log": case "test-route": {
       if (!(T = S(a[0]))) return;
       const v = { autorun: ["AUTORUN_CMD", "the autorun command on the server OS"], "autorun-log": null, "test-route": ["TEST_ROUTE_CMD", "the command that shows the server's test route"] }[act];
@@ -880,7 +1001,7 @@ class SimBackend {
       const res = { exit: code === undefined ? null : code, duration, stopped: !!job.aborted && job.abortReason !== "connlost", timed_out: job.abortReason === "timeout" };
       if (job.abortReason === "connlost") { res.exit = null; res.error = "Connection lost while the command was running"; }
       if (error) res.error = error;
-      if (after) { const before = out; Object.assign(res, (await after(res, before, job.emit)) || {}); }
+      if (after) { const before = out; Object.assign(res, (await after(res, before, job.emit, job)) || {}); }
       const status = res.timed_out ? "timeout" : res.stopped ? "stopped" : res.error ? "error" : res.exit === 0 ? "ok" : "failed";
       this.log(res.stopped ? "STOPPED" : "RUN", { tech, label, cmd, exit: res.exit === null ? "" : res.exit, duration, note: res.stopped ? "stopped by " + job.abortReason : res.error || "" });
       this.addHistory({ started, finished: this.now(), technician: tech, button: label, inputs: shown, command: cmd, exit_code: res.exit, duration: Math.round(duration * 100) / 100, status, output: out });
@@ -906,13 +1027,18 @@ class SimBackend {
   get tcfg() { const t = this.cfg.troubleshooting; return t && typeof t === "object" ? t : {}; }
   tsTests() { return (this.tcfg.tests || []).filter(x => x && typeof x === "object"); }
   tsTest(id) { return this.tsTests().find(t => t.id === id) || null; }
-  tsTarget(test, v) { return SC.normOptions((test.target || {}).options).find(o => o.value === v) || null; }
+  tsTarget(test, v) {     // a unit from the list, or typed / scanned when the test has a "pattern" (ts_target)
+    const tg = test.target || {}, o = SC.normOptions(tg.options).find(x => x.value === v); if (o) return o;
+    if (typeof tg.pattern === "string" && tg.pattern && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v || "")) { try { if (SC.pyFull(tg.pattern).test(v)) return { value: v, label: v }; } catch (e) {} }
+    return null;
+  }
   tsFill(text, target) { return text.split("{target}").join(target.value); }
   tsMax() { const m = this.tcfg.max_rounds; return Number.isInteger(m) && m >= 0 ? m : 3; }
   tsFeedback() { return Object.assign({ required: true, min_length: 10, max_length: 2000, prompt: "What did you do and what did you notice? (e.g. which DIMM you reseated, anything that looked wrong)" }, this.tcfg.feedback && typeof this.tcfg.feedback === "object" ? this.tcfg.feedback : {}); }
   tsLabels(ids, kind) { const m = {}; SC.tsActions(this.tcfg)[kind].forEach(a => (m[a.id] = a.label)); return ids.map(i => m[i] || i); }
   async troubleConfig() {
-    return { tests: this.tsTests().map(x => ({ id: x.id, label: x.label, description: x.description || "", target_label: (x.target || {}).label || "Unit", targets: SC.normOptions((x.target || {}).options) })),
+    return { tests: this.tsTests().filter(x => x.target && typeof x.target === "object" && !Array.isArray(x.target)).map(x => ({ id: x.id, label: x.label, description: x.description || "", target_label: x.target.label || "Unit", targets: SC.normOptions(x.target.options),
+        target_pattern: x.target.pattern || "", target_hint: x.target.hint || "", reads_log_file: !!(x.log_find && typeof x.log_find === "object" && !Array.isArray(x.log_find)) })),
       actions: SC.tsActions(this.tcfg), feedback: this.tsFeedback(), max_rounds: this.tsMax(),
       outcomes: { same: "Option 1 - Same fail log, no improvement", different: "Option 2 - Different log, partial improvement", resolved: "Option 3 - Failure mode resolved" },
       engineers: (this.tcfg.engineers || []).map(String), failure_rules: this.tcfg.failure_rules || [] };
@@ -923,7 +1049,8 @@ class SimBackend {
     if (!c) { const last = this.cases.filter(x => x.test_id === test.id && x.target === target.value).pop(); return Object.assign(v, { status: "none", can_test: true, lock_reason: "", last: last ? { id: last.id, status: last.status, round: last.round } : null, rounds: [], fail_log: "" }); }
     const rounds = this.rounds.filter(r => r.case_id === c.id).map(r => ({ round: r.round, technician: r.technician, time: r.finished, software: this.tsLabels(r.software, "software"), hardware: this.tsLabels(r.hardware, "hardware"), feedback: r.feedback, outcome: r.outcome, gone: r.gone, new: r.new }));
     return Object.assign(v, { case_id: c.id, status: c.status, round: c.round, opened: c.opened, opened_by: c.opened_by, fail_log: c.current_log, first_log: c.first_log, rounds,
-      can_test: c.status === "open", lock_reason: c.status === "escalated" ? "Escalated to an engineer after " + rounds.length + " rounds without a fix. Only an engineer can close this case." : "" });
+      can_test: c.status === "open", lock_reason: c.status === "escalated" ? "Escalated to an engineer after " + rounds.length + " rounds without a fix. Only an engineer can close this case." : "",
+      report: this.tsReportPublic(c.current_log), log_file: (c.current_file || "").split("/").pop() });
   }
   tsArgs(test, target) { const t = this.tsTest(test); if (!t) throw new Error("Unknown test."); const g = this.tsTarget(t, String(target)); if (!g) throw new Error("Please pick one of the listed units."); return [t, g]; }
   tsTech(tech) { const techs = (this.cfg.app || {}).technicians || []; tech = String(tech || "").trim(); if (techs.length && !techs.includes(tech)) throw new Error("Please pick your name first (top right: Technician)."); return techs.length ? tech : this.pcUser; }
@@ -937,7 +1064,29 @@ class SimBackend {
     return { software: picked.software, hardware: picked.hardware, feedback: text, errs };
   }
   async troubleCase(test, target) { const [t, g] = this.tsArgs(test, target); return this.tsView(t, g, this.tsActive(t.id, g.value)); }
-  async troubleCases() { const c = this.cases.slice().reverse(); c.sort((a, b) => ((a.status === "open" || a.status === "escalated") ? 0 : 1) - ((b.status === "open" || b.status === "escalated") ? 0 : 1)); return { cases: c.map(({ first_log, current_log, ...x }) => x), max_rounds: this.tsMax() }; }
+  async troubleCases() { const c = this.cases.slice().reverse(); c.sort((a, b) => ((a.status === "open" || a.status === "escalated") ? 0 : 1) - ((b.status === "open" || b.status === "escalated") ? 0 : 1)); return { cases: c.map(({ first_log, current_log, current_file, ...x }) => x), max_rounds: this.tsMax() }; }
+  // The log files of this unit, newest first: by the time in their names, else in the order the list command printed (ts_log_files)
+  async tsLogFiles(t, g) {
+    const lf = t.log_find, r = await this.runSync(this.tsFill(lf.list, g), lf.timeout !== undefined ? lf.timeout : 60);
+    if (r.code === null) throw new Error("listing the logs did not finish");
+    const paths = SC.clean(r.out).split(/\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029]/).map(p => p.trim()).filter(p => /^[A-Za-z0-9._\/~+-]+$/.test(p) && !p.endsWith("/")), order = new Map();
+    paths.forEach((p, n) => order.set(p, n));
+    const stamp = p => { const m = SC.LOG_NAME_TIME_RE.exec(p.split("/").pop()); return m ? m.slice(1).join("") : ""; };
+    return { files: [...new Set(paths)].sort((a, b) => (stamp(a) !== stamp(b) ? (stamp(a) < stamp(b) ? 1 : -1) : order.get(a) - order.get(b))), code: r.code, out: r.out };
+  }
+  tsReadLogFile(t, g, path) { const lf = t.log_find; return this.runSync(this.tsFill(lf.read === undefined ? "cat {file}" : lf.read, g).split("{file}").join(SC.quote(path)), lf.timeout !== undefined ? lf.timeout : 60); }
+  // What the page shows about a log: read with the log formats of the config, like ts_report_public
+  tsReportPublic(log) {
+    const rep = log ? SC.tsReport(log, this.tcfg) : null; if (!rep) return null;
+    const o = {}; ["failed", "parts", "errors", "total", "verdict", "scan_notes", "format", "format_label", "where"].forEach(k => (o[k] = rep[k] === undefined ? null : rep[k])); return o;
+  }
+  tsSummary(rep, most) {     // the report as text, for the output (ts_summary)
+    most = most || 20; if (!rep.failed.length && !rep.parts.length) return "";
+    let out = "\n===== " + (rep.total ? rep.total[2] : rep.failed.length) + (rep.total ? " of " + rep.total[0] : "") + " checks failed =====\n";
+    rep.failed.slice(0, most).forEach(x => { out += "  x " + x.check + "\n" + (x.expected ? "      found: " + x.found + "   expected: " + x.expected.split("|").join(" or ") + "\n" : ""); });
+    if (rep.failed.length > most) out += "  ... and " + (rep.failed.length - most) + " more\n";
+    return out + rep.parts.map(x => "  x " + x + ": FAIL\n").join("");
+  }
   async troubleTest(test, target, onData, technician, draft) {
     const [t, g] = this.tsArgs(test, target), tech = this.tsTech(technician);
     const c0 = this.tsActive(t.id, g.value), view = this.tsView(t, g, c0);
@@ -946,44 +1095,88 @@ class SimBackend {
     if (c0) { rnd = this.tsCheckRound(draft || {}); if (rnd.errs.length) throw new Error(rnd.errs.join(" ")); Object.assign(shown, { Round: String(c0.round), "Software actions": this.tsLabels(rnd.software, "software").join("; ") || "-", "Hardware actions": this.tsLabels(rnd.hardware, "hardware").join("; ") || "-", Feedback: rnd.feedback }); }
     await this.ensureConnected();
     this.sim.applyFault(g.value);
-    const started = this.now(), cmd = this.tsFill(t.test_command, g);
-    const after = async (res, output, emit) => {
-      if (res.stopped || res.error || res.exit === null) { emit("\n[The test did not finish. Nothing was recorded. Your ticks and feedback are kept.]\n"); return {}; }
-      if (res.exit === 126 || res.exit === 127) { emit("\n[The test did not start (exit code " + res.exit + "). Nothing was recorded. Your ticks and feedback are kept.]\n"); return { error: "The test did not start, so nothing was recorded" }; }
-      // mirrors after() in server_console.py: the log has the last word, and nothing is recorded when it can't be trusted
+    const lf = t.log_find && typeof t.log_find === "object" && !Array.isArray(t.log_find) ? t.log_find : null, newFile = !!lf && (lf.new_file === undefined || !!lf.new_file);
+    let beforeFile = null;
+    if (newFile) { try { beforeFile = (await this.tsLogFiles(t, g)).files[0] || ""; } catch (e) { beforeFile = null; } }    // the log read after the test must be another one
+    if (lf) this.sim.stationTest(lf.list, g.value, newFile);
+    const started = this.now(), cmd = this.tsFill(t.test_command, g), OUT = (await this.troubleConfig()).outcomes;
+    const after = async (res, output, emit, job) => {
       const no = (why, err) => { emit("\n[" + why + " Nothing was recorded. Your ticks and feedback are kept.]\n"); return err ? { error: err } : {}; };
+      const stopped = () => !!(job && job.aborted);
+      if (res.stopped || res.error || res.exit === null) return no("The test did not finish.");
+      if (res.exit === 126 || res.exit === 127) return no("The test did not start: the server did not find the test command, or this login may not run it (exit code " + res.exit + ").", "The test did not start, so nothing was recorded");
+      const interrupted = (why, note) => { emit("\n[" + why + " Nothing was recorded. Your ticks and feedback are kept.]\n"); this.log("CASE_INTERRUPTED", { tech, label: t.label, note }); return { error: "The test did not finish, so nothing was recorded", interrupted: true }; };
+      // store the result (mirrors record() in server_console.py)
+      const record = (passed, log, path) => {
+        const c = this.tsActive(t.id, g.value);
+        if (!c) {
+          if (passed) { emit("\n[PASSED]\n"); return { passed: true, case: this.tsView(t, g, null) }; }
+          const nc = { id: this.cases.length + 1, test_id: t.id, test_label: t.label, target: g.value, target_label: g.label, status: "open", round: 1, opened: this.now(), opened_by: tech, closed: null, closed_by: null, first_log: SC.tsTrim(this.tcfg, log), current_log: SC.tsTrim(this.tcfg, log), current_file: path || "" };
+          this.cases.push(nc); this.log("CASE_OPENED", { tech, label: t.label, note: "case #" + nc.id + " " + g.value });
+          emit("\n[FAILED - case #" + nc.id + " opened. Tick the actions you take, write your feedback, then run the test again.]\n");
+          return { passed: false, case: this.tsView(t, g, nc) };
+        }
+        const k = SC.tsClassify(this.tcfg, passed, c.current_log, log);
+        this.rounds.push({ case_id: c.id, round: c.round, technician: tech, started, finished: this.now(), software: rnd.software, hardware: rnd.hardware, feedback: rnd.feedback, outcome: k.outcome, gone: k.gone, new: k.new, before_log: c.current_log, after_log: SC.tsTrim(this.tcfg, log), log_file: path || "" });
+        this.log("CASE_ROUND", { tech, label: t.label, note: "case #" + c.id + " round " + c.round + ": " + k.outcome });
+        emit("\n[Round " + c.round + ": " + OUT[k.outcome] + "]\n");
+        if (k.outcome === "different") { k.gone.slice(0, 8).forEach(x => emit("  gone: " + x + "\n")); k.new.slice(0, 8).forEach(x => emit("  new:  " + x + "\n")); if (k.new.length && !k.gone.length) emit("  CAREFUL: nothing was fixed, and there are new failures.\n"); }
+        if (k.outcome === "resolved") { c.status = "resolved"; c.closed = this.now(); c.closed_by = tech; emit("[Case #" + c.id + " resolved in round " + c.round + ".]\n"); }
+        else if (this.tsMax() && c.round >= this.tsMax()) { c.status = "escalated"; c.current_log = SC.tsTrim(this.tcfg, log); c.current_file = path || ""; this.log("CASE_ESCALATED", { tech, label: t.label, note: "case #" + c.id + " after " + c.round + " rounds" }); emit("[Not fixed after " + c.round + " rounds. Case #" + c.id + " is escalated: STOP and call an engineer.]\n"); }
+        else { c.round++; c.current_log = SC.tsTrim(this.tcfg, log); c.current_file = path || ""; emit("[Round " + c.round + ": this new log is now the fail log. Tick what you do next and add feedback.]\n"); }
+        return { passed, outcome: k.outcome, case: this.tsView(t, g, this.tsActive(t.id, g.value)) };
+      };
+      if (lf) {         // log_find: the newest log file of the unit decides (after_log_file in server_console.py)
+        emit("\n----- newest log of " + g.label + " -----\n");
+        let lst; try { lst = await this.tsLogFiles(t, g); } catch (e) { return no("Could not list the logs (" + e.message + ").", "The logs could not be listed, so nothing was recorded"); }
+        if (stopped()) return no("Stopped.");
+        if (!lst.files.length) { emit([...SC.clean(lst.out)].slice(-1500).join("")); return no("No log file was found for " + g.label + ".", "No log file was found, so nothing was recorded"); }
+        const path = lst.files[0], base = path.split("/").pop();
+        if (beforeFile !== null && path === beforeFile) return no("The test did not write a new log: the newest is still " + base + ".", "The test did not write a new log, so nothing was recorded");
+        if (c0 && c0.current_file && path === c0.current_file) return no(base + " is the log already scored in the last round: there is no new run to score.", "There is no new log, so nothing was recorded");
+        emit(base + "\n");
+        let r; try { r = await this.tsReadLogFile(t, g, path); } catch (e) { r = { code: null, out: e.message }; }
+        if (r.code === null || r.code !== 0 && !r.out.trim()) return no("Could not read " + base + " (" + (r.code === null ? "it took too long" : "exit code " + r.code) + ").", "The log could not be read, so nothing was recorded");
+        const log = r.out; emit(log.endsWith("\n") ? log : log + "\n");
+        if (stopped()) return no("Stopped while the log was being read.");
+        const rep = SC.tsReport(log, this.tcfg), named = SC.LOG_NAME_RESULT_RE.exec(base), where = rep && rep.where || "";
+        let verdict;
+        if (lf.result_in_name) {     // PASS/FAIL in the name; a name without it = the run was interrupted
+          verdict = named ? named[1].toUpperCase() : null;
+          if (verdict && rep && rep.verdict && rep.verdict !== verdict) {
+            emit("\n[CAREFUL: the file name says " + verdict + ", but the log says " + rep.verdict + ". Counted as FAIL.]\n");
+            this.log("LOG_DISAGREES", { tech, label: t.label, note: base + ": name " + verdict + ", log " + rep.verdict }); verdict = "FAIL";
+          }
+        } else if (rep && rep.format) verdict = rep.verdict;
+        else {
+          verdict = named ? named[1].toUpperCase() : (rep || {}).verdict;
+          if (verdict === null || verdict === undefined) return no("No result could be read from " + base + ": no log format in config.json (troubleshooting.log_formats) knows this kind of log, and its name has no PASS or FAIL.", "The result could not be read, so nothing was recorded");
+        }
+        if (verdict === null) return interrupted(base + " has no final result" + (where ? " (last step: " + where + ")" : "") + ": the test did not finish (interrupted), so this run is not scored. Run it again.", g.value + " " + base);
+        const passed = verdict === "PASS";
+        if (rep && !passed) emit(this.tsSummary(rep));
+        if (stopped()) return no("Stopped.");
+        return record(passed, log, path);
+      }
+      // mirrors after() in server_console.py: the log has the last word, and nothing is recorded when it can't be trusted
       const failed = r => !!(r && (r.verdict === "FAIL" || r.failed.length || r.parts.length || (r.total && r.total[2])));
       let passed = res.exit === 0, log = "";
       if (t.log_command) {
         emit(passed ? "\n----- log -----\n" : c0 ? "\n----- new log -----\n" : "\n----- fail log -----\n");
         let r; try { r = await this.runSync(this.tsFill(t.log_command, g), 60); } catch (e) { return no("Could not read the log (" + e.message + ").", "The log could not be read, so nothing was recorded"); }
         log = r.out; emit(log.endsWith("\n") || !log ? log : log + "\n");
-        if (r.exit && !SC.tsReport(log)) { if (passed || SC.tsReport(output)) { emit("\n[There is no log to read (exit code " + r.exit + "), so the output of the test itself counts.]\n"); log = ""; } else return no("Could not read the log (exit code " + r.exit + ").", "The log could not be read, so nothing was recorded"); }
+        if (r.code === null) return no("Could not read the log (the connection dropped or it took too long).", "The log could not be read, so nothing was recorded");
+        if (r.code && !SC.tsReport(log, this.tcfg)) { if (passed || SC.tsReport(output, this.tcfg)) { emit("\n[There is no log to read (exit code " + r.code + "), so the output of the test itself counts.]\n"); log = ""; } else return no("Could not read the log (exit code " + r.code + ").", "The log could not be read, so nothing was recorded"); }
         if (c0 && log && /\d\d:\d\d:\d\d/.test(log) && SC.tsTrim(this.tcfg, log) === c0.current_log) return no("This is exactly the log of the last run, with the same times: the test did not write a new one.", "The test did not write a new log, so nothing was recorded");
       }
-      const rep = SC.tsReport(log || output);
-      if (passed && failed(SC.tsReport(output))) { passed = false; log = output; emit("\n[The command ended normally, but its output says FAIL. Counted as failed.]\n"); }
-      else if (passed && failed(rep)) return no("The test command says it passed, but the log says FAIL. Check that the log command reads the log of this run.", "The test and its log disagree, so nothing was recorded");
+      let rep = SC.tsReport(log || output, this.tcfg);
+      if (rep && rep.interrupted) return interrupted("The log stops before its final result" + (rep.where ? " (last step: " + rep.where + ")" : "") + ": the test did not finish, so this run is not scored. Run it again.", g.value);   // a crash, a hang, Stop
+      if (passed && failed(SC.tsReport(output, this.tcfg))) { passed = false; log = output; rep = SC.tsReport(output, this.tcfg); emit("\n[The command ended normally, but its output says FAIL. Counted as failed.]\n"); }
+      else if (passed && failed(rep)) return no("The test command says it passed, but the log says FAIL. Check that the log command reads the log of this run (" + String(t.log_command || "").slice(0, 120) + ").", "The test and its log disagree, so nothing was recorded");
       else if (passed && log && rep && rep.verdict === null && !rep.total) return no("The command ended normally, but its log stops before the final result.", "The log has no final result, so nothing was recorded");
       log = log || output;
-      const c = this.tsActive(t.id, g.value);
-      if (!c) {
-        if (passed) { emit("\n[PASSED]\n"); return { passed: true, case: this.tsView(t, g, null) }; }
-        const nc = { id: this.cases.length + 1, test_id: t.id, test_label: t.label, target: g.value, target_label: g.label, status: "open", round: 1, opened: this.now(), opened_by: tech, closed: null, closed_by: null, first_log: SC.tsTrim(this.tcfg, log), current_log: SC.tsTrim(this.tcfg, log) };
-        this.cases.push(nc); this.log("CASE_OPENED", { tech, label: t.label, note: "case #" + nc.id + " " + g.value });
-        emit("\n[FAILED - case #" + nc.id + " opened. Tick the actions you take, write your feedback, then run the test again.]\n");
-        return { passed: false, case: this.tsView(t, g, nc) };
-      }
-      const k = SC.tsClassify(this.tcfg, passed, c.current_log, log);
-      this.rounds.push({ case_id: c.id, round: c.round, technician: tech, started, finished: this.now(), software: rnd.software, hardware: rnd.hardware, feedback: rnd.feedback, outcome: k.outcome, gone: k.gone, new: k.new, before_log: c.current_log, after_log: SC.tsTrim(this.tcfg, log) });
-      this.log("CASE_ROUND", { tech, label: t.label, note: "case #" + c.id + " round " + c.round + ": " + k.outcome });
-      const OUT = (await this.troubleConfig()).outcomes;
-      emit("\n[Round " + c.round + ": " + OUT[k.outcome] + "]\n");
-      if (k.outcome === "different") { k.gone.slice(0, 8).forEach(x => emit("  gone: " + x + "\n")); k.new.slice(0, 8).forEach(x => emit("  new:  " + x + "\n")); }
-      if (k.outcome === "resolved") { c.status = "resolved"; c.closed = this.now(); c.closed_by = tech; emit("[Case #" + c.id + " resolved in round " + c.round + ".]\n"); }
-      else if (this.tsMax() && c.round >= this.tsMax()) { c.status = "escalated"; c.current_log = SC.tsTrim(this.tcfg, log); this.log("CASE_ESCALATED", { tech, label: t.label, note: "case #" + c.id + " after " + c.round + " rounds" }); emit("[Not fixed after " + c.round + " rounds. Case #" + c.id + " is escalated: STOP and call an engineer.]\n"); }
-      else { c.round++; c.current_log = SC.tsTrim(this.tcfg, log); emit("[Round " + c.round + ": this new log is now the fail log. Tick what you do next and add feedback.]\n"); }
-      return { passed, outcome: k.outcome, case: this.tsView(t, g, this.tsActive(t.id, g.value)) };
+      if (rep && !passed) emit(this.tsSummary(rep));
+      return record(passed, log, "");
     };
     return this.execStream("Troubleshoot: " + t.label, cmd, shown, tech, t.timeout ?? ((this.cfg.app || {}).default_timeout ?? 300), onData, after, started);
   }

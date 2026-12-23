@@ -1,0 +1,47 @@
+status,optional,key,gold,config,module,gold_duplicate_count,config_duplicate_count
+SUCCESS,,CPU Found,1,1,prezc,1,1
+SUCCESS,,CPU Model,ExampleCPU 64 Core Processor,ExampleCPU 64 Core Processor,prezc,1,1
+SUCCESS,,CPU Speed,3000 MHz,3000 MHz,prezc,1,1
+SUCCESS,,Redfish FRU ID 0 [Product Serial] matches offline,PASS,PASS,prezc,1,1
+SUCCESS,,Redfish FRU ID 0 Board Part Number,PN-1000-02|PN-1000-01,PN-1000-01,prezc,1,1
+SUCCESS,,Smart Check HDD Found,,,prezc,1,1
+SUCCESS,,NVMe Critical Warning,pass,pass,prezc,1,1
+SUCCESS,,NVMe Error Check,pass,pass,prezc,1,1
+SUCCESS,,Overall Drive Quantity,5,5,prezc,1,1
+SUCCESS,,Overall Uncorrected Errors Test,pass,pass,prezc,1,1
+SUCCESS,,Overall Drive Count,4 DRIVEMODEL-A FW01;1 DRIVEMODEL-B FW02;,4 DRIVEMODEL-A FW01;1 DRIVEMODEL-B FW02;,prezc,1,1
+SUCCESS,,Redfish DIMM CorrectableECCErrorCount,PASS,PASS,prezc,1,1
+SUCCESS,,Redfish DIMM Status Health/State,PASS,PASS,prezc,1,1
+SUCCESS,,AMD GPU Count,4,4,prezc,1,1
+SUCCESS,,AMD GPU Link Speed,"Speed 32GT/s, Width x16; Speed 32GT/s, Width x16","Speed 32GT/s, Width x16; Speed 32GT/s, Width x16",prezc,1,1
+SUCCESS,,Redfish BMC Firmware Version,9.9.9,9.9.9,prezc,1,1
+SUCCESS,,Redfish Managers AMC Status Health,OK,OK,prezc,1,1
+SUCCESS,,amdxio xgmi linkstatus 0.0.G2 -> 7.0.G2_B1_3 Speed/Width,Speed 64 GT/s Width x16,Speed 64 GT/s Width x16,prezc,1,1
+SUCCESS,,nicctl [0] firmware_version,1.0.0-E-1,1.0.0-E-1,prezc,1,1
+SUCCESS,,Redfish SDR [PDB_L] FAN0_INLET_RPM FAN RPM Check,PASS,PASS,prezc,1,1
+SUCCESS,,Redfish SDR [Instinct_EAM_0] EAM 0 GPU THERMAL SENSOR 0 Health,OK,OK,prezc,1,1
+SUCCESS,,P0 CHANNEL A,Vendor DIMMMODEL-X 64 GB 8000 MT/s,Vendor DIMMMODEL-X 64 GB 8000 MT/s,prezc,1,1
+SUCCESS,,Redfish DIMM P0_CHANNEL_A Status Health,OK,OK,prezc,1,1
+SUCCESS,,P0 CHANNEL B,Vendor DIMMMODEL-X 64 GB 8000 MT/s,Vendor DIMMMODEL-X 64 GB 8000 MT/s,prezc,1,1
+SUCCESS,,Redfish DIMM P0_CHANNEL_B Status Health,OK,OK,prezc,1,1
+SUCCESS,,P0 CHANNEL C,Vendor DIMMMODEL-X 64 GB 8000 MT/s,Vendor DIMMMODEL-X 64 GB 8000 MT/s,prezc,1,1
+SUCCESS,,Redfish DIMM P0_CHANNEL_C Status Health,OK,OK,prezc,1,1
+SUCCESS,,P0 CHANNEL D,Vendor DIMMMODEL-X 64 GB 8000 MT/s,Vendor DIMMMODEL-X 64 GB 8000 MT/s,prezc,1,1
+SUCCESS,,Redfish DIMM P0_CHANNEL_D Status Health,OK,OK,prezc,1,1
+SUCCESS,,P0 CHANNEL E,Vendor DIMMMODEL-X 64 GB 8000 MT/s,Vendor DIMMMODEL-X 64 GB 8000 MT/s,prezc,1,1
+SUCCESS,,Redfish DIMM P0_CHANNEL_E Status Health,OK,OK,prezc,1,1
+SUCCESS,,P0 CHANNEL F,Vendor DIMMMODEL-X 64 GB 8000 MT/s,Vendor DIMMMODEL-X 64 GB 8000 MT/s,prezc,1,1
+SUCCESS,,Redfish DIMM P0_CHANNEL_F Status Health,OK,OK,prezc,1,1
+SUCCESS,,P0 CHANNEL G,Vendor DIMMMODEL-X 64 GB 8000 MT/s,Vendor DIMMMODEL-X 64 GB 8000 MT/s,prezc,1,1
+SUCCESS,,Redfish DIMM P0_CHANNEL_G Status Health,OK,OK,prezc,1,1
+SUCCESS,,P0 CHANNEL H,Vendor DIMMMODEL-X 64 GB 8000 MT/s,Vendor DIMMMODEL-X 64 GB 8000 MT/s,prezc,1,1
+SUCCESS,,Redfish DIMM P0_CHANNEL_H Status Health,OK,OK,prezc,1,1
+SUCCESS,,BDF Device Name 0009.10.00.0,0009.10.00.0 Ethernet controller. Example DSC Ethernet Controller,0009.10.00.0 Ethernet controller. Example DSC Ethernet Controller,prezc,1,1
+SUCCESS,,BDF Device Speed/Width 0009.10.00.0,"Speed 64GT/s, Width x8","Speed 64GT/s, Width x8",prezc,1,1
+SUCCESS,,BDF Device Name 0009.11.00.0,0009.11.00.0 Ethernet controller. Example DSC Ethernet Controller,0009.11.00.0 Ethernet controller. Example DSC Ethernet Controller,prezc,1,1
+SUCCESS,,BDF Device Speed/Width 0009.11.00.0,"Speed 64GT/s, Width x8","Speed 64GT/s, Width x8",prezc,1,1
+SUCCESS,,BDF Device Name 0009.12.00.0,0009.12.00.0 Ethernet controller. Example DSC Ethernet Controller,0009.12.00.0 Ethernet controller. Example DSC Ethernet Controller,prezc,1,1
+SUCCESS,,BDF Device Speed/Width 0009.12.00.0,"Speed 64GT/s, Width x8","Speed 64GT/s, Width x8",prezc,1,1
+SUCCESS,,BDF Device Name 0009.12.00.1,0009.12.00.1 Ethernet controller. Example DSC Ethernet Controller,0009.12.00.1 Ethernet controller. Example DSC Ethernet Controller,prezc,1,1
+SUCCESS,,BDF Device Speed/Width 0009.12.00.1,"Speed 64GT/s, Width x8","Speed 64GT/s, Width x8",prezc,1,1
+SUCCESS,,Pensando BDF 0009.10.00.0 Link Speed/Width,"Speed 64GT/s, Width x8","Speed 64GT/s, Width x8",prezc,1,1

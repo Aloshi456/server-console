@@ -58,7 +58,28 @@ SCAN_DIR="$W/scan"
 AINIC_EXPECTED=8
 NVME_EXPECTED=8
 EOF
+cat > "$W/sctl/sctl3.env" <<EOF
+. "$W/sctl/sctl.env"
+LOG_DIRS="/os/logs /os/zc/"
+EOF
+cat > "$W/sctl/sctl4.env" <<EOF
+. "$W/sctl/sctl.env"
+LOG_DIRS="/os/logs /os/*"
+EOF
 chmod 600 "$W/sctl/"*.env
+# The server OS's test logs for "sctl logs": the ssh stub runs those commands here, /os/... = $W/os/...
+mkdir -p "$W/os/logs/ZT25411_gpu_stress_old.log" "$W/os/zc" "$W/os/logsX" "$W/os/secret" && cd "$W/os" && {
+  printf 'GPU stress\nRESULT: PASS\n' > logs/ZT25411_gpu_stress_PASS_20261201.log; touch -d '2026-12-01' logs/ZT25411_gpu_stress_PASS_20261201.log
+  printf 'GPU stress\nGPU3 ECC error\nRESULT: FAIL\n' > logs/ZT25411_gpu_stress_FAIL_20261215.log; touch -d '2026-12-15' logs/ZT25411_gpu_stress_FAIL_20261215.log
+  printf 'GPU stress\n(interrupted)\n' > logs/ZT25411_gpu_stress_20261210.log; touch -d '2026-12-10' logs/ZT25411_gpu_stress_20261210.log
+  printf 'other server\n' > logs/ZT25412_gpu_stress_PASS_20261220.log; touch -d '2026-12-20' logs/ZT25412_gpu_stress_PASS_20261220.log
+  touch -d '2026-12-30' logs/ZT25411_gpu_stress_old.log                         # a folder that matches the pattern
+  printf 'zc report\n' > zc/ZT25411_ZC_Report_prezc_PASS.csv; printf 'not a log dir\n' > logsX/ZT25411_x.log
+  printf 'root:SECRET-HASH:19000\n' > secret/shadow
+  # links: one that stays in LOG_DIRS, one that leads out (only where real symlinks can be made: on Windows needs Developer Mode)
+  MSYS=winsymlinks:nativestrict ln -s ZT25411_gpu_stress_FAIL_20261215.log logs/ZT25411_in_link.log && MSYS=winsymlinks:nativestrict ln -s ../secret/shadow logs/ZT25411_evil.log \
+    && MSYS=winsymlinks:nativestrict ln -s ../secret logs/ZT25411_evildir && [ -L logs/ZT25411_evil.log ] && touch "$W/link_ok"; } >/dev/null 2>&1
+cd "$W"
 # ---- stubs. Each writes its arguments to $SCTL_CALLS, so a test can check what was really sent
 cat > "$W/bin/ipmitool" <<'EOF'
 #!/usr/bin/env bash
@@ -101,6 +122,7 @@ case "$*" in
   *@10.20.1.96\ *"uname -r"*"modinfo"*"rocm"*) echo "6.8.0-45|-|6.4.1|25.1.0"; exit;;          # no amdgpu driver
 esac
 case "$c" in
+  *"/os/"*) cd "$(dirname "$0")/.." && bash -c "${c//\/os\//os/}" | sed 's|^os/|/os/|'; exit "${PIPESTATUS[0]}";;   # sctl logs: the fake log folders in work/os
   *"uname -r"*"modinfo"*"rocm"*) echo "6.8.0-45|6.10.5|6.4.1|25.1.0";;
   *"lspci -nn -d 1dd8"*) printf 'PCI devices:\n41:00.0 Ethernet controller [0200]: Pensando Systems DSC Ethernet Controller [1dd8:1002]\nc1:00.0 Ethernet controller [0200]: Pensando Systems DSC Ethernet Controller [1dd8:1002]\n\nNetwork ports (ionic driver):\n  enp65s0np0   up     version: 25.1.0 firmware-version: 1.2.3\n';;
   *"nvme list"*) printf 'Node  SN  Model\n/dev/nvme0n1  S1  SAMSUNG MZ\n/dev/nvme1n1  S2  SAMSUNG MZ\n';;

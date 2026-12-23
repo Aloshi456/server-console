@@ -1378,6 +1378,82 @@
         "_log_command_help": "Must print the log of the LATEST test run only: the outcome is decided by comparing this log with the previous one.",
         "timeout": 1800,
         "_timeout_help": "Seconds. One real validation run took 875, so leave room."
+      },
+      {
+        "id": "fwprep-helios-r",
+        "label": "Server FW Prep (Helios-R)",
+        "description": "EXAMPLE - reads the newest linux_firmware_update_outband log of the server.",
+        "target": {
+          "label": "Server serial",
+          "pattern": "^[0-9]{12}$",
+          "hint": "Scan the server's serial (12 digits)"
+        },
+        "test_command": "true",
+        "log_find": {
+          "list": "~/sctl/sctl logs {target} list /EXAMPLE/fwprep/logs/{target}_linux_firmware_update_outband_*.log",
+          "read": "~/sctl/sctl logs {target} cat {file}",
+          "result_in_name": false,
+          "new_file": false
+        },
+        "_log_find_help": "EXAMPLE folder - put the real one. list prints the unit's log files (newest first is fine, the time in the name decides), read prints one. result_in_name: PASS/FAIL is in the file name, and a name without it means the run was interrupted. new_file false: the test is run at the station, this only reads the newest result; true: test_command runs the test and must write a new log.",
+        "timeout": 120
+      },
+      {
+        "id": "fwprep-helios-m",
+        "label": "Server FW Prep (Helios-M)",
+        "description": "EXAMPLE - reads the newest Helios-M_OOB_Update log of the server.",
+        "target": {
+          "label": "Server serial",
+          "pattern": "^[0-9]{12}$",
+          "hint": "Scan the server's serial (12 digits)"
+        },
+        "test_command": "true",
+        "log_find": {
+          "list": "~/sctl/sctl logs {target} list /EXAMPLE/fwprep/logs/{target}_Helios-M_OOB_Update_*.log",
+          "read": "~/sctl/sctl logs {target} cat {file}",
+          "result_in_name": false,
+          "new_file": false
+        },
+        "_log_find_help": "EXAMPLE folder - put the real one. list prints the unit's log files (newest first is fine, the time in the name decides), read prints one. result_in_name: PASS/FAIL is in the file name, and a name without it means the run was interrupted. new_file false: the test is run at the station, this only reads the newest result; true: test_command runs the test and must write a new log.",
+        "timeout": 120
+      },
+      {
+        "id": "pre-zconform",
+        "label": "Pre ZConform",
+        "description": "EXAMPLE - reads the newest pre-ZConform report of the server.",
+        "target": {
+          "label": "Server serial",
+          "pattern": "^[0-9]{12}$",
+          "hint": "Scan the server's serial (12 digits)"
+        },
+        "test_command": "true",
+        "log_find": {
+          "list": "~/sctl/sctl logs {target} list /EXAMPLE/zc/reports/{target}_ZC_Report_prezc_*.csv",
+          "read": "~/sctl/sctl logs {target} cat {file}",
+          "result_in_name": true,
+          "new_file": false
+        },
+        "_log_find_help": "EXAMPLE folder - put the real one. list prints the unit's log files (newest first is fine, the time in the name decides), read prints one. result_in_name: PASS/FAIL is in the file name, and a name without it means the run was interrupted. new_file false: the test is run at the station, this only reads the newest result; true: test_command runs the test and must write a new log.",
+        "timeout": 120
+      },
+      {
+        "id": "nc-gpu",
+        "label": "NC GPU stress",
+        "description": "Reads the newest ANC GPU stress summary of the server.",
+        "target": {
+          "label": "Server serial",
+          "pattern": "^[0-9]{12}$",
+          "hint": "Scan the server's serial (12 digits)"
+        },
+        "test_command": "true",
+        "log_find": {
+          "list": "~/sctl/sctl logs {target} list /root/anc-gpu-stress/logs/{target}_anc-gpu_stress_summary_result_*.log",
+          "read": "~/sctl/sctl logs {target} cat {file}",
+          "result_in_name": true,
+          "new_file": false
+        },
+        "_log_find_help": "EXAMPLE folder - put the real one. list prints the unit's log files (newest first is fine, the time in the name decides), read prints one. result_in_name: PASS/FAIL is in the file name, and a name without it means the run was interrupted. new_file false: the test is run at the station, this only reads the newest result; true: test_command runs the test and must write a new log.",
+        "timeout": 120
       }
     ],
     "actions": {
@@ -1559,6 +1635,109 @@
       }
     ],
     "_failure_rules_help": "EXAMPLE - check these with your engineers. When a check of the validation test fails, the first entry with one of its \"words\" in the name of the check is shown to the technician, with its \"steps\" (ids of the actions above) marked as suggested. Nothing is ticked automatically.",
+    "log_formats": [
+      {
+        "id": "helios-r-fwprep",
+        "label": "Server FW Prep, Helios-R (linux_firmware_update_outband)",
+        "file_name": "_linux_firmware_update_outband_",
+        "detect": "^\\s*Outband Firmware Update\\s*$",
+        "strip": [
+          "^\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d\\.\\d+ [+-]\\d\\d:\\d\\d \\| [A-Z]+ *\\| [\\w.<>-]+:[\\w<>]+:\\d+ - ?",
+          "^\\[\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d\\] \\[[A-Z]+\\] "
+        ],
+        "verdict": [
+          "^Final Status \\[(?P<result>PASS|FAIL)\\]",
+          "^Outband firmware update (?P<result>completed successfully|failed) for SN"
+        ],
+        "total": "^\\[AUTOMATION\\] VALIDATION: (?:ALL PASS|FAIL) Pass: \\[(?P<passed>\\d+)\\](?:, Fail: \\[(?P<failed>\\d+)\\], Missing: \\[(?P<missing>\\d+)\\])?",
+        "tables": [
+          {
+            "start": "^--- (?:FAILURE|MISSING)\\w* SUMMARY ---",
+            "skip": "^BMC IP\\s+\\|",
+            "row": "^\\S+\\s+\\|\\s+(?P<check>[A-Za-z0-9_.\\-]+)\\s+\\|\\s+(?P<found>.*?)\\s*(?:\\|\\s+(?P<expected>.*?))?\\s*$",
+            "expected_sep": ","
+          }
+        ],
+        "failures": [
+          {
+            "pattern": "^Script (?P<check>\\S+) returned with exit code (?P<code>[1-9]\\d*)\\.$",
+            "found": "exit code {code}"
+          }
+        ],
+        "where": "^Running script (?P<where>\\S+?)\\.?$"
+      },
+      {
+        "id": "helios-m-fwprep",
+        "label": "Server FW Prep, Helios-M (Helios-M_OOB_Update)",
+        "file_name": "_Helios-M_OOB_Update_",
+        "detect": "Script Name\\s*: Helios-M",
+        "strip": [
+          "^\\[\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d\\] "
+        ],
+        "verdict": [
+          "^Update Status\\s*: (?P<result>PASS|FAIL)\\w*\\s*$"
+        ],
+        "failures": [
+          {
+            "pattern": "^SCRIPT FAILED: (?P<check>.+?)(?: update)? failed: \\(?(?P<type>[A-Za-z_]\\w*)\\((?P<found>.*)$",
+            "key": "{check}: {type}"
+          },
+          {
+            "pattern": "^SCRIPT FAILED: (?P<check>.+?)(?: update)? failed: (?P<found>.*)$"
+          }
+        ],
+        "where": "^Starting\\s+: (?P<where>.+?)\\s*$"
+      },
+      {
+        "id": "zc-report",
+        "label": "ZConform report (ZC_Report CSV)",
+        "file_name": "_ZC_Report_",
+        "detect": "\\A\\W?status,optional,key,gold,config",
+        "csv": {
+          "header": "^\\W?status,optional,key,gold,config",
+          "status": "status",
+          "fail": [
+            "FAILED"
+          ],
+          "check": "key",
+          "found": "config",
+          "expected": "gold"
+        }
+      },
+      {
+        "id": "anc-stress",
+        "label": "NC tests: ANC stress summary (GPU / CPU / DIMM)",
+        "file_name": "_anc-\\w+_stress_summary_result",
+        "detect": "^\\[\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d\\] \\[INFO\\] ANC-[A-Z0-9]+ TEST SUITE\\s*$",
+        "strip": [
+          "^\\[\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d:\\d\\d\\] \\[[A-Z]+\\] "
+        ],
+        "verdict": [
+          "^- Test Result : (?P<result>PASSED|FAILED)\\s*$",
+          "^TEST \\[.+?\\] => (?P<result>PASSED|FAILED)",
+          "^Program exiting with return code \\w+ \\[(?P<result>\\d+)\\]"
+        ],
+        "pass_words": [
+          "passed",
+          "pass",
+          "0"
+        ],
+        "total": "^\\s*Items: (?P<total>\\d+) Total \\| (?P<passed>\\d+) PASSED, \\d+ COMPLETED, (?P<failed>\\d+) FAILED",
+        "failures": [
+          {
+            "pattern": "^  (?!PASSED|COMPLETED|NOT_RUN|RUNNING)(?P<state>[A-Z][A-Z_]+)\\s+i\\d{3} (?P<item>\\S+)\\s+(?P<device>\\S+)\\s+(?P<rc>ANC_\\w+)\\s*$",
+            "next": "(?i)^\\s*(?P<msg>.*?(?P<devs>\\b(?:cpu|gpu|nic|dimm|oam|nvme)\\d+\\b(?:\\s*,\\s*(?:cpu|gpu|nic|dimm|oam|nvme)\\d+\\b)*).*?)\\s*$",
+            "split": "devs",
+            "key": "{devs} {item}",
+            "found": "{state} {rc}: {msg}"
+          }
+        ],
+        "where": "^RUNNING\\s+i\\d{3} (?P<where>\\S+)"
+      }
+    ],
+    "_log_formats_help": "One block per kind of test log, so the Troubleshoot tab can read it: the first block whose \"detect\" matches the log is used. \"verdict\": patterns with a (?P<result>...) group, the first one found wins (PASS words: pass_words). No verdict = the run was interrupted, and it is not scored. \"failures\": one pattern per kind of failure line, (?P<check>...) or a \"key\" like \"{devs} {item}\" names the failure (that name is what rounds are compared by, so leave out times and measured values); \"next\" reads the line after it too, \"split\" makes one failure per item of a list. \"tables\": start/row/end of a failure table. \"csv\": a report with one row per check. \"strip\": prefixes taken off every line first (timestamps, levels). \"total\", \"where\" (the step a cut-off run stopped in), \"ignore\", \"normalize\" are optional. Try them on a folder of real logs with: run.bat --check-logs FOLDER",
+    "redact": [],
+    "_redact_help": "Logins in logs are masked before a log is saved or shown (curl -u user:pass, Password: [..], Authorization headers, sshpass). More patterns here; group 1 is the part that stays.",
     "feedback": {
       "required": true,
       "min_length": 10,

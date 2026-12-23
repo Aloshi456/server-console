@@ -1,0 +1,141 @@
+[2026-01-01 09:00:00] ====================================================================================================
+[2026-01-01 09:00:00] Script Name    : Helios-M OOB Updates via RSCM
+[2026-01-01 09:00:00] Script Version : 9.9.99
+[2026-01-01 09:00:00] Start Time     : 2026-01-01 09:00:00.100000
+[2026-01-01 09:00:00] RM IP          : 10.0.0.2
+[2026-01-01 09:00:00] RM Port        : 2
+[2026-01-01 09:00:00] Slot           : SLOT-02
+[2026-01-01 09:00:00] TFTP Server    : 10.0.0.9
+[2026-01-01 09:00:00] ====================================================================================================
+[2026-01-01 09:00:00] Gathering firmware configurations for RM IP 10.0.0.2 Port 2...
+[2026-01-01 09:00:10] Executing RM command: 'show system fru -i 2' to extract Board SN...
+[2026-01-01 09:00:30] RM FRU read failed or returned Exception. Attempting 'show system info' for BMC MAC...
+[2026-01-01 09:00:50] Successfully detected BMC MAC: 02:00:00:00:00:02
+[2026-01-01 09:00:50] Querying ServerInfo API using BMC MAC: 02:00:00:00:00:02
+[2026-01-01 09:00:50] ServerInfo Data - Model: EXAMPLE-MODEL GPU COMPUTE | SRCode: SR-00000-001 | SSCode/SKU: SS-00000-001A | SN: SN0000002 | Board SN: BSN0000002
+[2026-01-01 09:00:50] Local config not found. Fetching from ZConform database...
+[2026-01-01 09:00:50] Using configuration section: [EXAMPLE-MODEL GPU COMPUTE]
+[2026-01-01 09:00:50] 
+[2026-01-01 09:00:50] ========================================================================================================================
+[2026-01-01 09:00:50] Target Firmware Configuration Map
+[2026-01-01 09:00:50] ========================================================================================================================
+[2026-01-01 09:00:50] Component       | Version                        | File
+[2026-01-01 09:00:50] ------------------------------------------------------------------------------------------------------------------------
+[2026-01-01 09:00:50] Primary BMC     | BMC-FW.26.01.01-1              | BMC-FW.26.01.01-1.full.tar
+[2026-01-01 09:00:50] Secondary BMC   | BMC-FW.26.01.01-1              | BMC-FW.26.01.01-1.full.tar
+[2026-01-01 09:00:50] SCM CPLD        | 01.02.00                       | SCM_CPLD_v01.02.00.tar
+[2026-01-01 09:00:50] HPM CPLD        | 01.01.00                       | HPM_CPLD_v01.01.00.stp
+[2026-01-01 09:00:50] BIOS            | BIOS.0.1.01                    | BIOS.0.1.01.bin
+[2026-01-01 09:00:50] AMC (Pre-Prod)  | 1.1.1.1                        | AMC_pre_Prod.pldm
+[2026-01-01 09:00:50] AINIC (SUC)     | 1.1.1                          | ainic_fw_example.pldmfw
+[2026-01-01 09:00:50] ------------------------------------------------------------------------------------------------------------------------
+[2026-01-01 09:00:50] Castle Peak Targets:
+[2026-01-01 09:00:50]   TFTP Path: /EXAMPLE/CASTLE_PEAK_FW/CP_FW_01
+[2026-01-01 09:00:50]   - os         : 1000.01.01 (example)
+[2026-01-01 09:00:50]   - cmc        : 1.0.0rel
+[2026-01-01 09:00:50] ========================================================================================================================
+[2026-01-01 09:00:50] 
+[2026-01-01 09:00:50] Server SN discovered via ServerInfo: SN0000002. Local log file renamed.
+[2026-01-01 09:00:50] 
+[2026-01-01 09:00:50] Checking if SN is currently blocked...
+[2026-01-01 09:00:50] Locking SN to prevent duplicate updates...
+[2026-01-01 09:00:50] Successfully executed 'block' on SN [SN0000002]
+[2026-01-01 09:00:50] Checking ServerFWPrep (OOB Updates) flag status...
+[2026-01-01 09:00:50] ServerFWPrep (isserverfwprep) status: 0
+[2026-01-01 09:00:50] Posting 'running' status to MTT Dashboard...
+[2026-01-01 09:00:50] MTT Dashboard updated successfully: [RUNNING]
+[2026-01-01 09:00:50] Posting Checkpoint 5 (Start) to SFC API...
+[2026-01-01 09:00:50] Checkpoint 5 (Action 01) posted successfully.
+[2026-01-01 09:00:50] Establishing Master Serial Session to 10.0.0.2:2...
+[2026-01-01 09:00:50] Connecting to Rack Manager 10.0.0.2 (Attempt 1/15)
+[2026-01-01 09:00:52] Starting serial session on port 2...
+[2026-01-01 09:00:55] Detected active session prompt (admin@host-02:~$)...
+[2026-01-01 09:00:55] Escalating to root using 'su'...
+[2026-01-01 09:00:55] su attempt 1/10...
+[2026-01-01 09:00:57] Successfully logged into BMC serial console as root.
+[2026-01-01 09:00:57] === Checking BMC Time Synchronization ===
+[2026-01-01 09:00:57] CMD: timedatectl
+[2026-01-01 09:00:58] OUTPUT:
+Local time: Thu 2026-01-01 09:00:58 UTC
+           Universal time: Thu 2026-01-01 09:00:58 UTC
+                 RTC time: n/a
+                Time zone: UTC (UTC, +0000)
+System clock synchronized: no
+              NTP service: active
+          RTC in local TZ: no
+EXIT_CODE: 0
+[2026-01-01 09:00:58] Time drift calculated: 0 seconds.
+[2026-01-01 09:00:58] BMC Time Synchronization completed.
+[2026-01-01 09:00:58] 
+========================================================================================================================
+[2026-01-01 09:00:58] === Running Global Pre-Update Version Check ===
+[2026-01-01 09:00:58] ========================================================================================================================
+[2026-01-01 09:00:58] Note: Collecting Current FW Version for all components. This may take a few minutes...
+[2026-01-01 09:05:00] 
+========================================================================================================================
+[2026-01-01 09:05:00] Pre-Check Results Map
+[2026-01-01 09:05:00] ========================================================================================================================
+[2026-01-01 09:05:00] Component                 | Initial Version                          | Target Version                           | Action
+[2026-01-01 09:05:00] ------------------------------------------------------------------------------------------------------------------------
+[2026-01-01 09:05:00] Primary BMC               | BMC-FW.25.01.01-1                        | BMC-FW.26.01.01-1                        | UPDATE
+[2026-01-01 09:05:00] Secondary BMC             | BMC-FW.25.01.01-1                        | BMC-FW.26.01.01-1                        | UPDATE
+[2026-01-01 09:05:00] SCM CPLD                  | 01.01.00                                 | 01.02.00                                 | UPDATE
+[2026-01-01 09:05:00] HPM CPLD                  | 01.01.00                                 | 01.01.00                                 | SKIP
+[2026-01-01 09:05:00] BIOS                      | BIOS.0.0.99                              | BIOS.0.1.01                              | UPDATE
+[2026-01-01 09:05:00] AMC                       | UNREACHABLE                              | 1.1.1.1                                  | UPDATE
+[2026-01-01 09:05:00] AINIC LBB                 | UNREACHABLE                              | 1.1.1                                    | UPDATE
+[2026-01-01 09:05:00] AINIC LBB Vulcano #0      | UNREACHABLE                              | 1.1.1-a-1                                | 
+[2026-01-01 09:05:00] CP OS                     | UNREACHABLE                              | 1000.01.01 (example)                     | MISMATCH
+[2026-01-01 09:05:00] CP CMC                    | UNREACHABLE                              | 1.0.0rel                                 | MISMATCH
+[2026-01-01 09:05:00] ========================================================================================================================
+
+[2026-01-01 09:05:00] Skipping HPM CPLD sequence... (Already up-to-date)
+[2026-01-01 09:05:00] 
+Final Execution List: ['Primary BMC', 'Secondary BMC', 'SCM CPLD', 'BIOS', 'AMC', 'AINIC', 'Castle Peak']
+[2026-01-01 09:05:00] 
+[2026-01-01 09:05:00] --------------------------------------------------------------------------------
+[2026-01-01 09:05:00] Starting   : PRIMARY BMC
+[2026-01-01 09:05:00] Start Time : 2026-01-01 09:05:00.200000
+[2026-01-01 09:05:00] --------------------------------------------------------------------------------
+[2026-01-01 09:05:00] === Starting Primary BMC Update ===
+[2026-01-01 09:05:00] Current Version: BMC-FW.25.01.01-1 | Target: BMC-FW.26.01.01-1
+[2026-01-01 09:06:00] Step 1: 'BMC-FW.26.01.01-1.full.tar' already exists on Rack Manager and is stable (100000000 bytes). Skipping TFTP download.
+[2026-01-01 09:06:00] Push Attempt 1/3...
+[2026-01-01 09:07:00] File size verified successfully (100000000 bytes).
+[2026-01-01 09:07:01] MD5 checksum verified successfully (00000000000000000000000000000002).
+[2026-01-01 09:07:01] CMD: bios-updater -mode fwupdate -file /var/wcs/home/BMC-FW.26.01.01-1.full.tar -index 0
+[2026-01-01 09:07:01] OUTPUT:
+Processing blocks: 1/8 (12%)Processing blocks: 2/8 (25%)Processing blocks: 3/8 (37%)Processing blocks: 4/8 (50%)Processing blocks: 5/8 (62%)Processing blocks: 6/8 (75%)Processing blocks: 7/8 (87%)Processing blocks: 8/8 (100%)
+
+diff blocks: 4
+EXIT_CODE: 0
+[2026-01-01 09:10:00] Update successful. Rebooting BMC...
+[2026-01-01 09:10:00] Waiting 300 seconds for BMC to boot before reconnecting...
+[2026-01-01 09:15:00] Connecting to Rack Manager 10.0.0.2 (Attempt 1/15)
+[2026-01-01 09:15:03] Detected active session prompt (admin@host-02:~$)...
+[2026-01-01 09:15:05] Successfully logged into BMC serial console as root.
+[2026-01-01 09:15:05] CMD: ping -c 1 -w 5 10.0.0.7
+[2026-01-01 09:15:06] CMD FAILED: ping -c 1 -w 5 10.0.0.7
+EXIT_CODE: 1
+[2026-01-01 09:15:06] Interface OK but ping failed. Waiting...
+[2026-01-01 09:15:36] [PLDM] Jan 01 00:00:01 host-02 pldmd[1234]: [0;1;31m[0;1;39m[0;1;31mpassComponentTable: Failed to send or receive PLDM message[0m
+[2026-01-01 09:16:00] Verified New Primary BMC Version: BMC-FW.26.01.01-1
+[2026-01-01 09:16:00] Primary BMC Update Completed Successfully.
+[2026-01-01 09:19:00] --------------------------------------------------------------------------------
+[2026-01-01 09:19:00] Finished   : PRIMARY BMC
+[2026-01-01 09:19:00] End Time   : 2026-01-01 09:19:00.400000
+[2026-01-01 09:19:00] Duration   : 0:14:00.200000
+[2026-01-01 09:19:00] --------------------------------------------------------------------------------
+[2026-01-01 09:19:00] Resting 60 seconds to stabilize BMC before next update...
+[2026-01-01 09:20:00] 
+[2026-01-01 09:20:00] --------------------------------------------------------------------------------
+[2026-01-01 09:20:00] Starting   : SECONDARY BMC
+[2026-01-01 09:20:00] Start Time : 2026-01-01 09:20:00.500000
+[2026-01-01 09:20:00] --------------------------------------------------------------------------------
+[2026-01-01 09:20:00] === Starting Secondary BMC Update ===
+[2026-01-01 09:21:00] CMD: curl -s -k -u user:pass -H "Content-Type:application/json" https://10.0.0.3/redfish/v1/TaskService/Tasks/0
+[2026-01-01 09:21:30] Task 0 Progress: PercentComplete: 10 | TaskState: Running | TaskStatus: OK
+[2026-01-01 09:22:00] BMC update still in progress...
+[2026-01-01 09:22:30] Task 0 Progress: PercentComplete: 35 | TaskState: Running | TaskStatus: OK
+[2026-01-01 09:23:00] BMC update still in progress...
+Task 0 Progr

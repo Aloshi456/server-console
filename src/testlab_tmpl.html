@@ -135,6 +135,7 @@ table.t td{border-bottom:1px solid var(--line);padding:6px 10px;vertical-align:t
         <p>How each rack's test behaves in the Console's <b>Troubleshoot</b> tab (fail log → actions + feedback → new log → outcome).</p>
         <table class="t"><thead><tr><th>Rack</th><th>What the next test runs do</th></tr></thead><tbody id="smFaults"></tbody></table>
         <p style="margin-top:8px">Changing a rack starts its script again. Outcomes: same failure = Option 1, different failure = Option 2, pass = Option 3.</p>
+        <p id="smLogUnits" style="margin-top:8px"></p>
       </div>
       <div class="box"><h2>Jump-host helper (sctl)</h2>
         <p>The category buttons call <span class="mono">~/sctl/sctl</span>. This fake site has racks <span class="mono">RK25A01</span> and <span class="mono">RK25A02</span>: servers <span class="mono">ZT25A101</span>–<span class="mono">ZT25A118</span> and <span class="mono">ZT25A201</span>–<span class="mono">ZT25A218</span>, switch trays at slots 19–20.</p>
@@ -241,6 +242,7 @@ $("smTimeout").oninput = e => { lab.config.app = lab.config.app || {}; lab.confi
 $("smDrop").onclick = () => { backend.drop(); ui.refreshStatus(); };
 $("smReset").onclick = () => { sim.reset(); renderTree(); };  // also resets simulated hardware (power, firmware, BIOS)
 function renderFaults() {
+  $("smLogUnits").textContent = LAB_LOG_HELP + " Reset starts them again.";
   const tb = $("smFaults"); tb.innerHTML = "";
   for (let r = 1; r <= 8; r++) {
     const rack = "rack0" + r, tr = document.createElement("tr");
@@ -551,13 +553,13 @@ const TESTS = [
   ["Validation log: failed checks, suggestions, long logs", async () => {
     const t = DEFAULT_CONFIG.troubleshooting, mk = (fails, n) => { const L = []; for (let i = 0; i < 2600; i++) L.push("SUCCESS: EAM_" + i % 4 + " SENSOR " + i + " Error Count value [OK] matches expected [OK]"); const F = fails.map(x => "FAILED: " + x + " value [1.2] does not match expected [1.3|1.4]");
       return [L[0]].concat(F, L, F, ["Total: " + (2601 + F.length) + " Success: 2601 Failed: " + F.length, "--- Final Results ---", "VALIDATION Result   : " + (F.length ? "FAIL" : "PASS"), "Overall Result   : " + (F.length ? "FAIL" : "PASS"), "---------------------", "INFO: Total of " + n + " seconds elapsed"]).join("\n") + "\n"; };
-    const a = mk(["Redfish EROT_FW Version"], 875), r = SC.tsReport(a), kept = SC.tsTrim(t, a);
+    const a = mk(["Redfish EROT_FW Version"], 875), r = SC.tsReport(a, t), kept = SC.tsTrim(t, a);
     assert(r.failed.length === 1 && r.failed[0].expected === "1.3|1.4" && r.total[2] === 1 && r.verdict === "FAIL", JSON.stringify(r).slice(0, 200));
     assert(a.length > 120000 && kept.length <= 60000 && SC.tsTrim(t, kept) === kept, "kept " + kept.length);
     assert(SC.tsClassify(t, false, kept, mk(["Redfish EROT_FW Version"], 901)).outcome === "same", "same check again");
     const d = SC.tsClassify(t, false, kept, mk(["P0 CHANNEL C"], 1)); assert(d.outcome === "different" && d.gone[0] === "Redfish EROT_FW Version" && d.new[0] === "P0 CHANNEL C", JSON.stringify(d));
     assert(SC.tsRule(t, "P0 CHANNEL C").area === "Memory" && SC.tsRule(t, "Redfish EROT_FW Version").steps.length === 1 && SC.tsRule(t, "lsusb Count") === null, "rules");
-    assert(SC.tsReport("ERROR memtest FAIL: DIMM_A2") === null, "other logs");
+    assert(SC.tsReport("ERROR memtest FAIL: DIMM_A2", t) === null, "other logs");
     return "1 of 2,602 checks found; long logs compare correctly";
   }],
   ["Screen: Troubleshoot follows the flow (fail log → actions + feedback → new log → outcome)", async () => {
@@ -578,6 +580,70 @@ const TESTS = [
     assert(/Option 3/.test(R.tsInfo.textContent) && env.be.rounds.length === 1 && env.be.rounds[0].feedback === "Reseated DIMM_A2 firmly", R.tsInfo.textContent);
     const h = env.be.runs.filter(x => /Troubleshoot/.test(x.button)).pop(); assert(h.inputs.Feedback === "Reseated DIMM_A2 firmly" && /Reseat DIMM/.test(h.inputs["Hardware actions"]), "history: " + JSON.stringify(h.inputs));
     u.destroy(); return "fail log → 1 action + feedback unlocks → new log → Option 3 highlighted; feedback in History";
+  }],
+  ["Log formats: the shipped formats give the verdict of each kind of test log; a run cut off has none", async () => {
+    const t = DEFAULT_CONFIG.troubleshooting, s = new SimServer(), got = [];
+    for (const kind of ["anc", "hr", "hm", "zc"]) for (const step of [["F", kind === "anc" ? "gpu2 i004" : kind === "hr" ? "GPU_IFWI" : kind === "hm" ? "Primary BMC" : "dimm"], ["P"], ["CUT"]]) {
+      const [p, text] = labRun(kind, "100000000009", step, new Date(Date.UTC(2026, 11, 20, 6))).pop(), r = SC.tsReport(text, t), want = { F: "FAIL", P: "PASS", CUT: null }[step[0]];
+      assert(r && r.format && r.verdict === want && r.interrupted === (want === null), p + ": " + JSON.stringify(r).slice(0, 200)); got.push(r.format);
+    }
+    const r = SC.tsReport(labRun("anc", "100000000009", ["F", "gpu1 i001", "gpu3 i003"], new Date(Date.UTC(2026, 11, 20)))[1][1], t);
+    assert(JSON.stringify(r.failed.map(x => x.check)) === '["gpu1 xgmi_link_status","gpu3 pcie_link_status"]' && r.total[2] === 2, JSON.stringify(r.failed));
+    const cut = SC.tsReport(labRun("anc", "100000000009", ["CUT"], new Date())[0][1], t); assert(cut.where === "oblex_trad", "last step " + cut.where);
+    assert(SC.tsReport("ERROR memtest FAIL: DIMM_A2", t) === null, "other logs");
+    return [...new Set(got)].join(", ") + ": FAIL / PASS / interrupted (last step shown)";
+  }],
+  ["Troubleshoot: a scanned serial is accepted only when it matches the test's pattern", async () => {
+    const env = await makeEnv(); await env.login(); const c = await env.be.troubleConfig(), nc = c.tests.find(x => x.id === "nc-gpu");
+    assert(nc && nc.target_pattern === "^[0-9]{12}$" && nc.reads_log_file && nc.target_hint, JSON.stringify(nc));
+    for (const bad of ["12345678901", "1234567890123", "10000000000a", "100000000001;ls", ""]) { let m = ""; try { await env.be.troubleCase("nc-gpu", bad); } catch (e) { m = e.message; } assert(/listed units/.test(m), bad + " accepted"); }
+    const v = await env.be.troubleCase("nc-gpu", "100000000001"); assert(v.status === "none" && v.target === "100000000001", JSON.stringify(v).slice(0, 200));
+    const r = await env.be.runSync("~/sctl/sctl logs 100000000001 list /root/anc-gpu-stress/logs/100000000001_anc-gpu_stress_summary_result_*.log", 10);
+    assert(r.code === 0 && /_FAIL_2026-12-20_060700\.log\n/.test(r.out.split("\n")[0] + "\n"), "sctl logs list: " + r.out);
+    const r2 = await env.be.runSync("~/sctl/sctl logs 100000000001 cat /etc/passwd", 10); assert(r2.code === 2, "a file outside LOG_DIRS was read");
+    return "5 bad values refused; 100000000001 accepted; sctl logs lists newest first and stays in LOG_DIRS";
+  }],
+  ["Troubleshoot (log file): FAIL opens a case, the same failure again = Option 1, then a pass = Option 3", async () => {
+    const env = await makeEnv(); await env.login(); let out = "";
+    const run = async d => { out = ""; const j = await env.be.troubleTest("nc-gpu", "100000000001", x => (out += x), "Ana", d); return j.done; };
+    let r = await run(); assert(r.case.status === "open" && /_FAIL_2026-12-20_060700\.log/.test(r.case.log_file) && r.case.report.format === "anc-stress" && r.case.report.failed.length === 2, JSON.stringify(r.case).slice(0, 300));
+    assert(/2 of 5 checks failed/.test(out) && /gpu2 oblex_trad/.test(out), out.slice(-400));
+    r = await run(DRAFT); assert(r.outcome === "same" && r.case.round === 2 && /080700/.test(r.case.log_file), JSON.stringify(r).slice(0, 200));
+    r = await run(DRAFT); assert(r.outcome === "resolved" && r.case.status === "none", JSON.stringify(r).slice(0, 200));
+    assert(env.be.rounds.map(x => x.log_file.split("/").pop().slice(13)).join() === "anc-gpu_stress_summary_result_FAIL_2026-12-20_080700.log,anc-gpu_stress_summary_result_PASS_2026-12-20_100700.log", env.be.rounds.map(x => x.log_file).join());
+    return "Option 1 → Option 3, each round with the file it read";
+  }],
+  ["Troubleshoot (log file): an interrupted run is not scored; no new run is refused", async () => {
+    const env = await makeEnv(); await env.login(); let out = "";
+    const run = async (sn, test, d) => { out = ""; const j = await env.be.troubleTest(test || "nc-gpu", sn, x => (out += x), "Ana", d); return j.done; };
+    await run("100000000002"); let r = await run("100000000002", null, DRAFT);
+    assert(r.interrupted && /not scored/.test(r.error + out) && /last step: oblex_trad/.test(out) && !env.be.rounds.length, r.error + " " + out.slice(-300));
+    assert(env.be.audit.some(e => e.event === "CASE_INTERRUPTED"), "not audited");
+    r = await run("100000000002", null, DRAFT); assert(r.outcome === "different" && r.case.rounds[0].new.includes("gpu3 pcie_link_status"), JSON.stringify(r).slice(0, 300));
+    await run("100000000002", "fwprep-helios-r"); r = await run("100000000002", "fwprep-helios-r"); assert(r.case.status === "open" && r.case.report.failed[0].check === "PLDM_BUNDLE", "after a stopped run: " + JSON.stringify(r).slice(0, 200));     // its first run stopped in amc.sh
+    await run("100000000004", "pre-zconform"); r = await run("100000000004", "pre-zconform", DRAFT);
+    assert(/no new log/.test(r.error) && /already scored/.test(out) && env.be.rounds.length === 1, r.error + " " + out.slice(-200));
+    return "interrupted run not scored, the next one is (Option 2); the same file twice refused";
+  }],
+  ["Troubleshoot (log file): the name says PASS but the log says FAIL = FAIL, with a warning", async () => {
+    const env = await makeEnv(); await env.login(); let out = ""; const j = await env.be.troubleTest("nc-gpu", "100000000003", x => (out += x), "Ana"); const r = await j.done;
+    assert(!r.passed && r.case.status === "open" && /file name says PASS, but the log says FAIL/.test(out) && env.be.audit.some(e => e.event === "LOG_DISAGREES"), out.slice(-300));
+    let o2 = ""; const j2 = await env.be.troubleTest("nc-gpu", "123456789012", x => (o2 += x), "Ana"); const r2 = await j2.done;
+    assert(/No log file was found/.test(r2.error) && !env.be.cases.some(c => c.target === "123456789012"), r2.error);
+    return "counted as FAIL (case opened) and audited; a serial without logs records nothing";
+  }],
+  ["Screen: Troubleshoot takes a scanned serial and shows the file and its format", async () => {
+    const env = await makeEnv(); await env.login(); const host = $("offscreen"); host.innerHTML = '<div style="height:760px"></div>';
+    try { localStorage.setItem("sc.selftest", "Ana"); } catch (e) {}
+    const u = ConsoleUI(host.firstChild, env.be, { pollMs: 0, storeKey: "sc.selftest" }); await u.ready; const R = u.el;
+    u.showTab("trouble"); await until(() => u.tsState.cfg && u.tsState.cfg.tests.length && u.tsState.view, 3000, "tests loaded"); await wait(100);
+    R.tsTest.value = "nc-gpu"; R.tsTest.dispatchEvent(new Event("change")); await wait(150);
+    assert(R.tsTarget.tagName === "INPUT" && R.tsRun.disabled, "no text box for the serial");
+    R.tsTarget.value = "12345"; R.tsTarget.dispatchEvent(new Event("change")); await wait(100); assert(R.tsRun.disabled && /not a valid/.test(R.tsLock.textContent), R.tsLock.textContent);
+    R.tsTarget.value = " 100000000001 "; R.tsTarget.dispatchEvent(new Event("change")); await wait(150); assert(!R.tsRun.disabled, "valid serial still locked: " + R.tsLock.textContent);
+    R.tsRun.click(); await until(() => u.tsState.view && u.tsState.view.status === "open" && !u.tsState.running, 4000, "case opened");
+    assert(/File: 100000000001_anc-gpu_stress_summary_result_FAIL_/.test(R.tsLogInfo.textContent) && /Read as: NC tests/.test(R.tsLogInfo.textContent) && /gpu2 oblex_trad/.test(R.tsFind.textContent), R.tsLogInfo.textContent + " | " + R.tsFind.textContent);
+    u.destroy(); return R.tsLogInfo.textContent.slice(0, 120);
   }],
   ["Screen: pick technician, click a button, see output", async () => {
     const env = await makeEnv(); const host = $("offscreen"); host.innerHTML = '<div style="height:760px"></div>';

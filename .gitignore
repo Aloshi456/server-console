@@ -20,6 +20,8 @@ known_hosts*
 data/
 demo_data/
 *.log
+# ...except the made-up test logs (invented serials and values). Never put real logs here.
+!test/logs/*.log
 
 # Settings and history that build.bat sets aside during a build
 _keep/

@@ -15,6 +15,7 @@ Start:  python server_console.py          (or double-click ServerConsole.exe)
 Options: --config PATH   use another config file
          --no-browser    don't open the browser automatically
          --check         only check config.json and exit
+         --check-logs FOLDER [--details]   read every log in FOLDER with the log formats in config.json
 Hosted mode: --trust            log in once and confirm the identity of the gateway and server
              --import-pfx FILE  use the HTTPS certificate in a Windows .pfx file
              --make-cert        self-signed HTTPS certificate (2 years), when IT has none to give
@@ -54,7 +55,7 @@ except ImportError as _e:  # friendly message for the "plain python" route
     input("Press Enter to close...")
     sys.exit(1)
 
-APP_VERSION = "3.4"
+APP_VERSION = "3.5"
 
 
 def _base_dir():
@@ -620,8 +621,33 @@ def history_backup(path):
         src.close()
 
 
+# Test logs print logins, e.g. "curl -u admin:secret" or "RF Password: [secret]". They are masked before a log or an
+# output is stored or shown. Extra patterns: troubleshooting.redact in config.json (group 1 = the part that stays).
+REDACT_RE = [
+    (re.compile(r"((?:\s|^)(?:-[A-Za-z]*u|--user)[ =]?['\"]?)([^\s:'\"]+):([^\s'\"]+)"), r"\1\2:****"),     # curl -u, -ku, -gsku
+    (re.compile(r"(?i)\b((?:password|passwd|pwd)\s*[:=]\s*\[?['\"]?)([^\]\s'\",}]+)"), r"\1****"),
+    (re.compile(r"(?i)(authorization:\s*(?:basic|bearer)\s+)\S+"), r"\1****"),
+    (re.compile(r"(?i)(\bsshpass\s+-p\s*['\"]?|\bSSHPASS=['\"]?)[^\s'\"]+"), r"\1****"),
+    (re.compile(r"(?i)(\b[a-z][a-z0-9+.-]*://[^/\s:@]+:)[^@\s/]+@"), r"\1****@"),
+]
+
+
+def redact(text):
+    if not text:
+        return text or ""
+    for rx, to in REDACT_RE:
+        text = rx.sub(to, text)
+    extra = tcfg().get("redact") if isinstance(CFG, dict) else None
+    for p in extra if isinstance(extra, list) else []:
+        try:
+            text = re.sub(p, lambda m: (m.group(1) if m.re.groups else "") + "****", text)
+        except (re.error, TypeError, IndexError):
+            pass
+    return text
+
+
 def history_add(**r):
-    out = r.get("output") or ""
+    out = redact(r.get("output") or "")
     if len(out) > MAX_SAVED_OUTPUT:
         out = "[... first %d characters not saved ...]\n" % (len(out) - MAX_SAVED_OUTPUT) + out[-MAX_SAVED_OUTPUT:]
     try:
@@ -1876,10 +1902,22 @@ def ts_test(tid):
     return None
 
 
+TS_TARGET_SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
 def ts_target(test, value):
-    for o in _norm_options((test.get("target") or {}).get("options")):
+    """The unit picked from the list, or typed / scanned when the test has a "pattern" (e.g. a 12-digit serial)."""
+    tg = test.get("target") or {}
+    for o in _norm_options(tg.get("options")):
         if o["value"] == value:
             return o
+    pat = tg.get("pattern")
+    if isinstance(pat, str) and pat and TS_TARGET_SAFE.match(value or ""):
+        try:
+            if re.fullmatch(pat, value):
+                return {"value": value, "label": value}
+        except re.error:
+            pass
     return None
 
 
@@ -1945,12 +1983,311 @@ TS_RESULT_RE = re.compile(r"^(.+?) Result\s*: *(PASS|FAIL)\w*\s*$")
 TS_KEEP = 60000           # characters of a log kept with a case. The complete output is in History.
 
 
+# --------------------------------------------------------------------------- log formats
+# Every kind of test log is described in config.json (troubleshooting.log_formats), not in code: how to recognise it,
+# where its verdict is, which lines name a failure, and what to ignore. One engine reads them all, so a new kind of
+# log is a new block in config.json. Check a folder of real logs with --check-logs FOLDER.
+LOG_MATCH_MAX = 5000            # longer lines (progress bars, JSON dumps) are not matched against the rules
+LOG_PASS_WORDS = ["pass", "passed", "success", "successful", "ok", "all pass", "completed successfully", "y"]
+LOG_FAIL_WORDS = ["fail", "failed", "failure", "error", "errors", "n"]
+LOG_NOISE = [(re.compile(r"<[\w .]+ object at 0x[0-9a-fA-F]+>"), "<object>"),          # Python traceback addresses
+             (re.compile(r"\b0x[0-9a-fA-F]{9,}\b"), "<addr>"),                          # long pointers; short error codes stay
+             (re.compile(r"\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b"), "<MAC>"),
+             (re.compile(r"(?<![0-9])\d{4}-?\d\d-?\d\d[_T-]\d{6}(?![0-9])"), "<time>")]  # 2026-12-21_110843, 20261218_120647
+LOG_NAME_RESULT_RE = re.compile(r"_(PASS|FAIL)(?=[_.])", re.I)
+LOG_NAME_TIME_RE = re.compile(r"(\d{4})-?(\d\d)-?(\d\d)[_T-](\d{6})")
+TRIM_MARK = "[... "
+_fmt_cache = {}
+try:
+    csv.field_size_limit(2 ** 31 - 1)      # report cells can be long (device lists); the default limit is 128 KB
+except OverflowError:
+    pass
+
+
+def _fmt_rx(p, flags=0):
+    return re.compile(p, flags | re.M) if isinstance(p, str) and p else None
+
+
+def _fmt_compile(f):
+    """A log_formats entry from config.json, compiled. Raises re.error / KeyError / TypeError on a bad entry."""
+    fl = re.I if f.get("ignore_case") else 0
+
+    def rx(p):              # an optional pattern may be left out, but one that is there must be a non-empty text
+        if p is None:
+            return None
+        if not isinstance(p, str) or not p:
+            raise TypeError("a pattern is empty or not a text")
+        return _fmt_rx(p, fl)
+
+    def need(p):            # a pattern that must be there
+        if p is None:
+            raise TypeError("a pattern is missing")
+        return rx(p)
+
+    def rule(r):
+        r = {"pattern": r} if isinstance(r, str) else r
+        return {"rx": need(r["pattern"]), "next": rx(r.get("next")), "key": r.get("key", "{check}"), "split": r.get("split"),
+                "found": r.get("found", "{found}"), "expected": r.get("expected", "{expected}"), "sep": r.get("expected_sep")}
+    tables = []
+    for t in f.get("tables", []):
+        x = rule(t["row"] if isinstance(t["row"], dict) else {"pattern": t["row"], **{k: t[k] for k in ("key", "found", "expected", "expected_sep", "split") if k in t}})
+        x.update(start=need(t["start"]), end=need(t.get("end", r"^\s*-{5,}\s*$")), skip=rx(t.get("skip")))
+        tables.append(x)
+    csvc = f.get("csv")
+    return {"id": f["id"], "label": f.get("label", f["id"]), "detect": need(f["detect"]), "file_name": rx(f.get("file_name")),
+            "strip": [need(p) for p in f.get("strip", [])], "verdict": [need(p) for p in f.get("verdict", [])],
+            "pass": [w.lower() for w in f.get("pass_words", LOG_PASS_WORDS)], "fail": [w.lower() for w in f.get("fail_words", LOG_FAIL_WORDS)],
+            "failures": [rule(r) for r in f.get("failures", [])], "tables": tables, "total": rx(f.get("total")),
+            "where": rx(f.get("where")), "complete": rx(f.get("complete")), "ignore": [need(p) for p in f.get("ignore", [])],
+            "normalize": [need(p) for p in f.get("normalize", [])], "derive": bool(f.get("derive_verdict")) or bool(csvc),
+            "csv": csvc and {"header": need(csvc["header"]), "status": csvc.get("status", "status"),
+                             "fail": [str(v).upper() for v in csvc.get("fail", ["FAILED", "FAIL"])],
+                             "pass": [str(v).upper() for v in csvc.get("pass", ["SUCCESS", "PASS", "PASSED", "OK"])],
+                             "check": csvc.get("check", "key"), "found": csvc.get("found"), "expected": csvc.get("expected"),
+                             "sep": csvc.get("expected_sep")}}
+
+
+def log_formats():
+    """The compiled formats of the config in use (bad entries are reported by --check, and skipped here)."""
+    raw = tcfg().get("log_formats")
+    raw = raw if isinstance(raw, list) else []
+    key = id(raw), len(raw)
+    if key not in _fmt_cache:
+        out = []
+        for f in raw:
+            try:
+                out.append(_fmt_compile(f))
+            except (re.error, KeyError, TypeError, AttributeError):
+                pass
+        _fmt_cache.clear()
+        _fmt_cache[key] = out
+    return _fmt_cache[key]
+
+
+def log_format_for(log):
+    for f in log_formats():
+        if f["detect"] and f["detect"].search(log or ""):
+            return f
+    return None
+
+
+def _fill_key(tmpl, groups):
+    return re.sub(r"\{(\w+)\}", lambda m: str(groups.get(m.group(1)) or ""), tmpl)
+
+
+def _norm_key(f, s):
+    s = TS_TIME_RE.sub(" ", s)
+    for rx, to in LOG_NOISE:
+        s = rx.sub(to, s)
+    for rx in f["normalize"] if f else []:
+        s = rx.sub("", s)
+    return re.sub(r"\s+", " ", s).strip(" :-,")
+
+
+def _verdict_word(f, w):
+    w = re.sub(r"\s+", " ", str(w or "")).strip().lower()
+    return "PASS" if w in f["pass"] else "FAIL" if w in f["fail"] or w else None
+
+
+def _add_failure(f, rule, groups, out, seen):
+    groups = {k: v for k, v in groups.items() if v is not None}
+    groups.setdefault("check", groups.get("item", ""))
+    parts = [None]
+    if rule.get("split") and groups.get(rule["split"]):
+        parts = [p for p in re.split(r"[,;\s]+", groups[rule["split"]]) if p.strip(" .")] or [None]
+    for p in parts:
+        g = dict(groups)
+        if p is not None:
+            g[rule["split"]] = p.strip(" .")
+        key = _norm_key(f, _fill_key(rule["key"], g))
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        exp = _fill_key(rule["expected"], g)
+        if rule.get("sep"):
+            exp = "|".join(x.strip() for x in exp.split(rule["sep"]))
+        out.append({"check": key, "found": _fill_key(rule["found"], g).strip(), "expected": exp.strip()})
+
+
+def fmt_report(f, log):
+    """What a log of format f says, in the same shape as ts_report: failed checks, verdict, and whether it was cut off."""
+    text = clean(log or "").lstrip("\ufeff")
+    lines = text.split("\n")
+    failed, seen, keep, verdicts, total, where, bad_rows = [], set(), set(), {}, None, "", 0
+    if f["csv"]:
+        c = f["csv"]
+        hdr, ix = None, {}
+        for i, line in enumerate(lines):
+            if line.startswith(TRIM_MARK) or not line.strip():
+                continue
+            try:
+                row = next(csv.reader([line]), [])
+            except csv.Error:             # e.g. a cell longer than the csv module allows: a bad row, not a crash
+                row = None
+            if row is None:
+                if hdr is not None:
+                    bad_rows += 1
+                continue
+            if hdr is None:
+                if c["header"] and c["header"].search(line):
+                    hdr = [h.strip().lower() for h in row]
+                    ix = {h: n for n, h in enumerate(hdr)}
+                    keep.add(i)
+                continue
+            if len(row) != len(hdr):
+                bad_rows += 1
+                continue
+            col = lambda k: row[ix[k.lower()]] if k and k.lower() in ix else ""
+            st = col(c["status"]).strip().upper()
+            if st in c["fail"]:
+                keep.add(i)
+                _add_failure(f, {"key": "{check}", "found": "{found}", "expected": "{expected}", "sep": c["sep"]},
+                             {"check": col(c["check"]), "found": col(c["found"]), "expected": col(c["expected"])}, failed, seen)
+        complete = hdr is not None and not bad_rows and text.endswith("\n")    # a cut-off file ends mid-row
+    else:
+        table = None
+        for i, line in enumerate(lines):
+            if len(line) > LOG_MATCH_MAX or line.startswith(TRIM_MARK):
+                continue
+            s = line
+            for rx in f["strip"]:
+                s = rx.sub("", s, count=1)
+            if any(rx.search(s) for rx in f["ignore"]):
+                continue
+            if table:
+                if table["end"].search(s):
+                    table = None
+                    keep.add(i)
+                elif not (table["skip"] and table["skip"].search(s)) and table["rx"].search(s):
+                    keep.add(i)
+                    _add_failure(f, table, table["rx"].search(s).groupdict(), failed, seen)
+                continue
+            t = next((t for t in f["tables"] if t["start"].search(s)), None)
+            if t:
+                table = t
+                keep.add(i)
+                continue
+            for n, rx in enumerate(f["verdict"]):
+                m = rx.search(s)
+                if m:
+                    verdicts[n] = m.groupdict().get("result") or m.group(m.lastindex or 0)
+                    keep.add(i)
+            if f["total"]:
+                m = f["total"].search(s)
+                if m:
+                    g = {k: int(v) for k, v in m.groupdict().items() if v and v.isdigit()}
+                    bad = g.get("failed", 0) + g.get("missing", 0)
+                    total = [g.get("total", g.get("passed", 0) + bad), g.get("passed", g.get("total", 0) - bad), bad]
+                    keep.add(i)
+            if f["where"]:
+                m = f["where"].search(s)
+                if m:
+                    where = (m.groupdict().get("where") or m.group(0)).strip()
+                    keep.add(i)
+            for r in f["failures"]:
+                m = r["rx"].search(s)
+                if not m:
+                    continue
+                g = m.groupdict()
+                if r["next"] and i + 1 < len(lines):
+                    s2 = lines[i + 1]
+                    for rx in f["strip"]:
+                        s2 = rx.sub("", s2, count=1)
+                    m2 = r["next"].search(s2[:LOG_MATCH_MAX])
+                    if m2:
+                        g.update({k: v for k, v in m2.groupdict().items() if v is not None})
+                        keep.add(i + 1)
+                keep.add(i)
+                _add_failure(f, r, g, failed, seen)
+                break
+        complete = not f["complete"] or bool(f["complete"].search(text))
+    if f["detect"]:
+        m = f["detect"].search(text)
+        if m:
+            keep.add(text.count("\n", 0, m.start()))
+    word = next((verdicts[n] for n in sorted(verdicts)), None)
+    verdict = _verdict_word(f, word) if word is not None else None
+    if verdict is None and f["derive"]:
+        verdict = "FAIL" if failed else "PASS" if complete else None
+    elif verdict == "PASS" and failed:
+        verdict = "FAIL"          # a line says PASS, but a check failed: never call that a pass
+    return {"failed": failed, "parts": [], "errors": [], "total": total, "verdict": verdict, "scan_notes": 0,
+            "format": f["id"], "format_label": f["label"], "interrupted": verdict is None, "where": where,
+            "keep": sorted(keep), "bad_rows": bad_rows}
+
+
+def _name_template(name):
+    """A file name with its unit and time taken out, so names of one kind of log group together: <N>_anc-..._<time>.log"""
+    s = LOG_NAME_TIME_RE.sub("<time>", name)
+    s = re.sub(r"(?<![A-Za-z0-9])\d{6,}(?![0-9])", "<N>", s)
+    return LOG_NAME_RESULT_RE.sub("_<RESULT>", s)
+
+
+def check_logs(folder, details=False):
+    """--check-logs FOLDER: read every log in a folder (and below) with the log formats in config.json, and say what
+    each gives. For trying the formats on many real logs at once: nothing is sent anywhere or stored."""
+    if not os.path.isdir(folder):
+        print("No such folder:", folder)
+        return 2
+    rows, unknown, n = [], {}, {"files": 0, "known": 0, "pass": 0, "fail": 0, "interrupted": 0, "disagree": 0, "unknown": 0}
+    for d, _, fs in sorted(os.walk(folder)):
+        for fn in sorted(fs):
+            p = os.path.join(d, fn)
+            if os.path.getsize(p) > 50 * 2 ** 20:
+                continue
+            with open(p, encoding="utf-8", errors="replace", newline="") as fh:
+                log = fh.read()
+            n["files"] += 1
+            t0 = time.time()
+            rep = ts_report(log)
+            ms = (time.time() - t0) * 1000
+            named = LOG_NAME_RESULT_RE.search(fn)
+            name_res = named.group(1).upper() if named else ""
+            fmt = rep.get("format") if rep else None
+            if not fmt:
+                n["unknown"] += 1
+                unknown.setdefault(_name_template(fn), []).append(fn)
+                verdict = (rep or {}).get("verdict") or ""
+            else:
+                n["known"] += 1
+                verdict = rep["verdict"] or "INTERRUPTED"
+            key = "interrupted" if verdict == "INTERRUPTED" else verdict.lower() if verdict in ("PASS", "FAIL") else None
+            if key:
+                n[key] += 1
+            dis = bool(name_res and verdict in ("PASS", "FAIL") and name_res != verdict)
+            n["disagree"] += dis
+            checks = [x["check"] for x in (rep or {}).get("failed", [])] + list((rep or {}).get("parts", []))
+            rows.append((_name_template(fn), fmt or "UNKNOWN", name_res or "-", verdict or "-", "NO" if dis else "", len(checks),
+                         checks if details else checks[:2], ms, (rep or {}).get("where", "")))
+    w = max([len(r[0]) for r in rows] + [10])
+    print("\n%-*s  %-12s %-5s %-11s %-6s %s" % (w, "file (unit and time hidden)", "format", "name", "log says", "agree", "failed checks"))
+    for r in rows:
+        print("%-*s  %-12s %-5s %-11s %-6s %d %s%s%s" % (w, r[0], r[1][:12], r[2], r[3], r[4], r[5], "; ".join(r[6])[:160],
+                                                     "  (last step: %s)" % r[8] if r[3] == "INTERRUPTED" and r[8] else "",
+                                                     "  SLOW %.0f ms" % r[7] if r[7] > 1000 else ""))
+    print("\n%(files)d files: %(known)d read by a format (%(pass)d PASS, %(fail)d FAIL, %(interrupted)d interrupted), "
+          "%(unknown)d no format knows, %(disagree)d where the name and the log disagree." % n)
+    if unknown:
+        print("\nKinds of log no format knows yet (add a block to troubleshooting.log_formats in config.json for each):")
+        for k, v in sorted(unknown.items(), key=lambda x: -len(x[1])):
+            print("  %4d  %s" % (len(v), k))
+    return 0
+
+
 def ts_report(log):
+    """What a log says, or None when no format knows it. Formats from config.json first, then the built-in validation log."""
+    f = log_format_for(clean(log or "")) if log else None
+    if f:
+        return fmt_report(f, log)
+    return _validation_report(log)
+
+
+def _validation_report(log):
     """What a validation log says, or None for any other kind of log. Mirrors SC.tsReport."""
     checks, failed, parts, seen, total, verdict, final, errors, notes = 0, [], [], set(), None, None, False, [], 0
     for line in clean(log or "").splitlines():
         if line.startswith(("SUCCESS: ", "FAILED: ")):
-            m = TS_CHECK_RE.match(line)
+            m = TS_CHECK_RE.match(line) if len(line) <= LOG_MATCH_MAX else None
             checks += bool(m)
             if line.startswith("FAILED: ") and line not in seen:       # it is printed again in the summary
                 seen.add(line)
@@ -1991,10 +2328,26 @@ def ts_trim(log, keep=TS_KEEP):
     so they still compare as the same."""
     if len(log or "") <= keep:
         return log or ""
+    rep = ts_report(log)
+    if rep and rep.get("format"):          # a known format: keep the lines its rules use, so the cut log reads the same
+        text = clean(log)
+        tail = text[-(keep // 3):]
+        tail = tail[tail.find("\n") + 1:]
+        cut, head, size = len(text) - len(tail), [], 0
+        lines, pos = text.split("\n"), {}
+        at = 0
+        for n, line in enumerate(lines):
+            pos[n] = at
+            at += len(line) + 1
+        for n in rep["keep"]:
+            if pos[n] < cut and size + len(lines[n]) < keep * 2 // 3 - 200:
+                head.append(lines[n][:LOG_MATCH_MAX])
+                size += len(head[-1]) + 1
+        return "\n".join(head) + "\n[... %d characters left out here, the complete output is in History ...]\n" % (cut - size) + tail
     tail = log[-(keep // 3):]
     tail = tail[tail.find("\n") + 1:]
     head, size, seen = [], 0, set()
-    plain, wanted = ts_report(log) is None, _sig_pattern()
+    plain, wanted = rep is None, _sig_pattern()
     for line in log[:len(log) - len(tail)].splitlines():
         if (wanted.search(line) if plain else line.startswith("FAILED:")) and line not in seen and size + len(line) < keep * 2 // 3 - 200:
             seen.add(line)
@@ -2047,6 +2400,8 @@ def ts_signature(log):
         if not keep.search(line):
             continue
         s = TS_TIME_RE.sub(" ", line)
+        for rx, to in LOG_NOISE:           # run stamps in file names, traceback addresses, MACs change every run
+            s = rx.sub(to, s)
         if ignore:
             s = ignore.sub(" ", s)
         s = re.sub(r"\s+", " ", TS_NUM_RE.sub("#", s)).strip().lower()
@@ -2096,8 +2451,48 @@ def validate_troubleshooting(cfg):
         if "timeout" in x and not (isinstance(x["timeout"], (int, float)) and not isinstance(x["timeout"], bool) and 0 <= x["timeout"] < 10 ** 7):
             errs.append(tl + ": timeout must be a number of seconds (0 = no limit).")
         tg = x.get("target")
-        if not isinstance(tg, dict) or not isinstance(tg.get("options"), list) or not tg.get("options"):
-            errs.append(tl + ': "target" needs an "options" list (the units a technician can pick, e.g. racks).')
+        if not isinstance(tg, dict) or not (isinstance(tg.get("options"), list) and tg.get("options") or tg.get("pattern")):
+            errs.append(tl + ': "target" needs an "options" list (the units a technician can pick, e.g. racks) or a "pattern" '
+                             '(units typed or scanned, e.g. "^[0-9]{12}$" for a serial).')
+        elif tg.get("pattern"):
+            try:
+                re.compile(tg["pattern"])
+            except (re.error, TypeError):
+                errs.append(tl + ': target "pattern" is not a valid regular expression.')
+        lf = x.get("log_find")
+        if lf is not None:
+            if not isinstance(lf, dict) or not isinstance(lf.get("list"), str) or not lf["list"].strip() \
+                    or not isinstance(lf.get("read", "cat {file}"), str) or "{file}" not in lf.get("read", "cat {file}"):
+                errs.append(tl + ': "log_find" needs "list" (a command that prints the log files, newest first) and '
+                                 '"read" (a command with {file}, e.g. "cat {file}").')
+    fmts = t.get("log_formats", [])
+    if not isinstance(fmts, list):
+        errs.append("troubleshooting.log_formats must be a list.")
+        fmts = []
+    fids = set()
+    for i, f in enumerate(fmts):
+        fl = "Log format %d" % (i + 1) + (' "%s"' % f.get("id") if isinstance(f, dict) and f.get("id") else "")
+        if not isinstance(f, dict) or not f.get("id") or not isinstance(f.get("detect"), str) or not f["detect"]:
+            errs.append(fl + ': needs "id" and "detect" (a regular expression that only this kind of log matches).')
+            continue
+        if f["id"] in fids:
+            errs.append(fl + ": duplicate id.")
+        fids.add(f["id"])
+        try:
+            _fmt_compile(f)
+        except re.error as e:
+            errs.append(fl + ": a regular expression is not valid (%s)." % e)
+        except (KeyError, TypeError, AttributeError) as e:
+            errs.append(fl + ": wrong shape (%s). See log_formats._help." % e)
+    if t.get("redact") is not None:
+        if not isinstance(t["redact"], list):
+            errs.append("troubleshooting.redact must be a list of regular expressions.")
+        else:
+            for p in t["redact"]:
+                try:
+                    re.compile(p)
+                except (re.error, TypeError):
+                    errs.append("troubleshooting.redact: %r is not a valid regular expression." % (p,))
     a = t.get("actions")
     if a is not None:
         if not isinstance(a, dict):
@@ -2170,7 +2565,9 @@ def ts_public():
     return {
         "tests": [{"id": x.get("id"), "label": x.get("label"), "description": x.get("description", ""),
                    "target_label": x["target"].get("label", "Unit"),
-                   "targets": _norm_options(x["target"].get("options"))} for x in ts_tests() if isinstance(x.get("target"), dict)],
+                   "targets": _norm_options(x["target"].get("options")),
+                   "target_pattern": x["target"].get("pattern") or "", "target_hint": x["target"].get("hint", ""),
+                   "reads_log_file": isinstance(x.get("log_find"), dict)} for x in ts_tests() if isinstance(x.get("target"), dict)],
         "actions": ts_actions(), "failure_rules": ts_rules(), "feedback": ts_feedback_cfg(), "max_rounds": ts_max_rounds(),
         "outcomes": TS_OUTCOMES, "engineers": [str(e) for e in ts_engineers()] + (["leads and admins"] if HOSTING else []),
     }
@@ -2186,6 +2583,42 @@ def ts_init():
         con.execute("""CREATE TABLE IF NOT EXISTS ts_rounds (
             id INTEGER PRIMARY KEY AUTOINCREMENT, case_id INTEGER, round INTEGER, technician TEXT, started TEXT, finished TEXT,
             software TEXT, hardware TEXT, feedback TEXT, outcome TEXT, gone TEXT, new TEXT, before_log TEXT, after_log TEXT)""")
+        for table, col in (("ts_cases", "current_file"), ("ts_rounds", "log_file")):     # v3.5: which log file was read
+            if col not in [r[1] for r in con.execute("PRAGMA table_info(%s)" % table)]:
+                con.execute("ALTER TABLE %s ADD COLUMN %s TEXT" % (table, col))
+
+
+def ts_report_public(log):
+    """What the page shows about a log: the failed checks and verdict, read by the format rules on the server."""
+    rep = ts_report(log) if log else None
+    if not rep:
+        return None
+    return {k: rep.get(k) for k in ("failed", "parts", "errors", "total", "verdict", "scan_notes", "format", "format_label", "where")}
+
+
+LOG_PATH_RE = re.compile(r"^[A-Za-z0-9._/~+-]+$")
+
+
+def ts_log_files(ssh, test, target, job=None):
+    """The log files of this unit, newest first: by the time in their names, else in the order the list command printed.
+    Returns (paths, exit code, output of the list command)."""
+    lf = test["log_find"]
+    code, out = run_sync(ssh, ts_fill(lf["list"], target), lf.get("timeout", 60), job)
+    if code is None:
+        raise ConnectionError("listing the logs did not finish")
+    paths = [p.strip() for p in clean(out).splitlines() if LOG_PATH_RE.match(p.strip()) and not p.strip().endswith("/")]
+    order = {p: n for n, p in enumerate(paths)}
+
+    def stamp(p):
+        m = LOG_NAME_TIME_RE.search(p.rsplit("/", 1)[-1])
+        return "".join(m.groups()) if m else ""
+    return sorted(dict.fromkeys(paths), key=lambda p: (stamp(p), -order[p]), reverse=True), code, out
+
+
+def ts_read_log_file(ssh, test, target, path, job=None):
+    lf = test["log_find"]
+    cmd = ts_fill(lf.get("read", "cat {file}"), target).replace("{file}", shlex.quote(path))
+    return run_sync(ssh, cmd, lf.get("timeout", 60), job)
 
 
 def ts_active_case(con, test_id, target):
@@ -2217,7 +2650,8 @@ def ts_view(con, test, target, case):
         lock = "Escalated to an engineer after %d rounds without a fix. Only an engineer can close this case." % len(rounds)
     v.update(case_id=case["id"], status=case["status"], round=case["round"], opened=case["opened"], opened_by=case["opened_by"],
              fail_log=case["current_log"] or "", first_log=case["first_log"] or "", rounds=rounds,
-             can_test=case["status"] == "open", lock_reason=lock)
+             can_test=case["status"] == "open", lock_reason=lock, report=ts_report_public(case["current_log"]),
+             log_file=(case.get("current_file") or "").rsplit("/", 1)[-1])
     return v
 
 
@@ -2340,8 +2774,16 @@ def _ts_test(body, test, target, tech, ssh, who, release):
     started = _now()
     cmd = ts_fill(test["test_command"], target)
     label = "Troubleshoot: " + test["label"]
+    lf = test.get("log_find") if isinstance(test.get("log_find"), dict) else None
+    before_file = None
+    if lf and lf.get("new_file", True):       # the newest log before the test: the one read after it must be another one
+        try:
+            files, _, _ = ts_log_files(ssh, test, target)
+            before_file = files[0] if files else ""
+        except (ConnectionError, paramiko.SSHException, OSError, EOFError):
+            before_file = None
 
-    def record(passed, log, say):
+    def record(passed, log, say, path=""):
         """Store the result. The text is collected in `say`: never wait for a browser while the database is locked."""
         with _db_lock, _db() as con:
             c = ts_active_case(con, test["id"], target["value"])
@@ -2349,16 +2791,16 @@ def _ts_test(body, test, target, tech, ssh, who, release):
                 if passed:
                     say.append("\n[PASSED]\n")
                     return {"passed": True, "case": ts_view(con, test, target, None)}
-                cur = con.execute("INSERT INTO ts_cases (test_id, test_label, target, target_label, status, round, opened, opened_by, first_log, current_log) "
-                                  "VALUES (?,?,?,?,?,?,?,?,?,?)", (test["id"], test["label"], target["value"], target["label"], "open", 1,
-                                                                   _now(), tech, ts_trim(log), ts_trim(log)))
+                cur = con.execute("INSERT INTO ts_cases (test_id, test_label, target, target_label, status, round, opened, opened_by, first_log, current_log, current_file) "
+                                  "VALUES (?,?,?,?,?,?,?,?,?,?,?)", (test["id"], test["label"], target["value"], target["label"], "open", 1,
+                                                                     _now(), tech, ts_trim(log), ts_trim(log), path))
                 audit("CASE_OPENED", ssh.target, test["label"], note="case #%d %s" % (cur.lastrowid, target["value"]), tech=tech, who=who)
                 say.append("\n[FAILED - case #%d opened. Tick the actions you take, write your feedback, then run the test again.]\n" % cur.lastrowid)
                 return {"passed": False, "case": ts_view(con, test, target, ts_active_case(con, test["id"], target["value"]))}
             outcome, ch = ts_classify(passed, c["current_log"], log)
-            con.execute("INSERT INTO ts_rounds (case_id, round, technician, started, finished, software, hardware, feedback, outcome, gone, new, before_log, after_log) "
-                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", (c["id"], c["round"], tech, started, _now(), json.dumps(sw), json.dumps(hw), feedback,
-                                                               outcome, json.dumps(ch["gone"]), json.dumps(ch["new"]), c["current_log"] or "", ts_trim(log)))
+            con.execute("INSERT INTO ts_rounds (case_id, round, technician, started, finished, software, hardware, feedback, outcome, gone, new, before_log, after_log, log_file) "
+                        "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (c["id"], c["round"], tech, started, _now(), json.dumps(sw), json.dumps(hw), feedback,
+                                                                 outcome, json.dumps(ch["gone"]), json.dumps(ch["new"]), c["current_log"] or "", ts_trim(log), path))
             audit("CASE_ROUND", ssh.target, test["label"], note="case #%d round %d: %s" % (c["id"], c["round"], outcome), tech=tech, who=who)
             say.append("\n[Round %d: %s]\n" % (c["round"], TS_OUTCOMES[outcome]))
             if outcome == "different":
@@ -2372,24 +2814,104 @@ def _ts_test(body, test, target, tech, ssh, who, release):
                 con.execute("UPDATE ts_cases SET status='resolved', closed=?, closed_by=? WHERE id=?", (_now(), tech, c["id"]))
                 say.append("[Case #%d resolved in round %d.]\n" % (c["id"], c["round"]))
             elif ts_max_rounds() and c["round"] >= ts_max_rounds():
-                con.execute("UPDATE ts_cases SET status='escalated', current_log=? WHERE id=?", (ts_trim(log), c["id"]))
+                con.execute("UPDATE ts_cases SET status='escalated', current_log=?, current_file=? WHERE id=?", (ts_trim(log), path, c["id"]))
                 audit("CASE_ESCALATED", ssh.target, test["label"], note="case #%d after %d rounds" % (c["id"], c["round"]), tech=tech, who=who)
                 say.append("[Not fixed after %d rounds. Case #%d is escalated: STOP and call an engineer.]\n" % (c["round"], c["id"]))
             else:
-                con.execute("UPDATE ts_cases SET round=?, current_log=? WHERE id=?", (c["round"] + 1, ts_trim(log), c["id"]))
+                con.execute("UPDATE ts_cases SET round=?, current_log=?, current_file=? WHERE id=?", (c["round"] + 1, ts_trim(log), path, c["id"]))
                 say.append("[Round %d: this new log is now the fail log. Tick what you do next and add feedback.]\n" % (c["round"] + 1))
             view = ts_view(con, test, target, ts_active_case(con, test["id"], target["value"]))   # resolved -> "none" + last case
         return {"passed": passed, "outcome": outcome, "case": view}
 
+    def nothing(why):
+        return "\n[%s Nothing was recorded. Your ticks and feedback are kept.]\n" % why
+
+    def after_log_file(job):
+        """log_find: the newest log file of the unit decides. PASS/FAIL in its name when the test writes it there
+        (no result in the name = the run was interrupted), else the verdict inside the log, read by its format."""
+        yield "\n----- newest log of %s -----\n" % target["label"]
+        try:
+            files, code, out = ts_log_files(ssh, test, target, job)
+        except (ConnectionError, paramiko.SSHException, OSError, EOFError) as e:
+            yield nothing("Could not list the logs (%s)." % e)
+            return {"error": "The logs could not be listed, so nothing was recorded"}
+        if job and job["stopped"]:
+            yield nothing("Stopped.")
+            return {}
+        if not files:
+            yield redact(clean(out))[-1500:]
+            if code:                      # NOT CONFIGURED (4), server OS unreachable (3), refused (2): say why, not "no log"
+                yield nothing("Could not list the logs of %s (exit code %d%s)." % (target["label"], code,
+                              {3: ": the server did not answer", 4: ": not set up yet"}.get(code, "")))
+                return {"error": "The logs could not be listed, so nothing was recorded"}
+            yield nothing("No log file was found for %s." % target["label"])
+            return {"error": "No log file was found, so nothing was recorded"}
+        path = files[0]
+        base = path.rsplit("/", 1)[-1]
+        if before_file is not None and path == before_file:
+            yield nothing("The test did not write a new log: the newest is still %s." % base)
+            return {"error": "The test did not write a new log, so nothing was recorded"}
+        if case and case["current_file"] and path == case["current_file"]:
+            yield nothing("%s is the log already scored in the last round: there is no new run to score." % base)
+            return {"error": "There is no new log, so nothing was recorded"}
+        yield base + "\n"
+        try:
+            code, log = ts_read_log_file(ssh, test, target, path, job)
+        except (ConnectionError, paramiko.SSHException, OSError, EOFError) as e:
+            code, log = None, str(e)
+        if code is None or code != 0:     # an error message is not a log: never score it
+            if code is not None and log.strip():
+                yield redact(clean(log))[-1500:] + "\n"
+            yield nothing("Could not read %s (%s)." % (base, "it took too long" if code is None else "exit code %d" % code))
+            return {"error": "The log could not be read, so nothing was recorded"}
+        log = redact(log)
+        yield log + ("" if log.endswith("\n") else "\n")
+        if job and job["stopped"]:
+            yield nothing("Stopped while the log was being read.")
+            return {}
+        rep = ts_report(log)
+        named = LOG_NAME_RESULT_RE.search(base)
+        where = rep.get("where") if rep else ""
+        if lf.get("result_in_name"):
+            verdict = named.group(1).upper() if named else None
+            if verdict and rep and rep.get("verdict") and rep["verdict"] != verdict:
+                yield "\n[CAREFUL: the file name says %s, but the log says %s. Counted as FAIL.]\n" % (verdict, rep["verdict"])
+                audit("LOG_DISAGREES", ssh.target, test["label"], note="%s: name %s, log %s" % (base, verdict, rep["verdict"]), tech=tech, who=who)
+                verdict = "FAIL"
+        elif rep and rep.get("format"):
+            verdict = rep["verdict"]
+        else:
+            verdict = named.group(1).upper() if named else (rep or {}).get("verdict")
+            if verdict is None:
+                yield nothing("No result could be read from %s: no log format in config.json (troubleshooting.log_formats) "
+                              "knows this kind of log, and its name has no PASS or FAIL." % base)
+                return {"error": "The result could not be read, so nothing was recorded"}
+        if verdict is None:
+            yield nothing("%s has no final result%s: the test did not finish (interrupted), so this run is not scored. Run it again."
+                          % (base, " (last step: %s)" % where if where else ""))
+            audit("CASE_INTERRUPTED", ssh.target, test["label"], note="%s %s" % (target["value"], base), tech=tech, who=who)
+            return {"error": "The test did not finish, so nothing was recorded", "interrupted": True}
+        passed = verdict == "PASS"
+        if rep and not passed:
+            yield ts_summary(rep)
+        if job and job["stopped"]:
+            yield nothing("Stopped.")
+            return {}
+        say = []
+        res = record(passed, log, say, path)
+        yield from say
+        return res
+
     def after(result, output, job):
-        def nothing(why):
-            return "\n[%s Nothing was recorded. Your ticks and feedback are kept.]\n" % why
         if result.get("stopped") or result.get("error") or result.get("exit") is None:
             yield nothing("The test did not finish.")
             return {}
         if result["exit"] in (126, 127):
             yield nothing("The test did not start: the server did not find the test command, or this login may not run it (exit code %d)." % result["exit"])
             return {"error": "The test did not start, so nothing was recorded"}
+        if lf:
+            res = yield from after_log_file(job)
+            return res
         passed, log, why = result["exit"] == 0, "", ""
         if test.get("log_command"):      # also after a pass: the log has the last word
             yield "\n----- log -----\n" if passed else "\n----- new log -----\n" if case else "\n----- fail log -----\n"
@@ -2402,6 +2924,7 @@ def _ts_test(body, test, target, tech, ssh, who, release):
                     why = "exit code %d" % code
             except (ConnectionError, paramiko.SSHException, OSError, EOFError) as e:
                 why = str(e)
+            log = redact(log)
             yield log + ("" if log.endswith("\n") or not log else "\n")
             if job["stopped"]:
                 yield nothing("Stopped while the log was being read.")
@@ -2416,6 +2939,11 @@ def _ts_test(body, test, target, tech, ssh, who, release):
                 yield nothing("This is exactly the log of the last run, with the same times: the test did not write a new one.")
                 return {"error": "The test did not write a new log, so nothing was recorded"}
         rep = ts_report(log or output)
+        if rep and rep.get("interrupted"):               # a known kind of log that stops before its verdict: a crash, a hang, Stop
+            yield nothing("The log stops before its final result%s: the test did not finish, so this run is not scored. Run it again."
+                          % (" (last step: %s)" % rep["where"] if rep.get("where") else ""))
+            audit("CASE_INTERRUPTED", ssh.target, test["label"], note=target["value"], tech=tech, who=who)
+            return {"error": "The test did not finish, so nothing was recorded", "interrupted": True}
         if passed and ts_failed(ts_report(output)):      # the test itself printed failures, e.g. a wrapper that always ends with exit code 0
             passed, log, rep = False, output, ts_report(output)
             yield "\n[The command ended normally, but its output says FAIL. Counted as failed.]\n"
@@ -3172,6 +3700,11 @@ def main(argv):
         print("Hosted mode does not start until config.json is fixed." if h else "The app will still open and show these errors.\n")
     for note in plain_values(CFG) if not CFG_ERRORS else []:
         print("  Note: " + note)
+    if "--check-logs" in argv:
+        if argv[-1] == "--check-logs":
+            print("Usage: --check-logs FOLDER [--details]")
+            return 2
+        return check_logs(argv[argv.index("--check-logs") + 1], "--details" in argv)
     if "--check" in argv:
         print("OK" if not CFG_ERRORS else "Config has errors.")
         return 0 if not CFG_ERRORS else 2

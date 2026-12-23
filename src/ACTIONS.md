@@ -74,6 +74,7 @@ Each of the 62 items from the old technician menu, the category button and actio
 | 60 | Firmware | asiccc tool - check FW / drivers | `sctl asiccc {servers}` | site tool per server | ASICCC_CMD |  |
 | 61 | Help & setup | Help: list all actions | `sctl help` | lists actions | — |  |
 |  | Help & setup | Check the helper setup | `sctl selftest` | checks tools, logins, folders, empty settings | — |  |
+|  | Troubleshoot tab (not a button) | Find / read a unit's test logs | `sctl logs {server} list {pattern}` · `sctl logs {server} cat {file}` | OS `ls -1t` (newest first) / `cat` of one file; only inside LOG_DIRS, links are followed and checked again | LOG_DIRS |  |
 
 `{server}` = serial, BMC IP or OS IP (looked up in the rack scans). `{servers}` = one or more, or `rack:<SN>`. `{shelf}` = `all` (default), or one power shelf of the rack: its number (1, 2, ... in slot order), serial or BMC IP. Exit codes: 0 OK · 1 a check found a problem · 2 bad input / not found · 3 BMC or host did not answer · 4 not configured. With many servers the exit code is the highest of them all.
 

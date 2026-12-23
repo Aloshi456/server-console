@@ -1,0 +1,149 @@
+================================================================================
+                         Outband Firmware Update
+                                  Wrapper
+================================================================================
+[2026-01-01 10:00:01] [INFO] Starting linux_update.sh
+[2026-01-01 10:00:01] [INFO] SN:       SN0000001
+[2026-01-01 10:00:01] [INFO] LOG_FILE: /tmp/linux_firmware_update/logs/SN0000001/SN0000001_linux_firmware_update_outband_2026-01-01_100000.log
+[2026-01-01 10:00:01] [INFO] Helper: host-01
+
+================================================================================
+POST DASHBOARD STATUS
+================================================================================
+
+[2026-01-01 10:00:01] [INFO] SN:       SN0000001
+[2026-01-01 10:00:01] [INFO] Status:   running
+[2026-01-01 10:00:01] [SUCCESS] dashboard.sh posted successfully
+
+================================================================================
+POST SFC STATUS
+================================================================================
+
+[2026-01-01 10:00:01] [INFO] SFC Payload: {"CheckPoint":"5","Action":"01","EventResult":"Y","EventDateTime":"2026-01-01 10:00:01","SerialNumber":"SN0000001","SourceProgram":"linux_update.sh","Message":"Helper host-01 started outband update"}
+[2026-01-01 10:00:01] [SUCCESS] SFC status posted successfully
+
+================================================================================
+CREATE update.info
+================================================================================
+
+[2026-01-01 10:00:02] [SUCCESS] Created update.info: /tmp/linux_firmware_update/runs/SN0000001/update.info
+[2026-01-01 10:00:02] [INFO] Preview:
+serialNo="SN0000001"
+sku="SS-TEST00001-001A"
+srCode="SR-TEST00001-001"
+model="TEST COMPUTE TRAY"
+mac1="020000000001"
+boardSN="BRD0000001"
+
+================================================================================
+RESOLVE BMC IP
+================================================================================
+
+[2026-01-01 10:00:02] [INFO] Target MAC: 02:00:00:00:00:01
+10.0.0.11 connected
+[2026-01-01 10:00:02] [SUCCESS] Resolved BMC IP: 10.0.0.11
+
+================================================================================
+SERVER POWER CONTROL
+================================================================================
+
+[2026-01-01 10:00:03] [INFO] Action: off
+[2026-01-01 10:00:03] [SUCCESS] Login successful using credentials: 'testuser'
+[2026-01-01 10:00:04] [SUCCESS] Server power action [off] completed using method [redfish]
+
+================================================================================
+RUN PACKAGE outband_updates/run.sh
+================================================================================
+
+[2026-01-01 10:00:04] [INFO] RUN_SCRIPT:  /data/firmware/linux_firmware_update/SR-TEST00001-001/outband_updates/run.sh
+
+[INFO] Verifying Redfish API credentials on 10.0.0.11
+[INFO] Attempting login with user: 'guest'
+[WARNING] Credential attempt 'guest' failed with HTTP Status: 401
+[SUCCESS] Login successful using credentials: 'testuser'
+2026-01-01 10:01:00.100 +00:00 | INFO     | _server_updates:run_json:201 - Running script bmc.sh.
+2026-01-01 10:01:00.200 +00:00 | WARNING  | _server_updates:run_json:205 - A device id for the device type mapping wasn't provided for this script in the JSON. Defaulting to '000'.
+2026-01-01 10:01:01.000 +00:00 | INFO     | _helper_functions:run_cmd:197 - [INFO] RF Password: [********]
+2026-01-01 10:01:02.000 +00:00 | INFO     | _helper_functions:run_cmd:197 - [WARNING] Firmware version does not match expected
+2026-01-01 10:01:02.100 +00:00 | INFO     | _helper_functions:run_cmd:197 - [WARNING] [Version Check] expected=[9.9.2] actual=[9.9.1] MISMATCH
+2026-01-01 10:01:02.200 +00:00 | INFO     | _helper_functions:run_cmd:197 - [WARNING] BMC does not match expected version: Starting BMC update now
+2026-01-01 10:03:00.000 +00:00 | ERROR    | _helper_functions:run_cmd:194 - [ERROR] Ping to 10.0.0.11 failed [Attempt 1/4]
+2026-01-01 10:03:30.000 +00:00 | SUCCESS  | _helper_functions:run_cmd:194 - [SUCCESS] Ping to 10.0.0.11 successful [Attempt 2/4]
+2026-01-01 10:04:00.000 +00:00 | SUCCESS  | _helper_functions:run_cmd:194 - [SUCCESS] Firmware matches expected version
+2026-01-01 10:04:00.100 +00:00 | INFO     | _script_handler:master_script_handler:144 - Script bmc.sh returned with exit code 0.
+2026-01-01 10:04:00.200 +00:00 | INFO     | _script_handler:master_script_handler:155 - bmc.sh log saved as '/tmp/linux_firmware_update/logs/SN0000001/firmware-update-bmc-20260101_100100-PASS.log'.
+2026-01-01 10:04:01.000 +00:00 | INFO     | _server_updates:run_json:201 - Running script amc.sh.
+2026-01-01 10:04:02.000 +00:00 | INFO     | _helper_functions:run_cmd:197 - [WARNING] [Version Check] expected=[3.3.3] actual=[3.3.0] MISMATCH
+2026-01-01 10:04:02.100 +00:00 | INFO     | _helper_functions:run_cmd:197 - [WARNING] VERSION CHECK: One or more firmware versions did not match expected
+2026-01-01 10:05:00.000 +00:00 | INFO     | _helper_functions:run_cmd:197 - [1;32mtest:~$ [mhsm status
+2026-01-01 10:05:00.100 +00:00 | ERROR    | _helper_functions:run_cmd:194 - HSM ECODE: No error
+2026-01-01 10:05:01.000 +00:00 | ERROR    | _helper_functions:run_cmd:194 - Jan  1 10:04:59 host-01 pldmd[101]: Failed to Get Terminus ID, error 4.
+2026-01-01 10:06:00.000 +00:00 | SUCCESS  | _helper_functions:run_cmd:194 - [SUCCESS] VERSION CHECK: All firmware versions match expected
+2026-01-01 10:06:00.100 +00:00 | INFO     | _script_handler:master_script_handler:144 - Script amc.sh returned with exit code 0.
+2026-01-01 10:06:00.200 +00:00 | INFO     | _script_handler:master_script_handler:155 - amc.sh log saved as '/tmp/linux_firmware_update/logs/SN0000001/firmware-update-amc-20260101_100401-PASS.log'.
+2026-01-01 10:06:01.000 +00:00 | INFO     | _server_updates:run_json:201 - Running script validate_fw_inventory.sh.
+2026-01-01 10:06:05.000 +00:00 | INFO     | _helper_functions:run_cmd:197 - [INFO] BMC endpoints fetched: 12
+2026-01-01 10:06:06.000 +00:00 | INFO     | _helper_functions:run_cmd:197 - [INFO] Endpoint GPU_IFWI returned N/A. Waiting 30s for it to populate... (Attempt 1/3)
+2026-01-01 10:06:36.000 +00:00 | INFO     | _helper_functions:run_cmd:197 - [INFO] ICU Triggered: Mismatch persistent on GPU_IFWI. Executing power OFF then VPD on 10.0.0.11...
+2026-01-01 10:09:00.000 +00:00 | INFO     | _helper_functions:run_cmd:197 - [INFO] Mismatch for PLDM_BUNDLE (Got: 5.5.5.90, Expected: 5.5.5.11). Retrying in 30s... (Attempt 1/3)
+2026-01-01 10:09:30.000 +00:00 | INFO     | _helper_functions:run_cmd:197 - [INFO] AMC endpoints fetched: 4
+2026-01-01 10:09:30.001 +00:00 | INFO     | _helper_functions:run_cmd:197 - 
+2026-01-01 10:09:30.002 +00:00 | ERROR    | _helper_functions:run_cmd:194 - [AUTOMATION] VALIDATION: FAIL Pass: [4], Fail: [2], Missing: [0]
+2026-01-01 10:09:30.003 +00:00 | INFO     | _helper_functions:run_cmd:197 - --- FAILURE SUMMARY ---
+2026-01-01 10:09:30.004 +00:00 | INFO     | _helper_functions:run_cmd:197 - BMC IP          | Endpoint                            | Actual               | Expected
+2026-01-01 10:09:30.005 +00:00 | INFO     | _helper_functions:run_cmd:197 - 10.0.0.11       | GPU_IFWI                            | N/A                  | 7.7.100,7.7.101
+2026-01-01 10:09:30.006 +00:00 | INFO     | _helper_functions:run_cmd:197 - 10.0.0.11       | PLDM_BUNDLE                         | 5.5.5.90             | 5.5.5.11
+2026-01-01 10:09:30.007 +00:00 | INFO     | _helper_functions:run_cmd:197 - -----------------------
+2026-01-01 10:09:30.010 +00:00 | ERROR    | _script_handler:master_script_handler:140 - Script validate_fw_inventory.sh returned with exit code 1.
+2026-01-01 10:09:30.011 +00:00 | INFO     | _script_handler:master_script_handler:155 - validate_fw_inventory.sh log saved as '/tmp/linux_firmware_update/logs/SN0000001/firmware-update-validate_fw_inventory-20260101_100930-FAIL.log'.
+2026-01-01 10:09:31.000 +00:00 | ERROR    | _server_updates:run_json:216 - The script 'validate_fw_inventory.sh' has failed. Now exiting...
+2026-01-01 10:09:31.001 +00:00 | CRITICAL | __main__:main:135 - Outband firmware updates have failed.
+[INFO] run.sh exit Code: [1]
+Error: auto.py failed with exit code 1
+
+[2026-01-01 10:09:31] [ERROR] Failure added: 000|RUN_SH|2026-01-01 10:05:01.000 +00:00 | ERROR    | _helper_functions:run_cmd:194 - Jan  1 10:04:59 host-01 pldmd[101]: Failed to Get Terminus ID, error 4.;2026-01-01 10:09:30.002 +00:00 | ERROR    | _helper_functions:run_cmd:194 - [AUTOMATION] VALIDATION: FAIL Pass: [4], Fail: [2], Missing: [0] 2026-01-01 10:09:30.010 +00:00 | ERROR    | _script_handler:master_script_handler:140 - Script validate_fw_inventory.sh returned with exit code 1.;2026-01-01 10:09:31.000 +00:00 | ERROR    | _server_updates:run_json:216 - The script 'validate_fw_inventory.sh' has failed. Now exiting... Error: auto.py failed with exit code 1
+
+================================================================================
+FINAL RESULT
+================================================================================
+
+[2026-01-01 10:09:31] [ERROR] Outband firmware update failed for SN [SN0000001]
+[2026-01-01 10:09:31] [INFO] Total runtime: 00:09:30 (570 seconds)
+
+================================================================================
+POST DASHBOARD STATUS
+================================================================================
+
+[2026-01-01 10:09:31] [INFO] Status:   failed
+[2026-01-01 10:09:31] [INFO]   000|RUN_SH|2026-01-01 10:05:01.000 +00:00 | ERROR    | _helper_functions:run_cmd:194 - Jan  1 10:04:59 host-01 pldmd[101]: Failed to Get Terminus ID, error 4.;2026-01-01 10:09:30.002 +00:00 | ERROR   
+[2026-01-01 10:09:31] [SUCCESS] dashboard.sh posted successfully
+
+================================================================================
+POST SFC STATUS
+================================================================================
+
+[2026-01-01 10:09:31] [INFO] Status:   failed
+[2026-01-01 10:09:31] [INFO] SFC Payload: {"CheckPoint":"5","Action":"02","EventResult":"N","EventDateTime":"2026-01-01 10:09:31","SerialNumber":"SN0000001","SourceProgram":"linux_update.sh","Message":"Helper host-01 finished outband update","Symptoms":[{"DeviceType":"000","SymptomType":"RUN_SH","SymptomDetail":"26-01-01 10:05:01.000 +00:00 | ERROR    | _helper_functions:run_cmd:194 - Jan  1 10:04:59 host-01 pldmd[101]: Failed to Get Terminus ID, error 4.;2026-01-01 10:09:30.002 +00:00 | ERROR    | _helper_functions:run_cmd:194 - [AUTOMATION] VALIDATION: FAIL Pass: [4], Fail: [2], Missing: [0] 2026-01-01 10:09:30.010 +00:00 | ERROR    | _script_handler:master_script_handler:140 - Script validate_fw_inventory.sh returned with exit code 1.;2026-01-01 10:09:31.000 +00:00 | ERROR    | _server_updates:run_json:216 - The script 'validate_fw_inventory.sh' has failed. Now exiting... Error: auto.py failed with exit code 1"}]}
+[2026-01-01 10:09:31] [SUCCESS] SFC status posted successfully
+
+================================================================================
+Exit
+================================================================================
+
+
+================================================================================
+POST FWPREP STATUS
+================================================================================
+
+[2026-01-01 10:09:31] [INFO] Status: 0
+{"Status": "Y", "Message": "Rows affected: [1], Parameter: [{'serversn': 'SN0000001', 'UpdateStatus': {'isserverfwprep': '0'}}]", "Data": 1}
+[2026-01-01 10:09:32] [SUCCESS] 'fwprep' status posted successfully
+[2026-01-01 10:09:32] [ERROR] Final Status [FAIL]
+
+================================================================================
+SYNC ZT logs
+================================================================================
+
+[2026-01-01 10:09:33] [INFO] Host:     logs.example.invalid
+[2026-01-01 10:09:33] [SUCCESS] ZT logs synced successfully
+[2026-01-01 10:09:33] [INFO] Unblocked server SN [SN0000001]

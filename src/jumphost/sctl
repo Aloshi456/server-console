@@ -63,6 +63,7 @@ CPER_DECODE_CMD="cper-convert to-json {FILE}"   # jump host (libcper)
 AINIC_DIAG_CMD=""        # runs ON THE OS
 AUTORUN_CMD=""           # runs ON THE OS, started in the background
 AUTORUN_LOG="/var/log/autorun.log"
+LOG_DIRS=""              # ON THE OS: folders "sctl logs" may read test logs from, space separated
 TEST_ROUTE_CMD=""        # jump host
 ASICCC_CMD=""            # jump host
 INBAND_UPDATE_CMDS=""    # shown (not run): the in-band update commands, ; separated
@@ -1168,6 +1169,31 @@ a_autorun() {    # [3]
 a_autorun_log() {
   resolve "$1"; num "$2"; hr "Autorun log on $(who)"; os_ssh "tail -n $2 -F $AUTORUN_LOG"
 }
+a_logs() {       # SERVER list|cat PATH   test log files on the server OS, for the Troubleshoot tab
+  local p="${3:-}" d ok="" r q="" dirs=()
+  [[ "${2:-}" == list || "${2:-}" == cat ]] || die "Use: sctl logs SERVER list|cat PATH"
+  resolve "$1"
+  [ -n "$LOG_DIRS" ] || notconf LOG_DIRS "the folders on the server OS that hold the test logs (e.g. /root/anc-gpu-stress/logs)"
+  read -ra dirs <<<"$LOG_DIRS"                 # no * expansion on the jump host
+  for d in "${dirs[@]}"; do
+    [[ "$d" =~ ^/[A-Za-z0-9._/+-]*$ && "$d" != *..* ]] || die "LOG_DIRS in $SCTL_ENV: '$d' is not a plain absolute folder (letters, digits, . _ - + / only)."
+    [[ "$p" == "${d%/}/"* ]] && ok=1; q+=" '$d'"; done
+  [[ "$p" =~ ^/[A-Za-z0-9._/*+-]+$ && "$p" != *..* ]] || die "'$p' is not a plain absolute path (letters, digits, . _ - + / and * only)."
+  [ -n "$ok" ] || die "'$p' is not in one of the LOG_DIRS folders ($LOG_DIRS)."
+  [ -n "$T_OS" ] || die "No OS IP known for $T_SN (add it to the rack scan)."
+  if [ "$2" = list ]; then               # stdout = only the file names, newest first; 1 = nothing matches
+    [[ "${p##*/}" == *'*'* && "${p%/*}" != *'*'* ]] || die "list needs a file pattern with * in the name only, e.g. /root/logs/SN_*.log"
+    _ssh "$OS_USER" "$T_OS" "$OS_PASS" "$OS_SSH_KEY" "ls -1tdp -- $p 2>/dev/null | grep -v '/\$'"; r=$?
+    gone $r "Server OS" "$T_OS"; [ $r -eq 3 ] && return 3; return 0
+  fi
+  [[ "$p" != *'*'* ]] || die "cat needs one file, not a pattern."
+  # on the OS: follow links first, and print the file only if it really is in one of LOG_DIRS (a link to /etc/shadow is refused)
+  local rs='p=$1; shift; f=$(readlink -f -- "$p") && [ -f "$f" ] || { echo "ERROR: $p is not a file on the server OS." >&2; exit 1; }
+  for d; do d=$(readlink -f -- "$d") && case $f in "${d%/}"/*) exec cat -- "$f";; esac; done
+  echo "ERROR: $p is a link to $f, which is not in one of the LOG_DIRS folders." >&2; exit 1'
+  _ssh "$OS_USER" "$T_OS" "$OS_PASS" "$OS_SSH_KEY" "set -- '$p'$q; $rs"; r=$?   # no "$ ssh" line: the output is the file
+  gone $r "Server OS" "$T_OS"; [ $r -ne 1 ] || r=2; return $r
+}
 a_test_route() { # [29]
   resolve "$1"; hr "Test route of $(who)"
   [ -n "$TEST_ROUTE_CMD" ] || notconf TEST_ROUTE_CMD "the command that shows the server's test route"
@@ -1267,7 +1293,7 @@ a_selftest() {
   printf '  firmware images   : %s\n' "$FW_DIR"; find "$FW_DIR" -maxdepth 2 -type f 2>/dev/null | sed "s|$FW_DIR/|      |" | head -n 30
   printf '  collect dir       : %s\n' "$COLLECT_DIR"
   hr "Site settings still empty (those actions will say NOT CONFIGURED)"; local v n=0
-  for v in ZTSA701_ATTRS XGMI_HANG_CODES AMC_JOURNAL_CMD CPLD_DUMP_CMD EAM_LOG_CMD AINIC_DIAG_CMD AUTORUN_CMD TEST_ROUTE_CMD ASICCC_CMD INBAND_UPDATE_CMDS; do
+  for v in ZTSA701_ATTRS XGMI_HANG_CODES AMC_JOURNAL_CMD CPLD_DUMP_CMD EAM_LOG_CMD AINIC_DIAG_CMD AUTORUN_CMD TEST_ROUTE_CMD ASICCC_CMD INBAND_UPDATE_CMDS LOG_DIRS; do
     [ -z "${!v}" ] && { printf '  %s\n' "$v"; n=$((n+1)); }; done
   [ -z "$SCAN_DIR" ] && [ -z "$SCAN_CMD_assembly" ] && { echo "  SCAN_DIR / SCAN_CMD_assembly / SCAN_CMD_offline"; n=$((n+1)); }
   [ "$n" -eq 0 ] && echo "  none"
@@ -1321,6 +1347,7 @@ case "$cmd" in
   i2c)            a_i2c "$@";;                 #: SERVER list|BUS ~ I2C devices [21]
   autorun)        a_autorun "$@";;             #: SERVER ~ Start autorun [3]
   autorun-log)    a_autorun_log "$@";;         #: SERVER LINES ~ Follow autorun log [3]
+  logs)           a_logs "$@";;                #: SERVER list|cat PATH ~ Test logs on the server OS (Troubleshoot tab)
   test-route)     a_test_route "$@";;          #: SERVER ~ Test route [29]
   rackscan)       a_rackscan "$@";;            #: RACK ~ Rack scan [40]
   rack-trays)     a_rack_trays "$@";;          #: RACK ~ Node / switch trays [45]
