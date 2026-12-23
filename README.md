@@ -2,7 +2,7 @@
 
 A click-only web dashboard that lets technicians run predefined Linux test commands on a server by pressing buttons, instead of typing in MobaXterm or an SSH terminal.
 
-> **Status: prototype (v3.6).** One Flask + Paramiko app with two modes: single-user on a technician's Windows PC, or **hosted** on one Windows server where every technician signs in with their own SSH login. Not yet tested against real servers. The final product is a **centrally hosted website, run by the SBI team**, that technicians open in a browser, that the team controls remotely from an admin area, and that integrates with the company's other software systems (via API, export or embedding) so everyone gets central visibility of runs, failures and fixes. This repository holds the prototype that proves the workflow.
+> **Status: prototype (v3.6).** One Flask + Paramiko app with two modes: single-user on a technician's Windows PC, or **hosted** on one Windows server where every technician signs in with their own SSH login. Not yet tested against real servers: **testers, read [GAPS.md](GAPS.md) first**, it says what to expect and what still has to be worked on. The final product is a **centrally hosted website, run by the SBI team**, that technicians open in a browser, that the team controls remotely from an admin area, and that integrates with the company's other software systems (via API, export or embedding) so everyone gets central visibility of runs, failures and fixes. This repository holds the prototype that proves the workflow.
 
 ## What it does
 
@@ -27,6 +27,7 @@ A click-only web dashboard that lets technicians run predefined Linux test comma
 
 | Path | What it is |
 | --- | --- |
+| `GAPS.md` | For testers: what to expect today, what is not filled in or not built yet, and what to report |
 | `src/server_console_tmpl.py` | Flask + Paramiko app (the UI is injected at `__UI_CORE__`) |
 | `src/ui_core.html` | Shared UI used by both the app and the Test Lab |
 | `src/testlab_tmpl.html`, `src/sim.js` | Test Lab shell and the simulated Linux server |
