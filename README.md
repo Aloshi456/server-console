@@ -2,7 +2,7 @@
 
 A click-only web dashboard that lets technicians run predefined Linux test commands on a server by pressing buttons, instead of typing in MobaXterm or an SSH terminal.
 
-> **Status: prototype (v3.3).** One Flask + Paramiko app with two modes: single-user on a technician's Windows PC, or **hosted** on one Windows server where every technician signs in with their own SSH login. Not yet tested against real servers. The final product is a **centrally hosted website, run by the SBI team**, that technicians open in a browser, that the team controls remotely from an admin area, and that integrates with the company's other software systems (via API, export or embedding) so everyone gets central visibility of runs, failures and fixes. This repository holds the prototype that proves the workflow.
+> **Status: prototype (v3.4).** One Flask + Paramiko app with two modes: single-user on a technician's Windows PC, or **hosted** on one Windows server where every technician signs in with their own SSH login. Not yet tested against real servers. The final product is a **centrally hosted website, run by the SBI team**, that technicians open in a browser, that the team controls remotely from an admin area, and that integrates with the company's other software systems (via API, export or embedding) so everyone gets central visibility of runs, failures and fixes. This repository holds the prototype that proves the workflow.
 
 ## What it does
 
@@ -16,6 +16,8 @@ A click-only web dashboard that lets technicians run predefined Linux test comma
 - **Jump-host helper `sctl` (v2.3).** The Linux commands behind every action live in one bash script on the jump host (`src/jumphost/sctl`): ipmitool and Redfish to the BMCs, ssh to the BMC / OS. Logins and site-specific commands are in one `sctl.env`; anything not filled in reports `NOT CONFIGURED` instead of guessing. `src/ACTIONS.md` maps every old menu item to its action and command.
 - **Guided troubleshooting (v2.3).** Fail log → the technician ticks the **software** and **hardware** actions they did and writes **feedback** → re-test gives the **new log** → the round is classified as Option 1 (same fail log, no improvement), Option 2 (different log, partial improvement) or Option 3 (failure mode resolved). Re-testing is locked until an action is ticked and feedback is written. After `max_rounds` rounds without a fix the case escalates to an engineer. Every round (actions, feedback, outcome, logs) is exportable as CSV.
 - **Reads validation logs (v3.2).** For logs with one `SUCCESS:` / `FAILED: <check> value [found] ... expected [a|b]` line per check, the Troubleshoot tab lists the failed checks with found and expected values, and rounds are compared by failed check, not by text. `troubleshooting.failure_rules` maps words in a check's name to a kind of failure and the fix steps to suggest (editable on the Admin page). Long logs are cut to the failures and the end; History keeps the complete output.
+- **Several power shelves per rack (v3.4).** "Update PMC", "Update PSUs" and "Check rack PMC / PSU" cover every power shelf of a rack (`all`), or one shelf by its number, serial or BMC IP. Updates go one shelf at a time and stop at the first problem. The jump host needs the new `sctl`.
+- **Self-made HTTPS certificate (v3.4, hosted mode).** `--make-cert` makes a 2-year certificate and prints its thumbprint; the end date is shown at every start, and a warning goes to the console and audit log from 30 days before. `src/server/TRUST_CERTIFICATE.txt` shows technicians how to trust it on their PC.
 - **Test Lab.** A single HTML file that simulates a server, so the whole app can be tried in any browser with no SSH access.
 
 ## Repository layout
@@ -30,7 +32,7 @@ A click-only web dashboard that lets technicians run predefined Linux test comma
 | `src/ACTIONS.md` | Old technician menu number → category / action → command → what it still needs |
 | `src/run.bat`, `src/build.bat`, `src/requirements.txt` | Windows launcher, PyInstaller build script, Python packages |
 | `src/README.txt` | End-user guide shipped inside the Windows zip |
-| `src/server/` | Hosted mode: `SERVER_SETUP.txt` (install guide), `install_server.ps1` (folder rights, firewall, start with Windows), `hosting.json` (what differs in its `config.json`) |
+| `src/server/` | Hosted mode: `SERVER_SETUP.txt` (install guide), `install_server.ps1` (folder rights, firewall, start with Windows), `TRUST_CERTIFICATE.txt` (technicians: trust the self-made certificate), `hosting.json` (what differs in its `config.json`) |
 | `src/ui_admin.html` | The Admin page (hosted mode): buttons and commands, fix steps, people and roles, saved changes, audit log |
 | `gen.py` | Assembles `out/ServerConsole_Builder/` (one PC), `out/ServerConsole_Server/` (hosted) and `out/ServerConsole_TestLab.html` |
 | `pkg.sh` | Runs `gen.py` and zips the Windows package into `pkg/` |

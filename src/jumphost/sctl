@@ -997,19 +997,62 @@ a_fw_update() {  # [15] [16]  IMAGE = <component>/<file>
   hr "After"; RFQ=1 rfpy "$(py_fw)" || { rc=3; echo "  The versions could not be read, so the update is NOT confirmed."; }
   return $rc
 }
-rack_dev() {     # rack_dev RACK TYPE -> sets T_* for the first device of that type
-  local rows row e; rows="$(rack_rows "$1")" || exit 2
-  rows="$(awk -F, -v t="$2" '$3==t' <<<"$rows")"; row="${rows%%$'\n'*}"
-  [ -n "$row" ] || die "Rack $1 has no '$2' entry in its rack scan."
-  IFS=, read -r T_RACK T_SLOT T_TYPE T_SN T_BMC T_OS _ <<<"$row"; BMC="$T_BMC"; need_bmc
-  e="$( ( lookup "${T_SN:-$T_BMC}" ) 2>&1 )"; [ $? -ne 2 ] || { printf '%s\n' "$e" >&2; exit 2; }      # another scan says otherwise
-  [ "$row" = "$rows" ] || warn "rack $T_RACK lists more than one '$2'. Only the first is used: slot $T_SLOT, $T_SN, $BMC."
+is_addr() { { [[ "$1" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}(:[0-9]+)?$ ]] && [[ ! "$1" =~ ^0\.0\.0\.0(:|$) ]]; } ||
+  { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+(:[0-9]+)?$ && "$1" =~ [A-Za-z] ]]; }; }   # a real address, not N/A, -, 0.0.0.0
+shelves() {      # shelves RACK [SHELF] -> SH (rack,slot,type,serial,bmc of the chosen power shelves, in slot order), SHN (their numbers),
+                 # SHT (shelves in the rack). SHELF = all | number | serial | BMC IP. Stops (exit 2) unless every chosen shelf is clear
+  local rows sel="${2:-all}" i=0 r s t n b e bad=0 list=""
+  rows="$(rack_rows "$1")" || exit 2
+  rows="$(awk -F, '$3=="pmc"' <<<"$rows" | sort -t, -k2,2n)"
+  [ -n "$rows" ] || die "Rack $1 has no power shelf (no 'pmc' entry in its rack scan)."
+  SH=(); SHN=()
+  while IFS=, read -r r s t n b _; do
+    i=$((i+1)); printf -v e '\n  %-3s slot %-4s %-16s BMC %s' "$i" "$s" "${n:--}" "${b:--}"; list+="$e"
+    if [ "${sel,,}" = all ] || [ "$sel" = "$i" ] || [ "${sel,,}" = "${n,,}" ] || [ "$sel" = "$b" ]; then SH+=("$r,$s,$t,$n,$b"); SHN+=("$i"); fi
+  done <<<"$rows"
+  SHT=$i
+  [ "${#SH[@]}" -gt 0 ] || die "Rack $1 has no power shelf '$sel'. Its power shelves (number, slot, serial, BMC IP):$list"
+  for i in "${!SH[@]}"; do IFS=, read -r r s t n b <<<"${SH[$i]}"      # same checks as every other target
+    if ! is_addr "$b"; then echo "ERROR: power shelf ${SHN[$i]} (slot $s, ${n:--}) has no usable BMC IP in the rack scan." >&2; bad=$((bad+1)); continue; fi
+    e="$( ( lookup "$b" ) 2>&1 )"; [ $? -ne 2 ] || { printf '%s\n' "$e" >&2; bad=$((bad+1)); }
+  done
+  [ "$bad" -eq 0 ] || die "NOTHING WAS DONE: $bad of ${#SH[@]} power shelf(s) cannot be used (see above)."
 }
-a_rack_fw() {    # [17] [18]  RACK IMAGE (pmc/... or psu/...)
-  local rel="$2" comp img var; comp="${rel%%/*}"; img="$(fw_image "$rel")" || exit 2
-  rack_dev "$1" pmc; var="FW_TARGET_$comp"; hr "Update $comp through the power shelf controller $BMC (rack $T_RACK)"
-  printf '  Image  %s\n  SHA256 %s\n' "$img" "$(sha256sum "$img" | cut -d' ' -f1)"
-  RFU="$PMC_USER" RFP="$PMC_PASS" rfpy "$(py_fwupdate)" "$img" "${!var}"
+shelf() { IFS=, read -r T_RACK T_SLOT T_TYPE T_SN T_BMC <<<"${SH[$1]}"; T_OS=""; BMC="$T_BMC"; }   # shelf INDEX -> T_*
+shelf_who() { printf 'shelf %s of %s: slot %s, %s, BMC %s' "${SHN[$1]}" "$SHT" "$T_SLOT" "${T_SN:--}" "$BMC"; }
+fw_changes() { python3 -c '
+import json, sys
+a, b = (json.loads(x or "{}") for x in sys.argv[1:3])
+d = ["  %s: %s -> %s" % (k, a.get(k, "-"), b.get(k, "-")) for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
+print("\n".join(d) if d else "  No version changed (was this image already installed?)")' "$1" "$2"; }
+a_rack_fw() {    # [17] [18]  RACK IMAGE [SHELF] (image pmc/... or psu/...). Several shelves: strictly one after the other
+  local rel="$2" comp img var i r rc=0 n sum="" stop="" before after k; comp="${rel%%/*}"; img="$(fw_image "$rel")" || exit 2
+  shelves "$1" "${3:-all}"; var="FW_TARGET_$comp"; n="${#SH[@]}"
+  if [ "$n" -eq 1 ]; then shelf 0; hr "Update $comp through the power shelf controller $BMC (rack $T_RACK)"
+    printf '  Image  %s\n  SHA256 %s\n' "$img" "$(sha256sum "$img" | cut -d' ' -f1)"
+    RFU="$PMC_USER" RFP="$PMC_PASS" rfpy "$(py_fwupdate)" "$img" "${!var}"; return; fi
+  shelf 0; hr "Update $comp on $n power shelves of rack $T_RACK, one at a time"
+  printf '  Image  %s\n  SHA256 %s\n  Each shelf must be back and confirmed before the next one is touched.\n' "$img" "$(sha256sum "$img" | cut -d' ' -f1)"
+  for i in "${!SH[@]}"; do
+    shelf "$i"
+    if [ -n "$stop" ]; then sum+="  $(shelf_who "$i"): NOT touched"$'\n'; continue; fi
+    hr "Power shelf $((i+1)) of $n: slot $T_SLOT, ${T_SN:--}, BMC $BMC"
+    before="$(RFU="$PMC_USER" RFP="$PMC_PASS" RFQ=1 rfpy "$(py_fw)" json)"; r=$?
+    if [ $r -ne 0 ]; then printf '%s\n  This shelf does not answer - it was NOT flashed.\n' "$before"; k="FAILED: did not answer, not flashed"
+    else
+      RFU="$PMC_USER" RFP="$PMC_PASS" rfpy "$(py_fwupdate)" "$img" "${!var}"; r=$?; k="FAILED: the update did not finish (exit $r)"
+      if [ $r -eq 0 ]; then sleep 30; wait_up "$BMC" 900 || { r=3; k="FAILED: did not come back"; }; fi
+      if [ $r -eq 0 ]; then
+        for k in 1 2 3 4 5 6 7 8 9 10; do after="$(RFU="$PMC_USER" RFP="$PMC_PASS" RFQ=1 rfpy "$(py_fw)" json 2>/dev/null)" && break; after=""; sleep 15; done
+        if [ -z "$after" ]; then r=3; k="NOT confirmed: the firmware versions could not be read back"
+        else echo "  Read back after the update:"; fw_changes "$before" "$after"; k="updated and confirmed"; fi
+      fi
+    fi
+    sum+="  $(shelf_who "$i"): $k"$'\n'; worst "$r"; [ $r -eq 0 ] || stop=1
+  done
+  printf '\nSummary, rack %s:\n%s' "$T_RACK" "$sum"
+  [ -z "$stop" ] || echo "Stopped at the first problem: the shelves not touched keep their old firmware and stay powered."
+  return $rc
 }
 a_inband() {     # [32]
   resolve "$1"; hr "In-band update commands for $(who)"
@@ -1144,9 +1187,16 @@ a_rack_trays() { # [45]
   mapfile -t list < <(awk -F, '$2=="compute"||$2=="switch"{print ($3!="" ? $3 : $4)}' <<<"$o"); [ "${#list[@]}" -gt 0 ] || die "Rack $r has no node or switch trays in its rack scan."
   run_table tray $'Slot\tType\tSerial\tBMC\tBMC ping\tOS\tOS ping\tPower' "${list[@]}"
 }
-a_rack_power() { # [41]
-  rack_dev "$1" pmc; hr "Power shelf controller $BMC (rack $T_RACK): PSUs"
-  printf '  PMC ping: %s\n\n' "$(png "$BMC")"; RFU="$PMC_USER" RFP="$PMC_PASS" rfpy "$(py_psus)"
+a_rack_power() { # [41]  RACK [SHELF]: every chosen power shelf, keeps going when one does not answer
+  local i r rc=0 sum="" k; shelves "$1" "${2:-all}"
+  for i in "${!SH[@]}"; do
+    shelf "$i"; hr "Power $(shelf_who "$i") (rack $T_RACK): PSUs"
+    printf '  PMC ping: %s\n\n' "$(png "$BMC")"; RFU="$PMC_USER" RFP="$PMC_PASS" rfpy "$(py_psus)"; r=$?; worst "$r"
+    case $r in 0) k=OK;; 1) k="problem found";; 3) k="did not answer";; *) k="not checked (exit $r)";; esac
+    sum+="  $(shelf_who "$i"): $k"$'\n'
+  done
+  [ "${#SH[@]}" -le 1 ] || printf '\nSummary, rack %s:\n%s' "$T_RACK" "$sum"
+  return $rc
 }
 a_rack_switches() { # [42]
   local r="$1"; hr "Switch trays in rack $r"
@@ -1255,7 +1305,7 @@ case "$cmd" in
   ztsa701)        a_ztsa701 "$@";;             #: check|apply SERVERS... ~ OCI BIOS setting ZTSA-701 [57][58][59]
   fw-list)        a_fw_list "$@";;             #: SERVER ~ Firmware versions [4]
   fw-update)      a_fw_update "$@";;           #: SERVER COMPONENT/IMAGE ~ Firmware update BMC/BIOS/CPLD/AMC [15][16]
-  rack-fw-update) a_rack_fw "$@";;             #: RACK pmc|psu/IMAGE ~ PMC / PSU update [17][18]
+  rack-fw-update) a_rack_fw "$@";;             #: RACK pmc|psu/IMAGE [all|SHELF] ~ PMC / PSU update, shelf by shelf [17][18]
   fw-inband)      a_inband "$@";;              #: SERVER ~ In-band update commands [32]
   cpld-dump)      a_cpld_dump "$@";;           #: SERVER ~ CPLD dump [14]
   cpld-compare)   a_cpld_compare "$@";;        #: SERVER [SERVER2] ~ Compare CPLD dumps [33]
@@ -1274,7 +1324,7 @@ case "$cmd" in
   test-route)     a_test_route "$@";;          #: SERVER ~ Test route [29]
   rackscan)       a_rackscan "$@";;            #: RACK ~ Rack scan [40]
   rack-trays)     a_rack_trays "$@";;          #: RACK ~ Node / switch trays [45]
-  rack-power)     a_rack_power "$@";;          #: RACK ~ Rack PMC / PSU [41]
+  rack-power)     a_rack_power "$@";;          #: RACK [all|SHELF] ~ Rack PMC / PSU of each power shelf [41]
   rack-switches)  a_rack_switches "$@";;       #: RACK ~ Rack switch trays [42]
   arc-json)       a_arc_json "$@";;            #: RACK ~ Create ARC json [43]
   rack-nvme)      a_rack_nvme "$@";;           #: RACK ~ NVMe of all servers in rack [44]

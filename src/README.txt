@@ -1,5 +1,11 @@
-SERVER CONSOLE  (version 3.3)
+SERVER CONSOLE  (version 3.4)
 =============================
+
+NEW IN 3.4
+  - Racks with more than one power shelf: "Update PMC", "Update PSUs" and "Check rack PMC / PSU"
+    now cover every power shelf of the rack ("Power shelf: all"), or one shelf by its number,
+    serial or BMC IP. Updates go one shelf at a time and stop at the first problem, so the other
+    shelf keeps the rack powered. Copy the new jumphost/sctl to the jump host too.
 
 NEW IN 3.3  (update: 3.2 has mistakes that can act on the wrong rack)
   - sctl only accepts exact rack names, and stops when a server is in two rack scans with different

@@ -31,8 +31,8 @@ Each of the 62 items from the old technician menu, the category button and actio
 | 14 | Firmware | CPLD dump | `sctl cpld-dump {server}` | site command on the BMC; saved to sctl-collect | CPLD_DUMP_CMD |  |
 | 15 | Firmware | Update BMC / BIOS / CPLD | `sctl fw-update {server} {image}` | Redfish `MultipartHttpPushUri` upload + task polling | FW_TARGET_* (CPLDs likely need it); images in FW_DIR | ⚠ |
 | 16 | Firmware | Update AMC | `sctl fw-update {server} {image}` | Redfish `MultipartHttpPushUri` upload + task polling | FW_TARGET_* (CPLDs likely need it); images in FW_DIR | ⚠ |
-| 17 | Firmware | Update PMC (power shelf) | `sctl rack-fw-update {rack} {image}` | same upload, to the rack's power shelf controller | FW_TARGET_pmc / FW_TARGET_psu; PMC login | ⚠ |
-| 18 | Firmware | Update PSUs (power shelf) | `sctl rack-fw-update {rack} {image}` | same upload, to the rack's power shelf controller | FW_TARGET_pmc / FW_TARGET_psu; PMC login | ⚠ |
+| 17 | Firmware | Update PMC (power shelf) | `sctl rack-fw-update {rack} {image} {shelf}` | same upload, to the rack's power shelf controller(s): `all` = one shelf after the other, each confirmed before the next; stops at the first problem | FW_TARGET_pmc / FW_TARGET_psu; PMC login | ⚠ |
+| 18 | Firmware | Update PSUs (power shelf) | `sctl rack-fw-update {rack} {image} {shelf}` | same upload, to the rack's power shelf controller(s): `all` = one shelf after the other, each confirmed before the next; stops at the first problem | FW_TARGET_pmc / FW_TARGET_psu; PMC login | ⚠ |
 | 19 | Power & resets | Reset BMC | `sctl bmc-reset {server}` | `ipmitool mc reset cold`, waits for ping | — | ⚠ |
 | 20 | Power & resets | Reset AMC | `sctl amc-reset {server}` | Redfish `Manager.Reset GracefulRestart` on the AMC | — | ⚠ |
 | 21 | AINIC & devices | List I2C devices | `sctl i2c {server} {bus}` | BMC `i2cdetect -l` / `i2cdetect -y N` | — | ⚠ |
@@ -55,7 +55,7 @@ Each of the 62 items from the old technician menu, the category button and actio
 | 38 | AINIC & devices | AINIC full diagnostics | `sctl ainic-diag {server}` | `ainic` + `dmesg \| grep ionic` + vendor tool | AINIC_DIAG_CMD |  |
 | 39 | Multi-server checks | Get latest status of servers | `sctl status {servers}` | ping, power, health, BootProgress, last SEL; parallel table | — |  |
 | 40 | Rack operations | Get rack scan | `sctl rackscan {rack}` | reads `rackscans/<RACK>.csv` (or RACKSCAN_CMD) | RACKSCAN_DIR / RACKSCAN_CMD |  |
-| 41 | Rack operations | Check rack PMC / PSU | `sctl rack-power {rack}` | Redfish `PowerSubsystem/PowerSupplies` on the PMC | PMC_USER / PMC_PASS if different |  |
+| 41 | Rack operations | Check rack PMC / PSU | `sctl rack-power {rack} {shelf}` | Redfish `PowerSubsystem/PowerSupplies` on each chosen power shelf controller, with a summary | PMC_USER / PMC_PASS if different |  |
 | 42 | Rack operations | Check rack switch trays | `sctl rack-switches {rack}` | ping + Redfish system info per switch tray BMC | SWITCH_USER / SWITCH_PASS if different |  |
 | 43 | Rack operations | Create ARC json file | `sctl arc-json {rack}` | JSON from the rack scan (generic layout) | ARC_JSON_CMD if ARC needs its own format |  |
 | 44 | Rack operations | Check NVMes of all servers | `sctl rack-nvme {rack}` | OS `nvme list` per server, table | NVME_EXPECTED (optional) |  |
@@ -75,7 +75,7 @@ Each of the 62 items from the old technician menu, the category button and actio
 | 61 | Help & setup | Help: list all actions | `sctl help` | lists actions | — |  |
 |  | Help & setup | Check the helper setup | `sctl selftest` | checks tools, logins, folders, empty settings | — |  |
 
-`{server}` = serial, BMC IP or OS IP (looked up in the rack scans). `{servers}` = one or more, or `rack:<SN>`. Exit codes: 0 OK · 1 a check found a problem · 2 bad input / not found · 3 BMC or host did not answer · 4 not configured. With many servers the exit code is the highest of them all.
+`{server}` = serial, BMC IP or OS IP (looked up in the rack scans). `{servers}` = one or more, or `rack:<SN>`. `{shelf}` = `all` (default), or one power shelf of the rack: its number (1, 2, ... in slot order), serial or BMC IP. Exit codes: 0 OK · 1 a check found a problem · 2 bad input / not found · 3 BMC or host did not answer · 4 not configured. With many servers the exit code is the highest of them all.
 
 **How targets are found.** `{rack}` and `rack:<SN>` must be the full rack name: the file `rackscans/<SN>.csv` (upper/lower case does not matter). A partial name is refused and similar rack names are listed. A serial or IP that appears in more than one rack scan / the inventory with a different rack, serial, BMC IP or OS IP is refused — and so is a server whose BMC IP or OS IP is also listed for a different device (switch trays and power shelves too) — and the scans that disagree are listed with their dates: remove or refresh the outdated scan. Power, firmware and BIOS actions on several servers look up every server first and do **nothing** if one of them is unknown or unclear. Read-only tables still show the other servers and mark that one as skipped.
 

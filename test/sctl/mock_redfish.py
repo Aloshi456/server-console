@@ -63,7 +63,7 @@ OK_AUTH = "Basic " + base64.b64encode(b"root:secret").decode()
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
-    def log_request(self, *a): print(self.command, self.path, flush=True)      # run.sh counts these
+    def log_request(self, *a): print(self.command, self.path, self.server.server_address[1], flush=True)      # run.sh counts these
 
     def _send(self, code, obj=None, raw=None, headers=None):
         b = raw if raw is not None else (json.dumps(obj).encode() if obj is not None else b"")

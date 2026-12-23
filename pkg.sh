@@ -3,11 +3,11 @@
 # out/ is also where people try the app, so it can hold their history, logs, logins and the HTTPS private key.
 # Only the files listed here are packed; nothing in out/ is deleted.
 set -eo pipefail
-V=${1:-v3.3}
+V=${1:-v3.4}
 PY=${PYTHON:-python3}
 COMMON=(server_console.py config.json run.bat requirements.txt ACTIONS.md jumphost/sctl jumphost/sctl.env.example)
 APP_FILES=("${COMMON[@]}" README.txt build.bat ServerConsole_TestLab.html)
-SERVER_FILES=("${COMMON[@]}" SERVER_SETUP.txt install_server.ps1)
+SERVER_FILES=("${COMMON[@]}" SERVER_SETUP.txt install_server.ps1 TRUST_CERTIFICATE.txt)
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 

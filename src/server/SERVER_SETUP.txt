@@ -49,9 +49,19 @@ Do all of this in ONE window: Start > type "cmd" > right-click > Run as administ
 
 3. CERTIFICATE. With the .pfx file from IT:
       run.bat --import-pfx C:\path\to\certificate.pfx
-   Then delete the .pfx from the server. For a pilot without one:
+   Then delete the .pfx from the server. Without one from IT, make your own:
       run.bat --make-cert
-   Browsers warn about that one until it is replaced. It is valid for 90 days.
+   Fill in "hosting" > "hostnames" first: the certificate only covers the names listed there,
+   so list every name and address technicians will type. It is valid for 2 years and prints
+   a thumbprint. Browsers warn about it until each PC trusts it: copy cert.pem to a shared
+   folder as server-console.crt and give technicians TRUST_CERTIFICATE.txt and the thumbprint.
+   NEVER copy key.pem anywhere: anyone who has it can pretend to be this site.
+
+   The certificate's end date is printed at every start. From 30 days before it, a warning is
+   printed every day and written to the audit log (CERT_EXPIRING, on the Admin page).
+   To renew: end the task, move cert.pem and key.pem to a backup folder, run --make-cert again,
+   start the task, and send the new server-console.crt and thumbprint to the technicians.
+   They have to trust the new one (TRUST_CERTIFICATE.txt, step 5 removes the old one).
 
 4. CONFIRM THE SERVERS. Log in once yourself:
       run.bat --trust

@@ -54,6 +54,14 @@
       "remember": true,
       "hint": "Scan or type the rack serial number."
     },
+    "shelf": {
+      "label": "Power shelf",
+      "type": "text",
+      "default": "all",
+      "max_length": 40,
+      "pattern": "all|[0-9]{1,2}|[A-Za-z0-9][A-Za-z0-9._:-]{2,39}",
+      "hint": "all = every power shelf of the rack, one after the other. Or one shelf: its number (1, 2), serial or BMC IP."
+    },
     "lines": {
       "label": "Lines",
       "type": "select",
@@ -595,8 +603,8 @@
             {
               "label": "Update PMC (power shelf)",
               "menu": "17",
-              "description": "Updates the power shelf controller of the rack.",
-              "command": "~/sctl/sctl rack-fw-update {rack} {image}",
+              "description": "Updates the power shelf controller(s) of the rack. One shelf at a time.",
+              "command": "~/sctl/sctl rack-fw-update {rack} {image} {shelf}",
               "inputs": [
                 "rack",
                 {
@@ -609,16 +617,17 @@
                       "value": "pmc/pmc-1.1.bin"
                     }
                   ]
-                }
+                },
+                "shelf"
               ],
-              "confirm": "Flash {image} on the power shelf of rack {rack}?",
+              "confirm": "Flash {image} on rack {rack}, power shelf: {shelf}? With several shelves they are updated one at a time, and it stops at the first problem.",
               "timeout": 2400
             },
             {
               "label": "Update PSUs (power shelf)",
               "menu": "18",
-              "description": "Updates the PSUs through the rack's power shelf controller.",
-              "command": "~/sctl/sctl rack-fw-update {rack} {image}",
+              "description": "Updates the PSUs through the rack's power shelf controller(s). One shelf at a time.",
+              "command": "~/sctl/sctl rack-fw-update {rack} {image} {shelf}",
               "inputs": [
                 "rack",
                 {
@@ -631,9 +640,10 @@
                       "value": "psu/psu-2.0.hex"
                     }
                   ]
-                }
+                },
+                "shelf"
               ],
-              "confirm": "Flash {image} on the PSUs of rack {rack}?",
+              "confirm": "Flash {image} on the PSUs of rack {rack}, power shelf: {shelf}? With several shelves they are updated one at a time, and it stops at the first problem.",
               "timeout": 3600
             },
             {
@@ -1011,10 +1021,11 @@
             {
               "label": "Check rack PMC / PSU",
               "menu": "41",
-              "description": "Power shelf controller and its PSUs.",
-              "command": "~/sctl/sctl rack-power {rack}",
+              "description": "Power shelf controller(s) and their PSUs.",
+              "command": "~/sctl/sctl rack-power {rack} {shelf}",
               "inputs": [
-                "rack"
+                "rack",
+                "shelf"
               ]
             },
             {
@@ -1400,19 +1411,152 @@
       ]
     },
     "failure_rules": [
-      {"area": "Leak detection", "words": ["LEAK"], "steps": ["check-coolant-connections"]},
-      {"area": "BIOS firmware", "words": ["SYSTEM FIRMWARE Version", "BIOS Version"], "steps": ["re-flash-bios"]},
-      {"area": "BMC firmware", "words": ["MANAGEMENT CONTROLLER Version", "BMC Version", "BMC_"], "steps": ["re-flash-bmc"]},
-      {"area": "CPLD firmware", "words": ["CPLD Version", "CPLD2 Version"], "steps": ["re-flash-cpld-hpm-lbb"]},
-      {"area": "AMC / accelerator firmware", "words": ["AMC_FW", "EROT_FW", "ROTCFG Version", "EAM_FPGA", "PHC_FPGA", "GPU_IFWI", "GPU_SEQUENCER", "PLDM_BUNDLE", "POWER_COMPONENTS"], "steps": ["re-flash-amc-accelerator-firmware"]},
-      {"area": "AINIC / network card", "words": ["AINIC", "NETWORK ADAPTER", "Network Controller", "Ethernet Controller"], "steps": ["reseat-ainic-card", "replace-ainic-card"]},
-      {"area": "Memory", "words": ["DIMM", "MEMORY MODULE", "P0 CHANNEL", "Memory Type"], "steps": ["reseat-dimm-s", "replace-dimm"]},
-      {"area": "NVMe drives", "words": ["NVMe", "STORAGE DRIVE", "Non-Volatile Memory", "Overall Drive", "Overall Storage", "Smart Check", "E1S"], "steps": ["reseat-nvme-drive", "replace-nvme-drive"]},
-      {"area": "PCIe / XGMI links", "words": ["BDF Device", "LSPCI", "xgmi", "Link Speed"], "steps": ["reseat-cables-power-pcie-mcio"]},
-      {"area": "Fans", "words": ["Fan"], "steps": []},
-      {"area": "Board data (FRU)", "words": ["FRU", "FIELD-REPLACEABLE UNIT"], "steps": []},
-      {"area": "Accelerator sensors (EAM)", "words": ["EAM", "ACCELERATOR"], "steps": []},
-      {"area": "Power", "words": ["PDB", "POWER DISTRIBUTION BOARD", "HSC", "PWR"], "steps": ["reseat-cables-power-pcie-mcio"]}
+      {
+        "area": "Leak detection",
+        "words": [
+          "LEAK"
+        ],
+        "steps": [
+          "check-coolant-connections"
+        ]
+      },
+      {
+        "area": "BIOS firmware",
+        "words": [
+          "SYSTEM FIRMWARE Version",
+          "BIOS Version"
+        ],
+        "steps": [
+          "re-flash-bios"
+        ]
+      },
+      {
+        "area": "BMC firmware",
+        "words": [
+          "MANAGEMENT CONTROLLER Version",
+          "BMC Version",
+          "BMC_"
+        ],
+        "steps": [
+          "re-flash-bmc"
+        ]
+      },
+      {
+        "area": "CPLD firmware",
+        "words": [
+          "CPLD Version",
+          "CPLD2 Version"
+        ],
+        "steps": [
+          "re-flash-cpld-hpm-lbb"
+        ]
+      },
+      {
+        "area": "AMC / accelerator firmware",
+        "words": [
+          "AMC_FW",
+          "EROT_FW",
+          "ROTCFG Version",
+          "EAM_FPGA",
+          "PHC_FPGA",
+          "GPU_IFWI",
+          "GPU_SEQUENCER",
+          "PLDM_BUNDLE",
+          "POWER_COMPONENTS"
+        ],
+        "steps": [
+          "re-flash-amc-accelerator-firmware"
+        ]
+      },
+      {
+        "area": "AINIC / network card",
+        "words": [
+          "AINIC",
+          "NETWORK ADAPTER",
+          "Network Controller",
+          "Ethernet Controller"
+        ],
+        "steps": [
+          "reseat-ainic-card",
+          "replace-ainic-card"
+        ]
+      },
+      {
+        "area": "Memory",
+        "words": [
+          "DIMM",
+          "MEMORY MODULE",
+          "P0 CHANNEL",
+          "Memory Type"
+        ],
+        "steps": [
+          "reseat-dimm-s",
+          "replace-dimm"
+        ]
+      },
+      {
+        "area": "NVMe drives",
+        "words": [
+          "NVMe",
+          "STORAGE DRIVE",
+          "Non-Volatile Memory",
+          "Overall Drive",
+          "Overall Storage",
+          "Smart Check",
+          "E1S"
+        ],
+        "steps": [
+          "reseat-nvme-drive",
+          "replace-nvme-drive"
+        ]
+      },
+      {
+        "area": "PCIe / XGMI links",
+        "words": [
+          "BDF Device",
+          "LSPCI",
+          "xgmi",
+          "Link Speed"
+        ],
+        "steps": [
+          "reseat-cables-power-pcie-mcio"
+        ]
+      },
+      {
+        "area": "Fans",
+        "words": [
+          "Fan"
+        ],
+        "steps": []
+      },
+      {
+        "area": "Board data (FRU)",
+        "words": [
+          "FRU",
+          "FIELD-REPLACEABLE UNIT"
+        ],
+        "steps": []
+      },
+      {
+        "area": "Accelerator sensors (EAM)",
+        "words": [
+          "EAM",
+          "ACCELERATOR"
+        ],
+        "steps": []
+      },
+      {
+        "area": "Power",
+        "words": [
+          "PDB",
+          "POWER DISTRIBUTION BOARD",
+          "HSC",
+          "PWR"
+        ],
+        "steps": [
+          "reseat-cables-power-pcie-mcio"
+        ]
+      }
     ],
     "_failure_rules_help": "EXAMPLE - check these with your engineers. When a check of the validation test fails, the first entry with one of its \"words\" in the name of the check is shown to the technician, with its \"steps\" (ids of the actions above) marked as suggested. Nothing is ticked automatically.",
     "feedback": {

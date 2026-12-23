@@ -10,7 +10,7 @@ printf 'PMCIMAGE' > "$W/sctl/firmware/pmc/pmc-1.1.bin"
 cd "$W/sctl/rackscans" && { command -v fsutil.exe >/dev/null && fsutil.exe file setCaseSensitiveInfo "$(cygpath -w "$PWD")" enable
   touch a A; [ "$(ls | wc -l)" -eq 2 ] && touch ../case_ok; rm -f a A; } >/dev/null 2>&1
 # Every device has its own BMC address: 127.0.0.1:8443-8465 are ports of the one mock Redfish BMC,
-# (8443-8470), 127.0.0.1:1-9 are BMCs that do not answer, OS 10.20.1.90-94 do not answer (see the stubs)
+# (8443-8475), 127.0.0.1:1-9 are BMCs that do not answer, OS 10.20.1.90-94 do not answer (see the stubs)
 rs() { local f="$W/sctl/rackscans/$1.csv"; shift; { echo "slot,type,serial,bmc_ip,os_ip,bmc_mac"; printf '%s,\n' "$@"; } > "$f"; }
 L=127.0.0.1:84; X=127.0.0.1:
 rs RK25A01  "1,compute,ZT25411,${L}43,10.20.1.11" "2,compute,ZT25412,${L}44,10.20.1.12" "3,compute,ZT25413,${L}45,10.20.1.13" \
@@ -22,6 +22,8 @@ rs RKSWONLY "19,switch,ZTSW02,${L}53,10.20.1.229"
 rs RKNEW    "1,compute,ZTDUP,${L}54,10.20.1.41" "2,compute,ZTGOOD,${L}55,10.20.1.42" "3,compute,ZTSAME,${L}56,10.20.1.43" "4,switch,ZTINV,${L}57,10.20.1.44" \
             "5,compute,ZTGOOD2,${L}59,10.20.1.45" "6,switch,ZTSW03,${L}60,10.20.1.46" "21,pmc,ZTPMCD,${L}58,"
 rs RKPMC    "21,pmc,ZTPMCX,${L}63,"
+rs RKSH2    "1,compute,ZTSH1,${L}74,10.20.1.81" "22,pmc,ZTSHB,${L}73," "21,pmc,ZTSHA,${L}72,"      # two power shelves (listed out of slot order)
+rs RKSHF    "21,pmc,ZTSHD,${X}1," "22,pmc,ZTSHE,${L}75,"                                    # the first power shelf does not answer
 # placeholders (N/A, -, 0.0.0.0, none) are not addresses: these servers do not clash with each other
 rs RKNA     "1,compute,ZTNA1,${L}64,N/A" "2,compute,ZTNA2,${L}65,-" "3,compute,ZTNA3,${L}66,0.0.0.0" "4,compute,ZTNA4,${L}67,N/A" \
             "19,switch,N/A,${L}68,10.20.1.71" "20,switch,none,${L}69,10.20.1.72" "21,pmc,-,${L}70,"

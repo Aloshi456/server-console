@@ -17,7 +17,7 @@ Options: --config PATH   use another config file
          --check         only check config.json and exit
 Hosted mode: --trust            log in once and confirm the identity of the gateway and server
              --import-pfx FILE  use the HTTPS certificate in a Windows .pfx file
-             --make-cert        self-signed HTTPS certificate for a pilot
+             --make-cert        self-signed HTTPS certificate (2 years), when IT has none to give
              --service          started by Windows: messages go to server.log in the data folder
 """
 import codecs
@@ -54,7 +54,7 @@ except ImportError as _e:  # friendly message for the "plain python" route
     input("Press Enter to close...")
     sys.exit(1)
 
-APP_VERSION = "3.3"
+APP_VERSION = "3.4"
 
 
 def _base_dir():
@@ -1263,6 +1263,10 @@ def reap_sessions(now=None):
 
 
 def daily_upkeep():
+    try:
+        cert_check(HOSTING)
+    except Exception as e:          # a certificate problem must not stop the history upkeep
+        print("certificate check:", e)
     history_prune(app_number("history_days", 365))
     path = os.path.join(os.path.dirname(HISTORY_DB), "history_backup.db")
     history_backup(path + ".new")
@@ -2993,8 +2997,48 @@ def _write_pem(h, cert_pem, key_pem):
         print("Wrote", path)
 
 
+CERT_DAYS = 730          # how long a certificate made by --make-cert lasts
+CERT_WARN_DAYS = 30      # warn this many days before the certificate in use runs out
+
+
+def cert_days_left(h):
+    """Whole days until the certificate in cert_file runs out (negative = already ran out)."""
+    from cryptography import x509
+    with open(in_base(h["cert_file"]), "rb") as f:
+        cert = x509.load_pem_x509_certificate(f.read())
+    end = getattr(cert, "not_valid_after_utc", None) or cert.not_valid_after.replace(tzinfo=datetime.timezone.utc)
+    return (end - datetime.datetime.now(datetime.timezone.utc)).days, end
+
+
+def cert_thumbprint(h):
+    """The SHA-1 thumbprint Windows shows when a technician installs the certificate (TRUST_CERTIFICATE.txt)."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    with open(in_base(h["cert_file"]), "rb") as f:
+        fp = x509.load_pem_x509_certificate(f.read()).fingerprint(hashes.SHA1()).hex().upper()
+    return " ".join(fp[i:i + 4] for i in range(0, len(fp), 4))
+
+
+def cert_check(h):
+    """Runs at start and once a day: a certificate that runs out stops every browser from opening the site."""
+    if not h:
+        return None
+    left, end = cert_days_left(h)
+    if left > CERT_WARN_DAYS:
+        return left
+    when = end.strftime("%Y-%m-%d")
+    if left < 0:
+        msg = "The HTTPS certificate ran out on %s. Browsers will refuse the site until it is replaced." % when
+    else:
+        msg = "The HTTPS certificate runs out on %s (in %d days). Replace it before then." % (when, left)
+    print("\nWARNING: " + msg + " See CERTIFICATE in SERVER_SETUP.txt.")
+    audit("CERT_EXPIRING", "-", note=msg)
+    return left
+
+
 def make_cert(h):
-    """Self-signed certificate for a pilot. Browsers show a warning until IT's certificate replaces it."""
+    """Self-signed certificate for a pilot. Browsers show a warning until it is trusted on each PC
+    (TRUST_CERTIFICATE.txt) or IT's certificate replaces it."""
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
@@ -3013,12 +3057,16 @@ def make_cert(h):
     now = datetime.datetime.now(datetime.timezone.utc)
     cert = (x509.CertificateBuilder().subject_name(who).issuer_name(who).public_key(key.public_key())
             .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(days=1))
-            .not_valid_after(now + datetime.timedelta(days=90))
+            .not_valid_after(now + datetime.timedelta(days=CERT_DAYS))
             .add_extension(x509.SubjectAlternativeName(names), critical=False)
+            .add_extension(x509.ExtendedKeyUsage([x509.oid.ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
             .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True).sign(key, hashes.SHA256()))
     _write_pem(h, cert.public_bytes(serialization.Encoding.PEM),
                key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
-    print("Self-signed certificate, valid 90 days. For the pilot only: browsers will warn about it.")
+    print("Self-signed certificate made, valid %d days (until %s)." % (CERT_DAYS, (now + datetime.timedelta(days=CERT_DAYS)).strftime("%Y-%m-%d")))
+    print("Browsers warn about it until it is trusted on each PC: see TRUST_CERTIFICATE.txt.")
+    print("Names it covers (technicians must type one of these): " + ", ".join(h["hostnames"]))
+    print("Thumbprint (give it to technicians with the certificate): " + cert_thumbprint(h))
     return 0
 
 
@@ -3074,6 +3122,11 @@ def serve_hosted(h):
     except (OSError, SystemExit) as e:
         print("\nCould not listen on port %s. Is another program (IIS?) using it? %s" % (h["port"], e))
         return 1
+    try:
+        left, end = cert_days_left(h)
+        print("\n HTTPS certificate: valid until %s (%d days left), thumbprint %s" % (end.strftime("%Y-%m-%d"), left, cert_thumbprint(h)))
+    except Exception as e:         # it loaded for HTTPS above, so this is only the date check
+        print("\n Could not read the certificate's end date:", e)
     if not os.path.exists(KNOWN_HOSTS):
         print("\nWARNING: no server has been confirmed yet, so nobody can sign in. Run --trust first.")
     threading.Thread(target=_reaper, daemon=True).start()

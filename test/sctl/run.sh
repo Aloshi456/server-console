@@ -77,6 +77,12 @@ t "rack scan, other case"     0 "compute: 3"                         -- rackscan
 t "rack scan missing"         2 "No rack scan"                       -- rackscan NORACK
 t "rack trays"                0 "ZTSW01"                             -- rack-trays RK25A01
 t "rack power: PSU0 critical" 1 "Critical"                           -- rack-power RK25A01
+t "shelf 2 only: power"       1 "Power shelf 2 of 2: slot 22, ZTSHB, BMC 127.0.0.1:8473"  -- rack-power RKSH2 2
+NOT="8473" t "shelf by serial: fw"  0 "controller 127.0.0.1:8472 .*Update FINISHED|Update FINISHED" -- rack-fw-update RKSH2 pmc/pmc-1.1.bin ZTSHA
+NOT="8472" t "shelf by BMC IP: fw"  0 "Update FINISHED"              -- rack-fw-update RKSH2 pmc/pmc-1.1.bin 127.0.0.1:8473
+NOT="8472" t "shelf 2 only: fw"     0 "controller 127.0.0.1:8473"    -- rack-fw-update RKSH2 pmc/pmc-1.1.bin 2
+t "rack-power all, one down"  3 "shelf 1 of 2: slot 21, ZTSHD, BMC 127.0.0.1:1: did not answer" -- rack-power RKSHF
+t "rack-power all, both seen" 3 "shelf 2 of 2: slot 22, ZTSHE, BMC 127.0.0.1:8475: problem found" -- rack-power RKSHF all
 t "rack switches"             0 "Switch tray slot 19"                -- rack-switches RK25A01
 t "arc json"                  0 '"rack_sn": "RK25A01"'               -- arc-json RK25A01
 t "rack nvme"                 0 "ZT25413 +3 +2 "                     -- rack-nvme RK25A01
@@ -234,6 +240,10 @@ t "real shared BMC, OS N/A"       2 "inv.csv .*ZTNA6, BMC 127.0.0.1:8471, OS -" 
 t "switch BMC claimed twice"      2 "ZTSWOLD.*BMC 127.0.0.1:8460"    -- switch-ac-cycle 10.20.1.46
 t "PMC BMC claimed twice: flash"  2 "RKOLD.csv .*slot 22, ZTPMCY, BMC 127.0.0.1:8463" -- rack-fw-update RKPMC pmc/pmc-1.1.bin
 t "PMC BMC claimed twice: power"  2 "ZTPMCY"                         -- rack-power RKPMC
+t "unknown shelf number"          2 "  2   slot 22   ZTSHB +BMC 127.0.0.1:8473"     -- rack-fw-update RKSH2 pmc/pmc-1.1.bin 3
+t "shelf of another rack"         2 "has no power shelf 'ZTPMC01'"   -- rack-fw-update RKSH2 pmc/pmc-1.1.bin ZTPMC01
+t "unknown shelf: rack-power"     2 "  1   slot 21   ZTSHA"          -- rack-power RKSH2 9
+t "rack without a power shelf"    2 "has no power shelf"             -- rack-fw-update RKSWONLY pmc/pmc-1.1.bin
 t "unknown server: multi power"   2 "NOTHING WAS DONE: 1 of 3"       -- power-multi ac-cycle ZT25411 NOPE ZT25412
 t "no BMC IP: multi power"        2 "NOTHING WAS DONE: 1 of 2"       -- power-multi off ZT25411 ZTNOBMC
 t "unknown switch: switch ac"     2 "NOTHING WAS DONE: 1 of 2"       -- switch-ac-cycle 10.20.1.219 10.20.9.9
@@ -241,6 +251,18 @@ if [ -e "$W/sctl/case_ok" ]; then t "scan files differ only by case" 2 "differ o
 else echo "SKIP  scan files differ only by case (this file system ignores case)"; fi
 sync; unset CALLS
 [ "$(rf_seen .)" = "$b" ]; ok $? "refused actions sent no Redfish request"
+
+# ---- several power shelves are flashed strictly one after the other (checked in the mock's request log, port = shelf)
+b="$(wc -l < "$W/mock.log")"
+t "2 shelves: both flashed"   0 "shelf 2 of 2: slot 22, ZTSHB, BMC 127.0.0.1:8473: updated and confirmed" -- rack-fw-update RKSH2 pmc/pmc-1.1.bin
+sync
+tail -n +$((b+1)) "$W/mock.log" | awk '$3==8472 && $1=="POST" && $2~/UpdateService\/update$/ {p=NR} p && $3==8472 && $2~/FirmwareInventory$/ {c=NR}
+  $3==8473 && !f {f=NR} $3==8473 && $1=="POST" && $2~/UpdateService\/update$/ {q=NR} END {exit !(p && c > p && f > c && q > f)}'
+ok $? "shelf 2 was touched only after shelf 1 was flashed and read back"
+b="$(wc -l < "$W/mock.log")"
+CALLS="0:8475" t "first shelf fails: stop" 3 "shelf 2 of 2: slot 22, ZTSHE, BMC 127.0.0.1:8475: NOT touched" -- rack-fw-update RKSHF pmc/pmc-1.1.bin
+sync
+! tail -n +$((b+1)) "$W/mock.log" | grep -q ' 8475$'; ok $? "the second shelf got no request at all"
 
 # ---- read-only tables: the unclear server is skipped, the others are still checked
 t "duplicate serial: status table" 2 "ZTDUP +SKIPPED"                -- status ZT25411 ZTDUP

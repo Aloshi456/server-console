@@ -1,0 +1,53 @@
+SERVER CONSOLE - STOP THE "NOT PRIVATE" WARNING ON YOUR PC
+===========================================================
+
+The Server Console website uses its own certificate, not one from IT. Until your PC trusts
+it, Edge and Chrome say "Your connection isn't private". Do this once per PC and Windows
+login. It takes two minutes and does not need administrator rights.
+
+You need two things from the person who runs Server Console:
+  - the file server-console.crt
+  - its THUMBPRINT, a code like  1A2B 3C4D 5E6F ...  (40 letters and numbers)
+
+Check the thumbprint in step 3. If it does not match, STOP and tell them: someone may be
+pretending to be the site.
+
+
+1. Copy server-console.crt to your PC (for example to Downloads) and double-click it.
+
+2. Click "Install Certificate...".
+     Store Location:  Current User                                    > Next
+     Choose "Place all certificates in the following store" > Browse...
+     Pick "Trusted Root Certification Authorities"                    > OK > Next > Finish
+
+3. Windows shows a Security Warning with a Thumbprint (sha1).
+   Compare it with the thumbprint you were given, character by character.
+     Same      > click Yes.
+     Different > click No, and tell the person who runs Server Console.
+
+4. Close EVERY Edge or Chrome window, open it again and go to the address you were given,
+   for example  https://server-console/
+   Type the name exactly as given: the certificate only covers the names it was made for.
+   The padlock shows and there is no warning.
+
+   Firefox keeps its own list. Settings > Privacy & Security > Certificates >
+   View Certificates > Authorities > Import > pick server-console.crt >
+   tick "Trust this CA to identify websites" > OK.
+
+
+5. WHEN THE CERTIFICATE IS RENEWED (about every 2 years) you get a new file and thumbprint.
+   Remove the old one first:
+     Press Windows+R, type  certmgr.msc  and press Enter.
+     Open Trusted Root Certification Authorities > Certificates.
+     Find the one named after the site (for example server-console), right-click > Delete.
+   Then do steps 1 to 4 with the new file.
+
+
+IF IT DOES NOT WORK
+  - "Install Certificate" is missing or refused: your PC's policy does not allow it. You can
+    still use the site: on the warning page click Advanced > Continue. Only do that when the
+    address bar shows exactly the address you were given.
+  - Still a warning after step 4: check the address is typed exactly as given (name versus
+    IP address matters), and that every browser window was closed.
+  - Never install a certificate for Server Console that came from anywhere else, and never
+    click Yes in step 3 when the thumbprint differs.
