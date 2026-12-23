@@ -55,7 +55,7 @@ except ImportError as _e:  # friendly message for the "plain python" route
     input("Press Enter to close...")
     sys.exit(1)
 
-APP_VERSION = "3.5"
+APP_VERSION = "3.6"
 
 
 def _base_dir():
@@ -571,7 +571,7 @@ def audit(event, target, label="", command="", exit_code="", duration="", note="
     if note:
         parts.append("note=" + note.replace("\n", " "))
     if command:
-        parts.append("cmd=" + command.replace("\n", " "))
+        parts.append("cmd=" + " \u23ce ".join(command.splitlines()))
     line = re.sub(r"[\r\n]+", " ", " | ".join(parts))      # one line per event, whatever the texts contain
     with _audit_lock:
         try:
@@ -1150,12 +1150,13 @@ const HttpBackend = {
   stop: job => api("/api/stop", { job }),
   history: f => api("/api/history?" + new URLSearchParams(f)),
   historyRun: id => api("/api/history/" + id),
-  exportCsv(f) { const a = document.createElement("a"); a.href = "/api/history.csv?" + new URLSearchParams(Object.assign({}, csvToken, f)); document.body.appendChild(a); a.click(); a.remove(); },
+  // download = the browser saves the file and does not count it as leaving the page (that asks first while a command runs)
+  exportCsv(f) { const a = document.createElement("a"); a.href = "/api/history.csv?" + new URLSearchParams(Object.assign({}, csvToken, f)); a.download = ""; document.body.appendChild(a); a.click(); a.remove(); },
   troubleConfig: () => api("/api/trouble/config"),
   troubleCase: (test, target) => api("/api/trouble/case?" + new URLSearchParams({ test, target })),
   troubleCases: () => api("/api/trouble/cases"),
   troubleClose: (test, target, technician, case_id) => api("/api/trouble/close", { test, target, technician, case_id }).then(r => r.case),
-  troubleCsv() { const a = document.createElement("a"); a.href = "/api/trouble/events.csv?" + new URLSearchParams(csvToken); document.body.appendChild(a); a.click(); a.remove(); },
+  troubleCsv() { const a = document.createElement("a"); a.href = "/api/trouble/events.csv?" + new URLSearchParams(csvToken); a.download = ""; document.body.appendChild(a); a.click(); a.remove(); },
   troubleTest(test, target, onData, technician, draft) { draft = draft || {}; return streamPost("/api/trouble/test", { test, target, technician, software: draft.software || [], hardware: draft.hardware || [], feedback: draft.feedback || "", seen: draft.seen }, onData); },
   run(button, values, onData, technician, rev) { return streamPost("/api/run", { button, values, technician, rev }, onData); }
 };
@@ -1641,6 +1642,10 @@ def api_stop():
     return jsonify(ok=True)
 
 
+# What sctl prints for a firmware update that runs on the jump host by itself: Stop, a closed page or a time limit end only the view.
+GOES_ON = ("This update runs on the jump host by itself", "Following the running update")
+
+
 def stop_job(job, why):
     if job["stopped"]:
         return
@@ -1743,6 +1748,9 @@ def stream_response(label, cmd, tech, shown_inputs, pty=True, timeout=300, after
         dec = codecs.getincrementaldecoder("utf-8")("replace")
         chan.settimeout(0.25)
         result, beat, held = {}, start, ""
+
+        def goes_on():
+            return bool(job["stopped"]) and any(x in "".join(saved) for x in GOES_ON)
         try:
             while True:
                 if timeout and not job["stopped"] and time.time() - start > timeout:
@@ -1784,7 +1792,7 @@ def stream_response(label, cmd, tech, shown_inputs, pty=True, timeout=300, after
             if code is None and job["stopped"]:
                 code = 130
             result = {"exit": code, "duration": round(time.time() - start, 2),
-                      "stopped": bool(job["stopped"]), "timed_out": job["stopped"] == "timeout"}
+                      "stopped": bool(job["stopped"]), "timed_out": job["stopped"] == "timeout", "goes_on": goes_on()}
             if code is None and not job["stopped"]:
                 result["error"] = "Connection lost while the command was running"
             if after:
@@ -1801,6 +1809,8 @@ def stream_response(label, cmd, tech, shown_inputs, pty=True, timeout=300, after
         except GeneratorExit:                          # browser tab closed mid-run
             stop_job(job, "browser closed")
             result = {"exit": None, "duration": round(time.time() - start, 2), "stopped": True}
+            if goes_on():
+                saved.append("\n[The page was closed. The firmware update goes on on the jump host: see Follow a firmware update]\n")
             raise
         finally:
             if owner is not None:                      # time to read the result before the idle sign-out
@@ -1811,12 +1821,14 @@ def stream_response(label, cmd, tech, shown_inputs, pty=True, timeout=300, after
                 chan.close()
             except Exception:
                 pass
-            ev = "STOPPED" if job["stopped"] else "RUN"
+            on = goes_on()
+            ev = "VIEW_ENDED" if on else "STOPPED" if job["stopped"] else "RUN"
             dur = result.get("duration", round(time.time() - start, 2))
             audit(ev, target, btn.get("label"), cmd, result.get("exit", ""), dur,
-                  note=("stopped by " + job["stopped"]) if job["stopped"] else result.get("error", ""), tech=tech, who=who)
+                  note=("view ended by " + job["stopped"] + ", the firmware update goes on") if on
+                  else ("stopped by " + job["stopped"]) if job["stopped"] else result.get("error", ""), tech=tech, who=who)
             code = result.get("exit")
-            status = ("timeout" if job["stopped"] == "timeout" else "stopped" if job["stopped"]
+            status = ("view" if on else "timeout" if job["stopped"] == "timeout" else "stopped" if job["stopped"]
                       else "error" if result.get("error") or not result else "ok" if code == 0 else "failed")
             result["status"] = status
             history_add(started=started, finished=_now(), technician=tech, who=who, server=target, button=btn.get("label"),
@@ -3184,22 +3196,24 @@ def _content_items(content):
 
 
 def describe_changes(old, new):
+    """What a save changes, in words, for the person who saves, Saved changes and audit.log. Nothing is cut or left out:
+    the end of a long command, or a setting that goes into a command, is where something could be hidden."""
     a, b, out = _content_items(old), _content_items(new), []
 
-    def short(v):
-        v = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
-        return v if len(v) <= 400 else v[:400] + "…"
+    def text(v):                      # a second line of a command is marked: on one line, in audit.log, it would look like part of the first
+        return "\n    \u23ce ".join(v.splitlines()) if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
     for k in b:
         if k not in a:
-            cmd = b[k].get("command") or b[k].get("test_command") or ""
-            out.append("Added: " + k + ("\n    " + short(cmd) if cmd else ""))
+            main = "command" if b[k].get("command") else "test_command"
+            out.append("Added: " + k + ("\n    " + text(b[k][main]) if b[k].get(main) else "")
+                       + "".join("\n    %s: %s" % (f.replace("_", " "), text(v)) for f, v in b[k].items() if f != main and v not in ("", None)))
     out += ["Removed: " + k for k in a if k not in b]
     for k in b:
         if k in a and a[k] != b[k]:
             for f in sorted(set(a[k]) | set(b[k])):
                 if a[k].get(f) != b[k].get(f):
                     out.append("Changed: %s, %s\n    was: %s\n    now: %s" % (
-                        k, f.replace("_", " "), short(a[k].get(f, "(not set)")), short(b[k].get(f, "(not set)"))))
+                        k, f.replace("_", " "), text(a[k].get(f, "(not set)")), text(b[k].get(f, "(not set)"))))
     steps = [ts_actions(x.get("troubleshooting") or {}) for x in (old, new)]
     for kind in ("software", "hardware"):
         was, now = ({x["id"]: x["label"] for x in s[kind]} for s in steps)
@@ -3250,7 +3264,7 @@ def save_content(content, base, note, user, dry=False):
                               (_now(), user, note, json.dumps(changes), json.dumps(content))).lastrowid
         CFG, CFG_ERRORS, CONTENT_VERSION = cfg, [], vid
     audit("ADMIN_BUTTONS", "-", note="version %d%s: %s" % (vid, " (%s)" % note if note else "",
-                                                           "; ".join(re.sub(r"\s+", " ", c) for c in changes)[:4000]), tech=user, who=cur_who())
+                                                           "; ".join(re.sub(r"\s+", " ", c) for c in changes)), tech=user, who=cur_who())
     return 200, {"version": vid, "changes": changes}
 
 
@@ -3422,7 +3436,7 @@ def api_admin_audit():
             lines = f.read().decode("utf-8", "replace").split("\n")[1 if cut else 0:]
     except OSError:
         pass
-    hits = [x[:3000] for x in reversed(lines) if x and q in x.lower()]
+    hits = [x for x in reversed(lines) if x and q in x.lower()]
     return jsonify(lines=hits[:500], total=len(hits), older=cut > 0)
 
 

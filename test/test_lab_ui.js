@@ -1,7 +1,7 @@
 const { chromium } = require('playwright');
 const res = []; const check = (n, ok, i) => { res.push(ok); console.log((ok ? 'PASS ' : 'FAIL ') + n + (i ? '  -- ' + String(i).slice(0, 200) : '')); };
 (async () => {
-  const b = await chromium.launch(); const p = await b.newPage({ viewport: { width: 1300, height: 850 }, acceptDownloads: true });
+  const b = await chromium.launch(); const p = await (await b.newContext({ viewport: { width: 1300, height: 850 }, acceptDownloads: true })).newPage();      // its own context: page.close() then asks like a person closing the tab
   const errs = []; p.on('pageerror', e => errs.push(e.message));
   await p.goto('file://' + require('path').resolve(__dirname, '../out/ServerConsole_TestLab.html'));
   await p.waitForSelector('[data-r="mselect"]:visible');
@@ -23,6 +23,28 @@ const res = []; const check = (n, ok, i) => { res.push(ok); console.log((ok ? 'P
   const det = await p.textContent('[data-r="hDetail"]'); check('Lab: History detail', /Technician 2/.test(det) && /Look for=WARN/.test(det), det.slice(0, 200));
   await p.screenshot({ path: 'lab_history.png' });
   const [dl] = await Promise.all([p.waitForEvent('download'), p.click('[data-r="hCsv"]')]); check('Lab: CSV download', /\.csv$/.test(dl.suggestedFilename()));
+  // a risky question: Enter (a barcode scanner ends with it) must not answer it
+  await p.click('[data-r="tabConsole"]');
+  await p.click('.sc-btn:has-text("Power & resets")');
+  await p.selectOption('[data-r2="action"]', await p.$eval('[data-r2="action"]', s => [...s.options].find(o => /AC cycle/.test(o.textContent)).value));
+  const ran = () => p.evaluate(() => document.querySelector('[data-r="out"]').textContent.length);
+  const open = () => p.isVisible('[data-r="modal"]'), before = await ran();
+  await p.fill('[data-in="server"]', ''); await p.click('[data-in="server"]');
+  await p.keyboard.type('ZT25A104'); await p.keyboard.press('Enter'); await p.keyboard.press('Enter');      // scanner: text, then CR + LF
+  await p.waitForTimeout(150); await p.keyboard.press('Enter'); await p.keyboard.type('ZT25A104'); await p.keyboard.press('Enter'); await p.waitForTimeout(200);
+  check('Lab: Enter does not confirm a risky action', await open() && await ran() === before && await p.evaluate(() => document.querySelector('[data-r="stop"]').disabled), await p.textContent('[data-r="mtitle"]'));
+  await p.keyboard.press('Tab'); check('Lab: Tab goes to Cancel first', await p.evaluate(() => document.activeElement.dataset.r) === 'mcancel');
+  await p.keyboard.press('Escape'); check('Lab: Escape cancels', !await open() && await ran() === before);
+  await p.click('[data-r2="run"]'); await p.waitForTimeout(100); await p.click('[data-r="mok"]'); await p.waitForFunction(n => document.querySelector('[data-r="out"]').textContent.length > n, before);
+  check('Lab: a click on the button runs it', !await open());
+  // closing or reloading the page: asks only while something runs
+  const asked = []; let stay = true; p.on('dialog', d => { asked.push(d.type()); return stay ? d.dismiss() : d.accept(); });
+  if (await p.isEnabled('[data-r="stop"]')) await p.click('[data-r="stop"]'); await done();
+  await p.click('.sc-btn:text-is("Ping a device")'); await p.selectOption('[data-in="host"]', '10.0.0.1'); await p.click('[data-r2="run"]'); await p.waitForFunction(() => !document.querySelector('[data-r="stop"]').disabled);
+  await p.close({ runBeforeUnload: true }); await p.waitForTimeout(500);
+  check('Lab: closing the page while a command runs asks first', asked.join() === 'beforeunload' && !p.isClosed() && await p.isEnabled('[data-r="stop"]'), asked.join());
+  await p.click('[data-r="stop"]'); await done(); await p.evaluate(() => { window.stillHere = 1; dispatchEvent(new Event('beforeunload', { cancelable: true })) || (window.stillHere = 'asked'); });
+  check('Lab: no question when nothing runs', await p.evaluate(() => window.stillHere) === 1 && asked.length === 1, asked.join());
   // config tab: add a button and apply
   await p.click('[data-p="config"]');
   await p.fill('#abGroup', 'System'); await p.fill('#abLabel', 'Kernel version'); await p.fill('#abCmd', 'uname -a'); await p.click('#abAdd'); await p.click('#cfgApply');

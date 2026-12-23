@@ -103,6 +103,7 @@ class SimServer {
     this.reset();
   }
   reset() {
+    this.fwJobs = [];
     const rnd = mulberry(42), now = Date.now(), fs = new Map();
     const dir = p => fs.set(p, { dir: true, mtime: now - 86400000 * 3 });
     ["/", "/exports", "/var", "/var/log", "/etc", "/home", "/home/tech", "/tmp"].forEach(dir);
@@ -544,7 +545,7 @@ const SITE = (() => {
   });
   return rows;
 })();
-const SCTL_HELP = [["ips", "SERVER", "BMC, OS and USB-drive IPs [1]"], ["logs", "SERVER list|cat PATH", "Test logs on the server OS (Troubleshoot tab)"], ["fru", "SERVER ipmi|redfish|both", "FRU data [8]"], ["fru85", "SERVER", "FRU 85 Board Extra [56]"], ["cpu-rev", "SERVER", "CPU revision / stepping [22]"], ["cfgowner", "SERVER", "CFGOWNER BIOS attribute [34]"], ["rf-discover", "SERVER", "Redfish resources [31]"], ["scan", "assembly|offline SERVER", "Assembly / offline scan [6][7]"], ["sensors", "SERVER ipmi|redfish|both", "Sensors [5]"], ["leak", "SERVER", "Leak detection [23]"], ["leak-watch", "SECONDS SERVERS...", "Leak monitoring [30]"], ["eam-state", "SERVER", "EAM state [24]"], ["eam-thermal", "SERVER", "EAM thermal [25]"], ["amc", "SERVER", "AMC status [26]"], ["power", "SERVER status|on|off|soft|dc-cycle|ac-cycle", "Power [13]"], ["power-multi", "OP SERVERS...", "Power many servers [47][48]"], ["bmc-reset", "SERVER", "BMC cold reset [19]"], ["amc-reset", "SERVER", "AMC reset [20]"], ["boot-show", "SERVER", "Boot options [12]"], ["boot-set", "SERVER TARGET Once|Continuous", "Change boot device [12]"], ["boot-bios", "SERVER next|now", "Boot to BIOS setup [55]"], ["nopost", "SERVER", "No-POST diagnostics [9]"], ["postcodes", "SERVER COUNT", "POST codes / XGMI hang [28]"], ["ztsa701", "check|apply SERVERS...", "OCI BIOS setting ZTSA-701 [57][58][59]"], ["fw-list", "SERVER", "Firmware versions [4]"], ["fw-update", "SERVER COMPONENT/IMAGE", "Firmware update BMC/BIOS/CPLD/AMC [15][16]"], ["rack-fw-update", "RACK pmc|psu/IMAGE [all|SHELF]", "PMC / PSU update, every power shelf one at a time [17][18]"], ["fw-inband", "SERVER", "In-band update commands [32]"], ["cpld-dump", "SERVER", "CPLD dump [14]"], ["cpld-compare", "SERVER [SERVER2]", "Compare CPLD dumps [33]"], ["asiccc", "SERVERS...", "asiccc FW/driver check [60]"], ["console", "SERVER LINES once|follow", "Server STDOUT (host console) [2]"], ["bmc-journal", "SERVER boot|errors|latest LINES", "BMC journal [10]"], ["amc-journal", "SERVER LINES", "AMC journal [11]"], ["cper-get", "SERVER", "Download AMC CPER files [35]"], ["cper-decode", "SERVER", "Decode CPER files [36]"], ["eam-logs", "SERVER", "Collect EAM logs [37]"], ["ainic", "SERVER", "AINIC (Vulcano) cards [27]"], ["ainic-diag", "SERVER", "AINIC full diagnostics [38]"], ["i2c", "SERVER list|BUS", "I2C devices [21]"], ["autorun", "SERVER", "Start autorun [3]"], ["autorun-log", "SERVER LINES", "Follow autorun log [3]"], ["test-route", "SERVER", "Test route [29]"], ["rackscan", "RACK", "Rack scan [40]"], ["rack-trays", "RACK", "Node / switch trays [45]"], ["rack-power", "RACK [all|SHELF]", "Rack PMC / PSU, every power shelf [41]"], ["rack-switches", "RACK", "Rack switch trays [42]"], ["arc-json", "RACK", "Create ARC json [43]"], ["rack-nvme", "RACK", "NVMe of all servers in rack [44]"], ["rack-ac-cycle", "RACK", "AC cycle whole rack [46]"], ["switch-ac-cycle", "OS_IPS...", "AC cycle switch trays [49]"], ["status", "SERVERS...", "Latest status of servers [39]"], ["ips-multi", "SERVERS...", "Server IPs [52]"], ["fw-multi", "SERVERS...", "Server firmware, mismatches marked [53]"], ["drivers-multi", "SERVERS...", "Server drivers, mismatches marked [54]"], ["selftest", "", "Check this helper's setup"], ["help", "", "This list [61]"]];
+const SCTL_HELP = [["ips", "SERVER", "BMC, OS and USB-drive IPs [1]"], ["logs", "SERVER list|cat PATH", "Test logs on the server OS (Troubleshoot tab)"], ["fru", "SERVER ipmi|redfish|both", "FRU data [8]"], ["fru85", "SERVER", "FRU 85 Board Extra [56]"], ["cpu-rev", "SERVER", "CPU revision / stepping [22]"], ["cfgowner", "SERVER", "CFGOWNER BIOS attribute [34]"], ["rf-discover", "SERVER", "Redfish resources [31]"], ["scan", "assembly|offline SERVER", "Assembly / offline scan [6][7]"], ["sensors", "SERVER ipmi|redfish|both", "Sensors [5]"], ["leak", "SERVER", "Leak detection [23]"], ["leak-watch", "SECONDS SERVERS...", "Leak monitoring [30]"], ["eam-state", "SERVER", "EAM state [24]"], ["eam-thermal", "SERVER", "EAM thermal [25]"], ["amc", "SERVER", "AMC status [26]"], ["power", "SERVER status|on|off|soft|dc-cycle|ac-cycle", "Power [13]"], ["power-multi", "OP SERVERS...", "Power many servers [47][48]"], ["bmc-reset", "SERVER", "BMC cold reset [19]"], ["amc-reset", "SERVER", "AMC reset [20]"], ["boot-show", "SERVER", "Boot options [12]"], ["boot-set", "SERVER TARGET Once|Continuous", "Change boot device [12]"], ["boot-bios", "SERVER next|now", "Boot to BIOS setup [55]"], ["nopost", "SERVER", "No-POST diagnostics [9]"], ["postcodes", "SERVER COUNT", "POST codes / XGMI hang [28]"], ["ztsa701", "check|apply SERVERS...", "OCI BIOS setting ZTSA-701 [57][58][59]"], ["fw-list", "SERVER", "Firmware versions [4]"], ["fw-update", "SERVER COMPONENT/IMAGE", "Firmware update BMC/BIOS/CPLD/AMC [15][16]"], ["rack-fw-update", "RACK pmc|psu/IMAGE [all|SHELF]", "PMC / PSU update, every power shelf one at a time [17][18]"], ["fw-follow", "[SERVER|RACK]", "Firmware updates: list, and follow the running one"], ["rack-fw-stop", "RACK", "PMC / PSU update: do not start on the next shelf"], ["fw-inband", "SERVER", "In-band update commands [32]"], ["cpld-dump", "SERVER", "CPLD dump [14]"], ["cpld-compare", "SERVER [SERVER2]", "Compare CPLD dumps [33]"], ["asiccc", "SERVERS...", "asiccc FW/driver check [60]"], ["console", "SERVER LINES once|follow", "Server STDOUT (host console) [2]"], ["bmc-journal", "SERVER boot|errors|latest LINES", "BMC journal [10]"], ["amc-journal", "SERVER LINES", "AMC journal [11]"], ["cper-get", "SERVER", "Download AMC CPER files [35]"], ["cper-decode", "SERVER", "Decode CPER files [36]"], ["eam-logs", "SERVER", "Collect EAM logs [37]"], ["ainic", "SERVER", "AINIC (Vulcano) cards [27]"], ["ainic-diag", "SERVER", "AINIC full diagnostics [38]"], ["i2c", "SERVER list|BUS", "I2C devices [21]"], ["autorun", "SERVER", "Start autorun [3]"], ["autorun-log", "SERVER LINES", "Follow autorun log [3]"], ["test-route", "SERVER", "Test route [29]"], ["rackscan", "RACK", "Rack scan [40]"], ["rack-trays", "RACK", "Node / switch trays [45]"], ["rack-power", "RACK [all|SHELF]", "Rack PMC / PSU, every power shelf [41]"], ["rack-switches", "RACK", "Rack switch trays [42]"], ["arc-json", "RACK", "Create ARC json [43]"], ["rack-nvme", "RACK", "NVMe of all servers in rack [44]"], ["rack-ac-cycle", "RACK", "AC cycle whole rack [46]"], ["switch-ac-cycle", "OS_IPS...", "AC cycle switch trays [49]"], ["status", "SERVERS...", "Latest status of servers [39]"], ["ips-multi", "SERVERS...", "Server IPs [52]"], ["fw-multi", "SERVERS...", "Server firmware, mismatches marked [53]"], ["drivers-multi", "SERVERS...", "Server drivers, mismatches marked [54]"], ["selftest", "", "Check this helper's setup"], ["help", "", "This list [61]"]];
 const SITE_ENV = { ZTSA701_ATTRS: '{"SmtMode":"Disabled","XgmiSpeed":"32G"} (example)', XGMI_HANG_CODES: "0xB2 0xB3 (example)", AMC_JOURNAL_CMD: "ssh root@amc journalctl --no-pager -n {N}", CPLD_DUMP_CMD: "cpldtool dump (example)", EAM_LOG_CMD: "eamtool logs (example)", AINIC_DIAG_CMD: "nicctl show card (example)", AUTORUN_CMD: "/opt/autorun/run.sh (example)", TEST_ROUTE_CMD: "mes-route {SN} (example)", ASICCC_CMD: "/opt/asiccc/asiccc --bmc {BMC} (example)", INBAND_UPDATE_CMDS: "sudo amd-fwupd --all (example)", SCAN_DIR: "/data/scans (example)" };
 
 function simHw(sim, sn) {
@@ -552,7 +553,7 @@ function simHw(sim, sn) {
   if (!sim.hw.has(sn)) {
     const odd = sn === "ZT25A107";
     sim.hw.set(sn, { power: "on", boot: sn === "ZT25A203" ? "PCIResourceConfigStarted" : "OSRunning", override: ["None", "Disabled"],
-      fw: { bmc_active: odd ? "2.14.0" : "2.15.0", bios_active: "1.3.0", hpm_cpld: "0x0D", lbb_cpld: "0x05", amc: "1.0.0" },
+      fw: { bmc_active: odd ? "2.13.0" : "2.14.0", bios_active: "1.2.0", hpm_cpld: "0x0C", lbb_cpld: "0x04", amc: "0.9.3" },
       bios: { CfgOwner: "OCI", SmtMode: "Enabled", XgmiSpeed: "32G" }, pending: {}, cper: false });
   }
   return sim.hw.get(sn);
@@ -575,6 +576,23 @@ function sctlTable(rows, head) {
   return all.map((r, n) => r.map((c, i) => (c || "").padEnd(w[i])).join("  ").trimEnd() + (n === 0 ? "\n" + w.map(x => "-".repeat(x)).join("  ") : "")).join("\n") + "\n";
 }
 
+// A firmware update is its own process on the jump host, as with the real sctl: a page only watches its log. Stop, a closed page or a
+// lost connection end the view, not the update. locks = the BMCs (and the rack) that nothing else may flash or restart meanwhile.
+function fwStart(sim, what, names, locks, work) {
+  const J = { at: "", what, names: names.map(x => String(x).toLowerCase()), locks, log: "", code: null, stop: "" };
+  const d = new Date(), p = n => String(n).padStart(2, "0"); J.at = d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+  (sim.fwJobs = sim.fwJobs || []).unshift(J);
+  const pause = ms => new Promise(r => setTimeout(r, ms / (sim.settings.speed || 1)));
+  work(t => { J.log += t; }, pause, J).then(c => { J.code = c; }, e => { J.log += "Simulator error: " + e.message + "\n"; J.code = 3; });
+  return J;
+}
+function fwBusy(sim, locks) { for (const J of sim.fwJobs || []) if (J.code === null) { const n = J.locks.find(x => locks.includes(x)); if (n) return { name: n, J, by: "started by tech at " + J.at.slice(0, 16) }; } return null; }
+async function* fwWatch(ctx, J) {
+  let n = 0;
+  try { for (;;) { const end = J.code !== null; if (J.log.length > n) { const t = J.log.slice(n); n = J.log.length; yield t; } if (end) break; await ctx.sleep(60); } }
+  catch (e) { if (e instanceof Interrupt && ctx.job.abortReason !== "connlost") ctx.err("\nThis view has ended. THE UPDATE GOES ON on the jump host - do not power anything off.\nTo see it again: Firmware > Follow a firmware update.\n"); throw e; }
+  ctx.code = J.code;
+}
 CMDS["~/sctl/sctl"] = async function* (args, stdin, ctx) {
   const sim = this, cfgd = !!sim.settings.siteConfigured, act = args[0] || "help", a = args.slice(1);
   const hr = t => "\n== " + t + " ==\n";
@@ -603,13 +621,18 @@ CMDS["~/sctl/sctl"] = async function* (args, stdin, ctx) {
     yield "\n" + (n - bad) + " of " + n + " OK, " + bad + " failed\n"; ctx.code = bad ? 1 : 0;
   };
   const S = id => { const T = one(id); return T; };
+  // Nothing may cut the power of a server that is being flashed, and no AC cycle runs while the power shelves of its rack are being flashed
+  const fwText = (what, b) => "a firmware update is running on " + what + " (" + b.by + "). Wait until it has finished: Firmware > Follow a firmware update.";
+  const shelvesOf = r => "the power shelves of rack " + String(r).toLowerCase(), rackBusy = r => r && fwBusy(sim, ["rack-" + String(r).toLowerCase()]);
+  const flashing = (X, op) => { const b = X.bmc && fwBusy(sim, [X.bmc]), r = op === "ac-cycle" && !b && rackBusy(X.rack); if (b || r) ctx.err("ERROR: " + (b ? fwText(X.sn, b) : fwText(shelvesOf(X.rack), r)) + "\n"); return !!(b || r); };
+  const refuse = (X, op) => { if (!flashing(X, op)) return false; sctlErr(ctx, "NOTHING WAS DONE.", 2); return true; };
   let T;
   switch (act) {
     case "help": yield "Usage: sctl ACTION ARGS   (Server Console calls these for you)\n\n" + SCTL_HELP.map(([n, ar, d]) => "  " + n.padEnd(16) + ar.padEnd(44) + d).join("\n") + "\n"; return;
-    case "version": yield "sctl 1.0.0\n"; return;
+    case "version": yield "sctl 1.1.0\n"; return;
     case "selftest":
-      yield hr("sctl 1.0.0 on " + sim.hostname + " as tech") + "  settings file: /home/tech/sctl/sctl.env (found)\n" + hr("Tools") + ["ipmitool", "python3", "curl", "ssh", "sshpass", "column", "ping", "sha256sum", "nvme"].map(t => "  " + t.padEnd(12) + "/usr/bin/" + t).join("\n") + "\n  cper-convert MISSING\n";
-      yield hr("Data") + "  BMC user/password : root / set\n  OS login          : root via key /home/tech/.ssh/id_ed25519\n  rack scans        : /home/tech/sctl/rackscans (2 files)\n  firmware images   : /home/tech/sctl/firmware\n      bmc/obmc-2.15.0.tar\n      bios/bios-1.3.0.bin\n      hpm_cpld/hpm-cpld-0x0D.jed\n      lbb_cpld/lbb-cpld-0x05.jed\n";
+      yield hr("sctl 1.1.0 on " + sim.hostname + " as tech") + "  settings file: /home/tech/sctl/sctl.env (found)\n" + hr("Tools") + ["ipmitool", "python3", "curl", "ssh", "sshpass", "column", "ping", "sha256sum", "setsid", "flock", "nvme"].map(t => "  " + t.padEnd(12) + "/usr/bin/" + t).join("\n") + "\n  cper-convert MISSING\n";
+      yield hr("Data") + "  BMC user/password : root / set\n  OS login          : root via key /home/tech/.ssh/id_ed25519\n  rack scans        : /home/tech/sctl/rackscans (2 files)\n  firmware images   : /home/tech/sctl/firmware\n      bmc/obmc-2.15.0.tar\n      bios/bios-1.3.0.bin\n      hpm_cpld/hpm-cpld-0x0D.jed\n      lbb_cpld/lbb-cpld-0x05.jed\n  firmware updates  : /home/tech/sctl/fw-jobs\n";
       yield hr("Site settings still empty (those actions will say NOT CONFIGURED)") + (cfgd ? "  none\n" : Object.keys(SITE_ENV).map(k => "  " + k).join("\n") + "\n"); return;
     case "ips":
       if (!(T = S(a[0]))) return;
@@ -666,7 +689,7 @@ CMDS["~/sctl/sctl"] = async function* (args, stdin, ctx) {
       if (!(T = S(a[0])) || !needBmc(T)) return; await wait(300);
       yield hr("AMC on " + who(T)) + rf(T, "GET", "/redfish/v1/Managers/amc0") + "  Id               amc0\n  Name             AMC\n  ManagerType      ManagementController\n  FirmwareVersion  " + simHw(sim, T.sn).fw.amc + "\n  PowerState       On\n  Status           Enabled / OK\n"; return;
     case "power": {
-      if (!(T = S(a[0]))) return; const op = a[1], H = simHw(sim, T.sn); yield hr("Power " + op + ": " + who(T));
+      if (!(T = S(a[0]))) return; const op = a[1], H = simHw(sim, T.sn); if (op !== "status" && refuse(T)) return; yield hr("Power " + op + ": " + who(T));
       if (bmcDown(T)) { yield ipmi(T, "chassis power " + op) + "Error: Unable to establish IPMI v2 / RMCP+ session\n"; ctx.code = 3; return; }
       await wait(400);
       if (op === "status") { yield ipmi(T, "chassis power status") + "Chassis Power is " + H.power + "\n  Health OK, BootProgress " + (H.power === "on" ? H.boot : "None") + "\n"; return; }
@@ -675,16 +698,18 @@ CMDS["~/sctl/sctl"] = async function* (args, stdin, ctx) {
       yield ipmi(T, "chassis power " + (op === "dc-cycle" ? "cycle" : op)) + "Chassis Power Control: " + word + "\n"; H.power = op === "off" || op === "soft" ? "off" : "on"; return; }
     case "power-multi": {
       const op = a[0]; sim._nowait = true; let bad = 0, n = 0; const list = sctlTargets(a.slice(1));
+      const held = op === "status" ? 0 : list.map(t => sctlResolve(t)).filter(X => X && flashing(X, op)).length;
+      if (held) { sim._nowait = false; return sctlErr(ctx, "NOTHING WAS DONE: " + held + " of " + list.length + " server(s) in the list cannot be used (see above). Fix or remove them, then run it again.", 2); }
       try { for (const t of list) { n++; yield "\n### [" + n + "/" + list.length + "] " + t + "\n"; const sub = this.ctx(ctx.job, x => ctx.err(x)); sub.err = x => ctx.err(x); yield* CMDS["~/sctl/sctl"].call(this, ["power", t, op], null, sub); if (sub.code) bad++; await wait(300); } } finally { sim._nowait = false; }
       yield "\n" + (n - bad) + " of " + n + " OK, " + bad + " failed\n";
       if (op === "ac-cycle" || op === "dc-cycle") { yield "\nWaiting 90s, then checking every server once:\n"; await wait(1500); const sub = this.ctx(ctx.job, x => ctx.err(x)); yield* CMDS["~/sctl/sctl"].call(this, ["status"].concat(a.slice(1)), null, sub); }
       ctx.code = bad ? 1 : 0; return; }
     case "bmc-reset":
-      if (!(T = S(a[0])) || !needBmc(T)) return; yield hr("BMC cold reset: " + who(T)) + ipmi(T, "mc reset cold") + "Sent cold reset command to MC\n"; await wait(1500); yield "Waiting for " + T.bmc + " to answer ping (max 600s)........ - up after 140s\n"; return;
+      if (!(T = S(a[0])) || !needBmc(T) || refuse(T)) return; yield hr("BMC cold reset: " + who(T)) + ipmi(T, "mc reset cold") + "Sent cold reset command to MC\n"; await wait(1500); yield "Waiting for " + T.bmc + " to answer ping (max 600s)........ - up after 140s\n"; return;
     case "amc-reset":
-      if (!(T = S(a[0])) || !needBmc(T)) return; await wait(400); yield hr("AMC reset: " + who(T)) + rf(T, "POST", "/redfish/v1/Managers/amc0/Actions/Manager.Reset", '{"ResetType": "GracefulRestart"}') + "  Reset requested for /redfish/v1/Managers/amc0\n"; return;
+      if (!(T = S(a[0])) || !needBmc(T) || refuse(T)) return; await wait(400); yield hr("AMC reset: " + who(T)) + rf(T, "POST", "/redfish/v1/Managers/amc0/Actions/Manager.Reset", '{"ResetType": "GracefulRestart"}') + "  Reset requested for /redfish/v1/Managers/amc0\n"; return;
     case "boot-show": case "boot-set": case "boot-bios": {
-      if (!(T = S(a[0])) || !needBmc(T)) return; const H = simHw(sim, T.sn);
+      if (!(T = S(a[0])) || !needBmc(T) || act === "boot-bios" && a[1] === "now" && refuse(T)) return; const H = simHw(sim, T.sn);
       if (act === "boot-set") { H.override = [a[1], a[2]]; yield hr("Set boot " + a[1] + " (" + a[2] + ") on " + who(T)) + rf(T, "PATCH", "/redfish/v1/Systems/system", JSON.stringify({ Boot: { BootSourceOverrideTarget: a[1], BootSourceOverrideEnabled: a[2] } })); }
       else if (act === "boot-bios") { H.override = ["BiosSetup", "Once"]; yield hr("Boot to BIOS setup: " + who(T)) + rf(T, "PATCH", "/redfish/v1/Systems/system", '{"Boot": {"BootSourceOverrideTarget": "BiosSetup", "BootSourceOverrideEnabled": "Once"}}'); }
       else yield hr("Boot options of " + who(T)) + ipmi(T, "chassis bootparam get 5") + "Boot parameter version: 1\nBoot parameter 5 is valid/unlocked\nBoot parameter data: " + (H.override[0] === "None" ? "0000000000" : "a004000000") + "\n\n";
@@ -720,20 +745,56 @@ CMDS["~/sctl/sctl"] = async function* (args, stdin, ctx) {
       if (!(T = S(a[0])) || !needBmc(T)) return; await wait(500); const H = simHw(sim, T.sn);
       yield hr("Firmware of " + who(T)) + rf(T, "GET", "/redfish/v1/UpdateService/FirmwareInventory") + sctlTable(Object.entries(H.fw).map(([k, v]) => [k, k, v, "True", "OK"]), ["Id", "Name", "Version", "Updateable", "Health"]) + "\n" + ipmi(T, "mc info") + "Firmware Revision         : " + H.fw.bmc_active.split(".").slice(0, 2).join(".") + "\n"; return; }
     case "fw-update": case "rack-fw-update": {
-      const rel = a[1], comp = rel.split("/")[0];
-      let list = null;
-      if (act === "fw-update") { if (!(T = S(a[0])) || !needBmc(T)) return; } else { list = shelves(a[0], a[2]); if (typeof list === "string") return sctlErr(ctx, list, 2); T = Object.assign({}, list[0]); }
+      const rel = a[1], comp = rel.split("/")[0], rack = act === "rack-fw-update"; let list;
+      if (!rack) { if (!(T = S(a[0]))) return; if (T.type === "pmc") return sctlErr(ctx, "NOTHING WAS FLASHED: " + T.sn + " is a power shelf, not a server. Use Firmware > Update PMC or Update PSUs.", 2); list = [T]; } else { list = shelves(a[0], a[2]); if (typeof list === "string") return sctlErr(ctx, list, 2); }
       const have = ["bmc/obmc-2.15.0.tar", "bios/bios-1.3.0.bin", "hpm_cpld/hpm-cpld-0x0D.jed", "lbb_cpld/lbb-cpld-0x05.jed", "amc/amc-1.0.0.tar", "pmc/pmc-1.1.bin", "psu/psu-2.0.hex"];
       if (!have.includes(rel)) return sctlErr(ctx, "Firmware image '" + rel + "' not found in /home/tech/sctl/firmware. Copy it there or fix the image list in config.json.", 2);
-      for (let n = 0; n < (list ? list.length : 1); n++) { if (list) T = Object.assign({}, list[n]);
-      yield (list && list.length > 1 ? hr("Power shelf " + (n + 1) + " of " + list.length + ": slot " + T.slot + "  " + T.sn + "  BMC " + T.bmc) : "") + hr(act === "fw-update" ? "Update " + comp + " on " + who(T) : "Update " + comp + " through the power shelf controller " + T.bmc + " (rack " + T.rack + ")") + "  Image  /home/tech/sctl/firmware/" + rel + "\n  Size   " + (33554432 + rel.length * 4099) + " bytes\n  SHA256 9f2c41d0a8e7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1\n";
-      if (comp === "bios" && simHw(sim, T.sn).power === "on") ctx.err("WARNING: host is ON - many BMCs only flash BIOS with the host off (Power & resets > Power off).\n");
-      yield hr("Updating") + rf(T, "GET", "/redfish/v1/UpdateService") + "[redfish] POST https://" + T.bmc + "/redfish/v1/UpdateService/update  multipart UpdateParameters={} UpdateFile=" + rel.split("/")[1] + "\n";
-      for (const p of [0, 12, 35, 61, 88, 100]) { await wait(700); yield "  " + new Date().toTimeString().slice(0, 8) + "  " + (p < 100 ? "Running " : "Completed ") + p + "%\n"; }
-      yield "   - Image " + rel.split("/")[1] + " activated\n\n  Update FINISHED\n"; }
-      if (list && list.length > 1) yield hr("Summary") + list.map((x, i) => "  Power shelf " + (i + 1) + " (" + x.sn + "): updated\n").join("");
-      if (act === "fw-update") { const v = { bmc: ["bmc_active", "2.15.0"], bios: ["bios_active", "1.3.0"], hpm_cpld: ["hpm_cpld", "0x0D"], lbb_cpld: ["lbb_cpld", "0x05"], amc: ["amc", "1.0.0"] }[comp]; if (v) simHw(sim, T.sn).fw[v[0]] = v[1]; if (comp === "bmc") { await wait(800); yield "Waiting for " + T.bmc + " to answer ping (max 900s)...... - up after 160s\n"; } }
-      return; }
+      const all = rack ? shelves(a[0], "all") : [], locks = (rack ? ["rack-" + a[0].toLowerCase()] : []).concat(list.map(x => x.bmc)), busy = fwBusy(sim, locks);
+      if (busy) return sctlErr(ctx, "NOTHING WAS FLASHED: " + fwText(busy.name.startsWith("rack-") ? shelvesOf(a[0]) : busy.name, busy), 2);
+      const above = !rack && rackBusy(T.rack); if (above) return sctlErr(ctx, "NOTHING WAS FLASHED: " + fwText(shelvesOf(T.rack), above), 2);      // the shelves give the servers their power
+      for (const x of rack ? rackRows(a[0]).filter(x => x.type !== "pmc") : []) { const b = fwBusy(sim, [x.bmc]); if (b) return sctlErr(ctx, "NOTHING WAS FLASHED: these power shelves give a server its power, and " + fwText(x.sn, b), 2); }
+      const names = rack ? [a[0]].concat(...list.map(x => [x.sn, x.bmc])) : [T.sn, T.bmc, T.os, T.rack || ""];
+      const J = fwStart(sim, rel + (rack ? " on rack " + a[0] + ", " + list.length + " of " + all.length + " power shelves" : " on " + T.sn), names, locks, async (say, pause, J) => {
+        const id = x => "shelf " + (all.findIndex(y => y.sn === x.sn) + 1) + " of " + all.length + ": slot " + x.slot + ", " + x.sn + ", BMC " + x.bmc;
+        const versions = f => sctlTable(Object.entries(f).map(([k, v]) => [k, k, v, "True", "OK"]), ["Id", "Name", "Version", "Updateable", "Health"]);
+        const [key, ver] = { bmc: ["bmc_active", "2.15.0"], bios: ["bios_active", "1.3.0"], hpm_cpld: ["hpm_cpld", "0x0D"], lbb_cpld: ["lbb_cpld", "0x05"], amc: ["amc", "1.0.0"], pmc: ["pmc_active", "1.1"], psu: ["psu_active", "2.0"] }[comp];
+        let rc = 0, sum = "", stop = "";
+        say(hr(!rack ? "Update " + comp + " on " + who(list[0]) : list.length > 1 ? "Update " + comp + " on " + list.length + " power shelves of rack " + a[0] + ", one at a time" : "Update " + comp + " through the power shelf controller " + list[0].bmc + " (rack " + a[0] + ")")
+          + (list.length > 1 ? "  Each shelf must be back and answering before the next one is touched.\n" : "") + "  Image  /home/tech/sctl/firmware/" + rel + "\n  Size   " + (33554432 + rel.length * 4099) + " bytes\n  SHA256 9f2c41d0a8e7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f0a9b8c7d6e5f4a3b2c1\n");
+        if (comp === "bios" && simHw(sim, list[0].sn).power === "on") say("WARNING: host is ON - some BMCs only flash a BIOS with the host off. Do NOT switch it off now. If this update fails, switch it off first and run it again.\n");
+        for (const [n, x] of list.entries()) {
+          if (!stop && J.stop) { stop = "Stopped because " + J.stop + " asked for it"; rc = Math.max(rc, 1); }
+          if (stop) { sum += "  " + id(x) + ": NOT touched\n"; continue; }
+          if (list.length > 1) say(hr("Power shelf " + (n + 1) + " of " + list.length + ": slot " + x.slot + ", " + x.sn + ", BMC " + x.bmc));
+          if (bmcDown(x)) { say("ERROR: no Redfish answer from " + x.bmc + " (timed out)\n  " + x.bmc + " does not answer: nothing was flashed on it.\n"); if (rack) sum += "  " + id(x) + ": FAILED: did not answer, not flashed\n"; else say("\nResult: " + x.sn + ", BMC " + x.bmc + ": FAILED: did not answer, not flashed\n"); rc = 3; stop = "Stopped at the first problem"; continue; }
+          const H = simHw(sim, x.sn), f = rack ? (H.shelf = H.shelf || { pmc_active: "1.0", psu_active: "1.9" }) : H.fw;
+          if (!rack) say(hr("Before") + versions(f) + hr("Updating"));
+          say(rf(x, "GET", "/redfish/v1/UpdateService") + "[redfish] POST https://" + x.bmc + "/redfish/v1/UpdateService/update  multipart UpdateParameters={} UpdateFile=" + rel.split("/")[1] + "\n");
+          for (const p of [0, 12, 35, 61, 88, 100]) { await pause(700); say("  " + new Date().toTimeString().slice(0, 8) + "  " + (p < 100 ? "Running " : "Completed ") + p + "%\n"); }
+          say("   - Image " + rel.split("/")[1] + " activated\n\n  Update FINISHED\n");
+          if (rack || comp === "bmc") { await pause(800); say("Waiting for " + x.bmc + " to answer ping (max 900s)...... - up after 160s\n"); }
+          const was = f[key], ok = was !== ver; f[key] = ver;
+          say("  Reading the versions back (this can take a few minutes) ...\n  Read back after the update:\n" + (ok ? "  " + key + ": " + was + " -> " + ver + "\n" : "  No version changed: either this image was already installed, or the update did not take effect.\n"));
+          if (!ok && /^bios$|_cpld$/.test(comp)) say("  A BIOS or CPLD can keep showing the old version until the server has restarted (BIOS: DC cycle, CPLD: AC cycle).\n  Restart it when it may go down, then use Firmware > Check firmware versions.\n");
+          const k = ok ? "updated and confirmed" : "NOT confirmed: the update finished, but no version changed"; if (!ok) rc = Math.max(rc, 1);
+          if (rack) sum += "  " + id(x) + ": " + k + "\n"; else say(hr("After") + versions(f) + "\nResult: " + x.sn + ", BMC " + x.bmc + ": " + k + "\n");
+        }
+        if (rack) say("\nSummary, rack " + a[0] + ":\n" + sum + (stop && list.length > 1 ? stop + ": the shelves not touched keep their old firmware and stay powered.\n" : ""));
+        return rc;
+      });
+      yield "This update runs on the jump host by itself. Closing the page or pressing Stop ends only this view, NOT the update.\nTo see it again: Firmware > Follow a firmware update.\n";
+      yield* fwWatch(ctx, J); return; }
+    case "fw-follow": {
+      const want = (a[0] || "").toLowerCase(), jobs = (sim.fwJobs || []).filter(J => !want || J.names.includes(want)), run = jobs.filter(J => J.code === null);
+      yield hr("Firmware updates" + (want ? " of " + a[0] : "") + ", newest first") + (jobs.length ? jobs.slice(0, 10).map(J => "  " + J.at + "  " + (J.code === null ? "RUNNING" : J.code === 0 ? "finished" : "exit " + J.code).padEnd(10) + "  " + "tech".padEnd(12) + "  " + J.what + "\n").join("") : "  none\n");
+      if (!jobs.length) { if (want) ctx.code = 2; return; }
+      if (run.length === 1) { yield hr("Following the running update (Stop ends only this view)"); yield* fwWatch(ctx, run[0]); return; }
+      if (run.length) { yield "\n" + run.length + " updates are running. Enter the server or rack to follow one of them.\n"; return; }
+      yield "\nNo update is running" + (want ? " on " + a[0] : "") + ".\n"; if (!want) return;
+      yield hr("Output of the last one"); yield* fwWatch(ctx, jobs[0]); return; }
+    case "rack-fw-stop": {
+      const b = fwBusy(sim, ["rack-" + String(a[0]).toLowerCase()]); if (!b) return sctlErr(ctx, "No power shelf update is running on rack " + a[0] + ".", 2);
+      b.J.stop = "tech"; yield "Asked the update of rack " + a[0] + " (" + b.by + ") to stop.\nThe power shelf that is being updated now is finished first; no other shelf is started after it.\nIts result: Firmware > Follow a firmware update.\n"; return; }
     case "fw-inband":
       if (!(T = S(a[0]))) return; yield hr("In-band update commands for " + who(T));
       if (!cfgd) { yield notconf("INBAND_UPDATE_CMDS", "the in-band (from the OS) update commands, ; separated"); return; }
@@ -750,7 +811,7 @@ CMDS["~/sctl/sctl"] = async function* (args, stdin, ctx) {
       return; }
     case "asiccc":
       if (!cfgd) { yield notconf("ASICCC_CMD", "how the asiccc tool is started (it may use {SN} {BMC} {OS})"); return; }
-      yield* each(a, async function* (X) { yield show("/opt/asiccc/asiccc --bmc " + X.bmc + " (example)") + "asiccc: FW  bmc " + simHw(sim, X.sn).fw.bmc_active + "  bios 1.3.0  cpld 0x0D/0x05   drivers amdgpu 6.10.5 ionic 25.1.0   " + (X.sn === "ZT25A107" ? "MISMATCH bmc" : "PASS") + "\n"; return X.sn !== "ZT25A107"; }); return;
+      yield* each(a, async function* (X) { yield show("/opt/asiccc/asiccc --bmc " + X.bmc + " (example)") + "asiccc: FW  bmc " + simHw(sim, X.sn).fw.bmc_active + "  bios " + simHw(sim, X.sn).fw.bios_active + "  cpld " + simHw(sim, X.sn).fw.hpm_cpld + "/" + simHw(sim, X.sn).fw.lbb_cpld + "   drivers amdgpu 6.10.5 ionic 25.1.0   " + (X.sn === "ZT25A107" ? "MISMATCH bmc" : "PASS") + "\n"; return X.sn !== "ZT25A107"; }); return;
     case "console": {
       if (!(T = S(a[0])) || !needBmc(T)) return; yield hr("Host console (serial) of " + who(T)) + show("ssh root@" + T.bmc + " 'tail -n " + a[1] + (a[2] === "follow" ? " -F " : " ") + "/var/log/obmc-console.log'");
       const hang = T.sn === "ZT25A203"; const lines = ["AMD AGESA v9 Turin PI 1.0.0.4", "Initializing XGMI links ...", hang ? "XGMI: link 3 training timeout, retrying" : "XGMI: all links trained at 32G", hang ? "XGMI: link 3 training timeout, retrying" : "Booting Linux 6.8.0-45-generic", hang ? "" : "Ubuntu 24.04.1 LTS node-" + T.sn.toLowerCase() + " ttyS0", hang ? "" : "node-" + T.sn.toLowerCase() + " login:"].filter(Boolean);
@@ -865,6 +926,8 @@ CMDS["~/sctl/sctl"] = async function* (args, stdin, ctx) {
       yield hr("AC cycle every server in rack " + a[0] + " (one at a time, 5s apart)"); yield* CMDS["~/sctl/sctl"].call(this, ["power-multi", "ac-cycle", "rack:" + a[0]], null, ctx); return;
     case "switch-ac-cycle": {
       for (const x of a) if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(x)) return sctlErr(ctx, "'" + x + "' is not an IP address (this action takes switch tray OS IPs).", 2);
+      const held = a.map(ip => SITE.find(r => r.os === ip)).filter(X => X && flashing(X, "ac-cycle")).length;
+      if (held) return sctlErr(ctx, "NOTHING WAS DONE: " + held + " of " + a.length + " server(s) in the list cannot be used (see above). Fix or remove them, then run it again.", 2);
       let n = 0, bad = 0;
       for (const ip of a) { n++; yield "\n### [" + n + "/" + a.length + "] " + ip + "\n"; const X = SITE.find(r => r.os === ip); if (!X) { yield "ERROR: " + ip + " is not in any rack scan, so its BMC is unknown. Add it to the rack scan or set SWITCH_AC_CYCLE_CMD.\n"; bad++; continue; } if (X.type !== "switch") yield "WARNING: " + X.sn + " is listed as '" + X.type + "', not a switch tray.\n"; await wait(500); yield "[redfish] POST https://" + X.bmc + "/redfish/v1/Chassis/chassis/Actions/Chassis.Reset  {\"ResetType\": \"PowerCycle\"}\n  Chassis.Reset PowerCycle accepted\n"; }
       yield "\n" + (n - bad) + " of " + n + " OK, " + bad + " failed\n"; ctx.code = bad ? 1 : 0; return; }
@@ -999,11 +1062,12 @@ class SimBackend {
       clearTimeout(timer); this.jobs.delete(jobId);
       const duration = (Date.now() - t0) / 1000;
       const res = { exit: code === undefined ? null : code, duration, stopped: !!job.aborted && job.abortReason !== "connlost", timed_out: job.abortReason === "timeout" };
+      res.goes_on = res.stopped && /This update runs on the jump host by itself|Following the running update/.test(out);
       if (job.abortReason === "connlost") { res.exit = null; res.error = "Connection lost while the command was running"; }
       if (error) res.error = error;
       if (after) { const before = out; Object.assign(res, (await after(res, before, job.emit, job)) || {}); }
-      const status = res.timed_out ? "timeout" : res.stopped ? "stopped" : res.error ? "error" : res.exit === 0 ? "ok" : "failed";
-      this.log(res.stopped ? "STOPPED" : "RUN", { tech, label, cmd, exit: res.exit === null ? "" : res.exit, duration, note: res.stopped ? "stopped by " + job.abortReason : res.error || "" });
+      const status = res.goes_on ? "view" : res.timed_out ? "timeout" : res.stopped ? "stopped" : res.error ? "error" : res.exit === 0 ? "ok" : "failed";
+      this.log(res.goes_on ? "VIEW_ENDED" : res.stopped ? "STOPPED" : "RUN", { tech, label, cmd, exit: res.exit === null ? "" : res.exit, duration, note: res.goes_on ? "view ended by " + job.abortReason + ", the firmware update goes on" : res.stopped ? "stopped by " + job.abortReason : res.error || "" });
       this.addHistory({ started, finished: this.now(), technician: tech, button: label, inputs: shown, command: cmd, exit_code: res.exit, duration: Math.round(duration * 100) / 100, status, output: out });
       return res;
     })();

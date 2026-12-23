@@ -292,6 +292,10 @@ check(sorted(x.split("\n")[0] for x in sc.describe_changes(old, say)) == sorted(
     "Changed: Power › Power status, command", "Changed: the order of the buttons", 'Removed: Shared input "lines"',
     'Changed: Failure type "Memory", words', "Changed: the order of the failure types", "Changed: Troubleshooting settings, max rounds", 'Renamed: hardware step "Reseat DIMM(s)" is now "Reseat the DIMM"']), sc.describe_changes(old, say))
 check(sc.describe_changes(old, copy.deepcopy(old)) == [], "no change")
+say = copy.deepcopy(old)
+say["groups"][0]["buttons"][0]["command"] = "echo hello   # only a note\nreboot"
+got = " ".join(sc.describe_changes(old, say)[0].split())      # as audit.log writes it
+check(got.endswith("now: echo hello # only a note \u23ce reboot"), "the second command must not look like a part of the note: " + got)
 
 # ------------------------------------------------------------------ 7. versions, going back, restart
 r = lea.open("GET", "/api/admin/versions").json
@@ -300,7 +304,7 @@ check("content" not in r["versions"][0], "the list should stay small")
 check(post(lea, "restore", {"version": 1, "base": 2}).status == 409, "conflict")
 check(post(lea, "restore", {"version": 99, "base": 3}).status == 404 and post(lea, "restore", {"version": "1 OR 1=1", "base": 3}).status == 404, "unknown version")
 r = post(lea, "restore", {"version": 1, "base": 3, "dry": True})
-check(r.status == 200 and "Added: Power › Slow\n    SLEEP" in r.json["changes"] and sc.CONTENT_VERSION == 3, r.text)
+check(r.status == 200 and "Added: Power › Slow\n    SLEEP\n    timeout: 0" in r.json["changes"] and sc.CONTENT_VERSION == 3, r.text)
 check(post(lea, "restore", {"version": 1, "base": 3}).json["version"] == 4 and "Slow" in labels(tom.load()) and "Hello" not in labels(lea.load()), "restore")
 r = post(lea, "restore", {"version": 1, "base": 4})
 check(r.status == 400 and "same" in r.json["error"], r.text)
@@ -401,6 +405,23 @@ r = boss.open("GET", "/api/admin/audit?q=admin_").json
 check(any("ADMIN_BUTTONS" in x and 'technician="lea"' in x and "client=127.0.0.1" in x for x in r["lines"]), r["lines"][:3])
 check(any("ADMIN_PEOPLE" in x and "tom: technician -> removed" in x for x in r["lines"]) and any("ADMIN_ACCESS" in x for x in r["lines"]), "people in the audit log")
 check(any("version 3" in x and "echo {name} {size}" in x for x in r["lines"]), "the new command is in the audit log")
+# nothing can hide at the end of a long command: it is shown whole before saving, in Saved changes, in audit.log and on the Audit log page
+v, c = draft(lea)
+LONG = "echo " + "a" * 9000 + " && echo THE-END"
+c["groups"][0]["buttons"][0]["command"] = LONG
+for dry in (True, False):
+    r = post(lea, "content", {"content": c, "base": v, "dry": dry})
+    check(r.status == 200 and any(x.endswith("now: " + LONG) for x in r.json["changes"]), "a long command is cut (dry=%s): %s" % (dry, r.text[-200:]))
+check(any(x.endswith("now: " + LONG) for x in lea.open("GET", "/api/admin/versions").json["versions"][0]["changes"]), "cut in Saved changes")
+check(LONG in open(sc.AUDIT_PATH, encoding="utf-8").read(), "cut in audit.log")
+check(any(LONG in x for x in boss.open("GET", "/api/admin/audit?q=the-end").json["lines"]), "cut on the Audit log page")
+# a new button or test shows everything that ends up in a command, not only its main command
+one = {"groups": [], "input_presets": {}, "troubleshooting": {"tests": []}}
+two = copy.deepcopy(one)
+two["groups"] = [{"name": "Tools", "buttons": [{"label": "New", "command": "echo {x}", "role": "lead", "inputs": [{"name": "x", "options": ["a", "$(reboot)"]}]}]}]
+two["troubleshooting"]["tests"] = [{"id": "t", "label": "T", "test_command": "run-it", "log_find": {"list": "ls /a", "read": "cat {file}; reboot"}}]
+r = "\n".join(sc.describe_changes(one, two))
+check(all(x in r for x in ("echo {x}", "$(reboot)", "role: lead", "run-it", "cat {file}; reboot")), r)
 r = boss.open("GET", "/api/admin/audit?q=denied").json
 check(any("leads only" in x and 'technician="tom"' in x for x in r["lines"]), r["lines"][:3])
 sc.audit("RUN", "x", "fake\n2026-01-01 00:00:00 | SIGN_IN", "a\r\nb")
@@ -411,6 +432,7 @@ check(not any(p in raw for p in PEOPLE.values()), "password in the audit log")
 # ------------------------------------------------------------------ 11. the page itself; one-PC mode has no Admin page
 page = boss.open("GET", "/").text
 check("AdminUI" in page and "__UI_ADMIN__" not in page, "page")
+check(page.count('a.href = "/api/') == page.count('a.download = "";') == 2, "a CSV link without download counts as leaving the page, which asks first while a command runs")
 sc.daily_upkeep()
 import sqlite3
 with contextlib.closing(sqlite3.connect(os.path.join(TMP, "history_backup.db"))) as con:

@@ -48,11 +48,14 @@ def until(fn, seconds=8):
 
 
 # ------------------------------------------------------------------ what the fake server does with a command
+SAYS = [b"started\n"]            # what a command that keeps running prints first
+
+
 def on_exec(user, command, ch):
     cmd = command.decode()
     time.sleep(0.05)                # the "exec accepted" reply has to go out first
     if "SLEEP" in cmd:
-        ch.sendall(b"started\n")
+        ch.sendall(SAYS[0])
         ch.settimeout(40)
         try:
             ch.recv(1)              # Ctrl+C, or the connection closes
@@ -232,6 +235,42 @@ check(live.read(8) == b"started\n", "did not start")
 check(ben.open("POST", "/api/stop", {"job": job}).json["ok"] is False and job in sc.JOBS, "Ben stopped Ana's command")
 check(ana.open("POST", "/api/stop", {"job": job}).json["ok"] is True, "Ana could not stop her own command")
 check(b'"stopped": true' in live.read(), "not stopped")
+
+# a firmware update runs on the jump host by itself: Stop or a closed page end the view, and History and audit.log must not call the update stopped
+def last_run(want):
+    for _ in range(100):
+        row = ana.open("GET", "/api/history").json["runs"][0]
+        if row["status"] == want:
+            break
+        time.sleep(0.1)
+    return row, open(sc.AUDIT_PATH, encoding="utf-8").read().strip().split("\n")[-1]
+
+
+flash, SAYS[0] = SAYS[0], b"This update runs on the jump host by itself.\n"
+live = ana.open("POST", "/api/run", {"button": G + "0", "values": {}}, raw=True)
+check(live.read(len(SAYS[0])) == SAYS[0], "did not start")
+ana.open("POST", "/api/stop", {"job": live.getheader("X-Job-Id")})
+check(b'"goes_on": true' in live.read(), "the page has to know that the update goes on")
+row, line = last_run("view")
+check(row["status"] == "view" and "| VIEW_ENDED |" in line and "note=view ended by user, the firmware update goes on" in line, (row, line))
+live = ana.open("POST", "/api/run", {"button": G + "0", "values": {}}, raw=True)
+check(live.read(len(SAYS[0])) == SAYS[0], "did not start")
+live.close()
+n = row["id"]
+for _ in range(100):
+    row, line = last_run("view")
+    if row["id"] != n:
+        break
+    time.sleep(0.1)
+check(row["id"] != n and row["status"] == "view" and "view ended by browser closed" in line, (row, line))
+check("The page was closed. The firmware update goes on" in ana.open("GET", "/api/history/%s" % row["id"]).text, "the saved output has to say it")
+SAYS[0] = flash
+live = ana.open("POST", "/api/run", {"button": G + "0", "values": {}}, raw=True)
+live.read(8)
+ana.open("POST", "/api/stop", {"job": live.getheader("X-Job-Id")})
+check(b'"goes_on": false' in live.read(), "an ordinary command")
+row, line = last_run("stopped")
+check(row["status"] == "stopped" and "| STOPPED |" in line and "note=stopped by user" in line, (row, line))
 
 # ------------------------------------------------------------------ 9. same rack, two people
 TS = {"test": "rack-test", "target": "rack03"}

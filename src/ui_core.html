@@ -127,6 +127,7 @@
 .sc-modal[hidden]{display:none}
 .sc-dialog{background:var(--panel);border:1px solid var(--line2);border-radius:12px;padding:24px;width:448px;max-width:100%;box-shadow:0 25px 50px -12px rgba(0,0,0,.7);animation:scin .18s ease-out}
 @keyframes scin{from{opacity:0;transform:translateY(6px) scale(.98)}}
+.sc-dialog:focus{outline:none}
 .sc-dialog h3{margin:0 0 8px;font-size:17px;font-weight:600;letter-spacing:-.01em}
 .sc-dialog p{margin:0 0 16px;color:var(--muted);white-space:pre-wrap;line-height:1.6}
 .sc-dialog .sc-cmd{margin-bottom:16px;white-space:pre-wrap;max-height:45vh;overflow:auto;overflow-wrap:anywhere}
@@ -152,7 +153,7 @@
 .sc-htable td.mono{font-family:var(--mono);font-size:12px;color:var(--accent-text);word-break:break-all}
 .sc-hcount{color:var(--faint);font-size:12px;padding:10px 12px}
 .sc-st{font-weight:500}
-.sc-st.ok{color:var(--ok-text)}.sc-st.failed,.sc-st.error{color:var(--err-text)}.sc-st.rejected{color:#fda4af}.sc-st.stopped,.sc-st.timeout{color:var(--warn-text)}
+.sc-st.ok{color:var(--ok-text)}.sc-st.failed,.sc-st.error{color:var(--err-text)}.sc-st.rejected{color:#fda4af}.sc-st.stopped,.sc-st.view,.sc-st.timeout{color:var(--warn-text)}
 .sc-hdetail{flex:1;display:flex;flex-direction:column;gap:12px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px 20px;min-width:0;overflow:auto}
 .sc-meta{display:grid;grid-template-columns:112px 1fr;gap:6px 12px;font-size:13px;margin:0;font-variant-numeric:tabular-nums}
 .sc-meta dt{color:var(--faint)}.sc-meta dd{margin:0;word-break:break-all}
@@ -917,7 +918,7 @@ function ConsoleUI(root, backend, opts) {
       <div class="sc-hfilters">
         <label>Technician<select data-r="hTech"><option value="">Everyone</option></select></label>
         <label>Button<select data-r="hBtn"><option value="">All buttons</option></select></label>
-        <label>Result<select data-r="hStatus"><option value="">Any</option><option value="ok">Succeeded</option><option value="failed">Failed (exit code not 0)</option><option value="stopped">Stopped</option><option value="timeout">Time limit</option><option value="rejected">Blocked input</option><option value="error">Connection error</option></select></label>
+        <label>Result<select data-r="hStatus"><option value="">Any</option><option value="ok">Succeeded</option><option value="failed">Failed (exit code not 0)</option><option value="stopped">Stopped</option><option value="view">View ended, firmware update went on</option><option value="timeout">Time limit</option><option value="rejected">Blocked input</option><option value="error">Connection error</option></select></label>
         <label>From<input type="date" data-r="hFrom"></label>
         <label>To<input type="date" data-r="hTo"></label>
         <label>Input/output contains<input data-r="hQ" placeholder="e.g. FAIL"></label>
@@ -930,7 +931,7 @@ function ConsoleUI(root, backend, opts) {
       </div>
     </div>
     <div class="sc-hist" data-r="viewAdmin" hidden></div>
-    <div class="sc-modal" data-r="modal" hidden><div class="sc-dialog" role="dialog" aria-modal="true">
+    <div class="sc-modal" data-r="modal" hidden><div class="sc-dialog" data-r="mdialog" role="dialog" aria-modal="true" tabindex="-1">
       <h3 data-r="mtitle"></h3><p data-r="mtext"></p><div class="sc-cmd" data-r="mcmd" hidden></div>
       <input data-r="minput" hidden autocomplete="off"><select data-r="mselect" hidden></select>
       <div class="row"><button data-r="mcancel">Cancel</button><button class="primary" data-r="mok">OK</button></div>
@@ -954,7 +955,7 @@ function ConsoleUI(root, backend, opts) {
   /* modal */
   let modalResolve = null;
   function modal({ title, text, cmd, input, choices, okText, danger, cancelText }) {
-    R.mtitle.textContent = title; R.mtext.textContent = text || ""; R.mtext.hidden = !text;
+    R.mtitle.textContent = title; R.mdialog.setAttribute("aria-label", title); R.mtext.textContent = text || ""; R.mtext.hidden = !text;
     R.mcmd.hidden = !cmd; R.mcmd.textContent = cmd || "";
     R.minput.hidden = !input; R.minput.value = "";
     R.mselect.hidden = !choices; R.mselect.innerHTML = "";
@@ -964,7 +965,8 @@ function ConsoleUI(root, backend, opts) {
     R.mok.textContent = okText || "OK"; R.mok.className = danger ? "danger" : "primary";
     R.mcancel.textContent = cancelText || "Cancel";
     R.modal.hidden = false;
-    setTimeout(() => (input ? R.minput : choices ? R.mselect : R.mok).focus(), 30);
+    // A risky question starts on no button: a barcode scanner ends with Enter, and that must not say yes (or cancel) by itself.
+    setTimeout(() => (input ? R.minput : choices ? R.mselect : danger ? R.mdialog : R.mok).focus(), 30);
     return new Promise(res => (modalResolve = res));
   }
   function closeModal(ok) { if (R.modal.hidden) return; R.modal.hidden = true; const r = modalResolve; modalResolve = null; r && r({ ok, value: R.mselect.hidden ? R.minput.value : R.mselect.value }); }
@@ -1019,7 +1021,7 @@ function ConsoleUI(root, backend, opts) {
   // hosted: signing out closes this technician's SSH connection, which also stops what they are running
   R.logout.onclick = async () => {
     if (admin && admin.dirty()) { const r = await modal({ title: "Sign out?", text: "Your changes on the Admin page are not saved yet. Signing out drops them.", okText: "Drop them and sign out", danger: true }); if (!r.ok) return; }
-    if (!R.stop.disabled || T.running) { const r = await modal({ title: "Sign out?", text: "A command is still running. Signing out stops it.", okText: "Stop it and sign out", danger: true }); if (!r.ok) return; }
+    if (!R.stop.disabled || T.running) { const r = await modal({ title: "Sign out?", text: "A command is still running. Signing out stops it. Only a firmware update goes on: it runs on the jump host by itself.", okText: "Sign out", danger: true }); if (!r.ok) return; }
     try { await backend.logout(); } catch (e) { toast("Could not sign out: " + (e.message || e)); }
   };
 
@@ -1145,7 +1147,7 @@ function ConsoleUI(root, backend, opts) {
     if (on) { S.startedAt = Date.now(); const tick = () => { R.runinfo.className = "sc-runinfo run"; R.runinfo.textContent = "Running " + S.job.label + " … " + Math.round((Date.now() - S.startedAt) / 1000) + "s"; }; tick(); S.timer = setInterval(tick, 1000); }
   }
   async function run() {
-    const b = S.cur, rev = S.cfg.rev; if (!b || S.job) return;      // rev belongs to b: the buttons can change while a question is open
+    const b = S.cur, rev = S.cfg.rev; if (!b || S.job || !R.modal.hidden) return;      // rev belongs to b: the buttons can change while a question is open
     const errBox = R.card.querySelector(".sc-errors"); errBox.textContent = "";
     R.card.querySelectorAll(".sc-field").forEach(f => f.classList.remove("bad"));
     const raw = currentValues(), chk = SC.validateValues(b, raw);
@@ -1175,12 +1177,13 @@ function ConsoleUI(root, backend, opts) {
     if (needsNewline()) append("\n");
     if (res.error) { append("[" + res.error + "]\n", "e"); R.runinfo.className = "sc-runinfo bad"; R.runinfo.textContent = b.label + ": failed – " + res.error; }
     else {
-      if (res.timed_out) append("[Stopped automatically after the time limit]\n", "i");
+      if (res.goes_on) append("[Only the view has ended. The firmware update goes on.]\n", "i");
+      else if (res.timed_out) append("[Stopped automatically after the time limit]\n", "i");
       else if (res.stopped) append("[Stopped]\n", "i");
       const good = res.exit === 0 || res.stopped;
       append("[Finished · exit code " + (res.exit === null || res.exit === undefined ? "?" : res.exit) + " · " + secs + "]\n", good ? "i" : "e");
       R.runinfo.className = "sc-runinfo " + (good ? "ok" : "bad");
-      R.runinfo.textContent = b.label + (res.stopped ? " stopped" : good ? " finished" : " finished with errors") + " · exit " + res.exit + " · " + secs;
+      R.runinfo.textContent = b.label + (res.goes_on ? ": view ended, the update goes on" : res.stopped ? " stopped" : good ? " finished" : " finished with errors") + " · exit " + res.exit + " · " + secs;
     }
     refreshStatus();
   }
@@ -1434,7 +1437,7 @@ function ConsoleUI(root, backend, opts) {
   }
   R.tsCsv.onclick = () => backend.troubleCsv();
 
-  const ST_LABEL = { ok: "✓ OK", failed: "✗ Failed", stopped: "■ Stopped", timeout: "⏱ Time limit", rejected: "⛔ Blocked input", error: "⚠ Error" };
+  const ST_LABEL = { ok: "✓ OK", failed: "✗ Failed", stopped: "■ Stopped", view: "▶ View ended, update went on", timeout: "⏱ Time limit", rejected: "⛔ Blocked input", error: "⚠ Error" };
   function fmtInputs(o) { const k = Object.keys(o || {}); return k.length ? k.map(x => x + "=" + o[x]).join(", ") : "—"; }
   function filters() { return { technician: R.hTech.value, button: R.hBtn.value, status: R.hStatus.value, from: R.hFrom.value, to: R.hTo.value, q: R.hQ.value.trim() }; }
   function fillSelect(sel, items, first) { const cur = sel.value; sel.innerHTML = ""; [["", first]].concat(items.map(x => [x, x])).forEach(([v, t]) => { const o = document.createElement("option"); o.value = v; o.textContent = t; sel.appendChild(o); }); if (items.includes(cur)) sel.value = cur; }
@@ -1496,7 +1499,10 @@ function ConsoleUI(root, backend, opts) {
     if (keep && (!keep.actions || act)) select(keep, false, act && act.id);
     else { S.cur = null; R.card.innerHTML = '<div class="sc-empty">' + (had ? "The action you had picked was changed. Pick it again on the left." : "Pick a button on the left to get started.") + '</div>'; }
   }
-  const api = { reload: () => load().then(tsLoad), refreshStatus, el: R, state: S, select: id => { const b = S.btns.find(x => x.id === id || String(id).startsWith(x.id + "a")); b && select(b, false, id); }, run, closeModal, showTab, tsRefresh, tsState: T, loadHistory, showRun, setTech, destroy() { clearInterval(api._poll); } };
+  // Closing or reloading the page stops the running command on the server, so the browser asks first.
+  const askLeave = e => { if ((S.job || T.running) && !window.leaving) { e.preventDefault(); e.returnValue = ""; } };
+  addEventListener("beforeunload", askLeave);
+  const api = { reload: () => load().then(tsLoad), refreshStatus, el: R, state: S, select: id => { const b = S.btns.find(x => x.id === id || String(id).startsWith(x.id + "a")); b && select(b, false, id); }, run, closeModal, showTab, tsRefresh, tsState: T, loadHistory, showRun, setTech, destroy() { clearInterval(api._poll); removeEventListener("beforeunload", askLeave); } };
   try { S.tech = localStorage.getItem(opts.storeKey) || ""; } catch (e) { S.tech = ""; }
   api.ready = load().then(tsLoad).then(async () => { if (techList().length && !techList().includes(S.tech)) await askTechnician(); }).then(refreshStatus).catch(e => { R.banner.hidden = false; R.banner.textContent = "Could not load: " + (e.message || e); });
   if (opts.pollMs) api._poll = setInterval(refreshStatus, opts.pollMs);

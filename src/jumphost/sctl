@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================================
-#  sctl - the Linux side of Server Console (v2.3).
+#  sctl - the Linux side of Server Console.
 #
 #  Lives on the jump host that Server Console SSHes into. Every category/action in the console
 #  calls "sctl <action> <arguments>". This file holds the real commands (ipmitool, Redfish,
@@ -15,6 +15,7 @@
 #     mkdir -p /opt/sctl && cp sctl sctl.env.example /opt/sctl/ && cd /opt/sctl
 #     cp sctl.env.example sctl.env && chown -R root:TECHGROUP /opt/sctl
 #     chmod 750 /opt/sctl sctl && chmod 640 sctl.env      (TECHGROUP = the technicians' Linux group)
+#     mkdir fw-jobs && chgrp TECHGROUP fw-jobs && chmod 2770 fw-jobs      (firmware updates, seen by all technicians)
 #
 #  Every command it sends is printed first as a line starting with "$ " or "[redfish]",
 #  with passwords shown as ****, so History shows exactly what happened.
@@ -22,7 +23,7 @@
 #  Exit codes: 0 ok · 1 check found a problem · 2 bad input / not found · 3 BMC/host did not answer
 #              4 site setting not configured in sctl.env.  Many servers: the highest code of them all.
 # =============================================================================================
-SCTL_VERSION="1.0.0"
+SCTL_VERSION="1.1.0"
 set -o pipefail
 umask 077
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
@@ -53,6 +54,8 @@ EAM_REGEX="EAM"                                   # how EAM sensors/resources ar
 ZTSA701_ATTRS=""                                  # JSON of BIOS attributes for ZTSA-701, e.g. {"Attr":"Value"}
 FW_TARGET_bmc=""; FW_TARGET_bios=""; FW_TARGET_hpm_cpld=""; FW_TARGET_lbb_cpld=""; FW_TARGET_amc=""
 FW_TARGET_pmc="";  FW_TARGET_psu=""               # Redfish FirmwareInventory URIs (empty = BMC decides)
+FW_JOB_DIR=""                                     # running and past updates; empty = fw-jobs next to sctl
+FW_HOLD_MINUTES=30                                # an update ended without a clear result: no power, reset or second update for so long (0 = off)
 # Site-specific commands. {SN} {BMC} {OS} {RACK} {N} {FILE} are filled in. Empty = action says "not configured".
 AC_CYCLE_CMD=""          # jump host. Empty = Redfish Chassis.Reset PowerCycle on the BMC
 SWITCH_AC_CYCLE_CMD=""   # jump host. Empty = Redfish Chassis.Reset PowerCycle on the switch tray BMC
@@ -233,11 +236,12 @@ os_ssh_q(){ [ -n "$T_OS" ] || return 1; _ssh "$OS_USER" "$T_OS" "$OS_PASS" "$OS_
 
 # Redfish through python3 (password stays out of the process list). Snippets define main(args).
 rflib() { cat <<'PY'
-import os, sys, json, ssl, base64, re, time, urllib.request, urllib.error
+import os, sys, json, ssl, base64, re, time, http.client, urllib.request, urllib.error
 HOST = os.environ["SC_HOST"]
 _AUTH = "Basic " + base64.b64encode(("%s:%s" % (os.environ.get("SC_USER", ""), os.environ.get("SC_PASS", ""))).encode()).decode()
 _CTX = ssl.create_default_context(); _CTX.check_hostname = False; _CTX.verify_mode = ssl.CERT_NONE
 TIMEOUT = float(os.environ.get("SC_TIMEOUT") or 20)
+POLL = float(os.environ.get("SC_POLL") or 5)      # seconds between two looks at a running update (the tests set it)
 QUIET = os.environ.get("SC_QUIET") == "1"
 class RFError(Exception): rc = 3          # exit code 3 = no usable answer
 class RFHttp(RFError): code = 0           # the BMC answered with an HTTP error
@@ -272,9 +276,13 @@ def req(method, path, body=None, quiet=None, raw=False, data=None, ctype="applic
                 out.setdefault("@sc.Location", f.headers.get("Location"))
             return out
     except urllib.error.HTTPError as e:
-        x = RFHttp("HTTP %s from %s %s: %s" % (e.code, method, path, _msg(e.read().decode("utf-8", "replace")))); x.code = e.code
+        try:
+            t = e.read().decode("utf-8", "replace")
+        except (OSError, http.client.HTTPException):
+            t = "(the answer was cut off)"
+        x = RFHttp("HTTP %s from %s %s: %s" % (e.code, method, path, _msg(t))); x.code = e.code
         raise x
-    except (urllib.error.URLError, OSError) as e:
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as e:      # HTTPException: the BMC went away in the middle of its answer
         raise RFError("no Redfish answer from %s - unreachable (%s)" % (HOST, getattr(e, "reason", e)))
     except ValueError as e:
         raise RFError("the Redfish answer from %s is not valid (%s)" % (HOST, e))
@@ -319,14 +327,30 @@ def table(rows, head):
         print("  ".join(c.ljust(w[i]) for i, c in enumerate(r)).rstrip())
         if n == 0:
             print("  ".join("-" * x for x in w))
-def wait_task(resp, limit=3600):
+def wait_task(resp, limit=3600, silent=900):
     loc = resp.get("@odata.id") if str(resp.get("@odata.type", "")).startswith("#Task.") else resp.get("@sc.Location")
     if not loc:
-        print("The BMC returned no task to follow. Check the result with Firmware > Firmware versions.")
+        print("The BMC returned no task to follow. Check the result with Firmware > Check firmware versions.")
         return None
-    t0, last = time.time(), None
+    t0, last, quiet = time.time(), None, None
     while time.time() - t0 < limit:
-        t = get(loc, True)
+        try:
+            os.utime(os.environ["SCTL_JOB"] + "/pid")      # a sign of life, also while the BMC reports no progress
+        except (KeyError, OSError):
+            pass
+        try:
+            t, quiet = get(loc, True), None
+        except RFError as e:                      # no answer, or "not ready yet": normal while the BMC restarts with its new firmware
+            if getattr(e, "code", 0) in (404, 410):
+                print("  %s  the BMC does not know this update any more (it restarted), so it gives no result" % time.strftime("%H:%M:%S"), flush=True)
+                return None
+            if quiet is None:
+                quiet = time.time()
+                print("  %s  no answer from the BMC - it may be restarting (waiting up to %ss)" % (time.strftime("%H:%M:%S"), silent), flush=True)
+            if time.time() - quiet > silent:
+                raise
+            time.sleep(POLL)
+            continue
         st, pc = t.get("TaskState"), t.get("PercentComplete")
         line = "%s %s%%" % (st, "?" if pc is None else pc)
         if line != last:
@@ -336,9 +360,9 @@ def wait_task(resp, limit=3600):
             for m in t.get("Messages", []):
                 print("   - %s" % m.get("Message"))
             return st == "Completed" and t.get("TaskStatus", "OK") in ("OK", "Warning")
-        time.sleep(5)
-    print("Still not finished after %ss - check Firmware versions later." % limit)
-    return False
+        time.sleep(POLL)
+    raise RFError("the update is still not finished after %ss" % limit)
+SENT = []                                     # not empty: the BMC may have the image
 def upload(image, targets):
     us = get("/redfish/v1/UpdateService")
     params = {"Targets": targets} if targets else {}
@@ -349,12 +373,12 @@ def upload(image, targets):
             ('--%s\r\nContent-Disposition: form-data; name="UpdateParameters"\r\nContent-Type: application/json\r\n\r\n%s\r\n' % (b, json.dumps(params))).encode(),
             ('--%s\r\nContent-Disposition: form-data; name="UpdateFile"; filename="%s"\r\nContent-Type: application/octet-stream\r\n\r\n' % (b, os.path.basename(image))).encode(),
             blob, ("\r\n--%s--\r\n" % b).encode()])
-        print("[redfish] POST https://%s%s  multipart UpdateParameters=%s UpdateFile=%s (%d bytes)" % (HOST, us["MultipartHttpPushUri"], json.dumps(params), os.path.basename(image), len(blob)), file=sys.stderr, flush=True)
+        print("[redfish] POST https://%s%s  multipart UpdateParameters=%s UpdateFile=%s (%d bytes)" % (HOST, us["MultipartHttpPushUri"], json.dumps(params), os.path.basename(image), len(blob)), file=sys.stderr, flush=True); SENT.append(1)
         return req("POST", us["MultipartHttpPushUri"], data=body, ctype="multipart/form-data; boundary=" + b, quiet=True, timeout=900)
     uri = us.get("HttpPushUri") or "/redfish/v1/UpdateService"
     if targets:
         req("PATCH", "/redfish/v1/UpdateService", {"HttpPushUriTargets": targets})
-    print("[redfish] POST https://%s%s  application/octet-stream %s (%d bytes)" % (HOST, uri, os.path.basename(image), len(blob)), file=sys.stderr, flush=True)
+    print("[redfish] POST https://%s%s  application/octet-stream %s (%d bytes)" % (HOST, uri, os.path.basename(image), len(blob)), file=sys.stderr, flush=True); SENT.append(1)
     return req("POST", uri, data=blob, ctype="application/octet-stream", quiet=True, timeout=900)
 PY
 }
@@ -364,7 +388,7 @@ rfpy() {
   local code="$1"; shift
   SC_HOST="${RFH:-$BMC}" SC_USER="${RFU:-$BMC_USER}" SC_PASS="${RFP:-$BMC_PASS}" SC_TIMEOUT="$CURL_TIMEOUT" SC_QUIET="${RFQ:-0}" \
   SC_SYS="${RF_SYSTEM:+/redfish/v1/Systems/$RF_SYSTEM}" SC_MGR="${RF_MANAGER:+/redfish/v1/Managers/$RF_MANAGER}" SC_AMC="$AMC_MANAGER" \
-  python3 -c "$(rflib)
+  SC_NOTASK="${RFN:-}" python3 -c "$(rflib)
 $code
 main(sys.argv[1:])" "$@"
 }
@@ -525,23 +549,31 @@ PY
 }
 py_fw() { cat <<'PY'
 def main(a):
-    as_json = bool(a and a[0] == "json")
+    as_json, both = a[:1] == ["json"], a[:1] == ["both"]      # both = the table, then the versions as JSON
     out = {}
     for m in members("/redfish/v1/UpdateService/FirmwareInventory", as_json):
         d = get(m, True)
-        out[d.get("Id") or m.split("/")[-1]] = [d.get("Name", ""), str(d.get("Version", "")), d.get("Updateable", ""), health(d)]
+        out[d.get("Id") or m.split("/")[-1]] = [d.get("Name", ""), str(d.get("Version") or ""), d.get("Updateable", ""), health(d)]
     if as_json:
         print(json.dumps({k: v[1] for k, v in out.items()})); return
     table([[k] + v for k, v in sorted(out.items())], ["Id", "Name", "Version", "Updateable", "Health"])
+    if both:
+        blank = ("", "n/a", "na", "none", "null", "unknown", "tbd", "-")      # not a version
+        print("\x1f" + json.dumps({k: "" if v[1].strip().lower() in blank else v[1] for k, v in out.items()}))
 PY
 }
 py_fwupdate() { cat <<'PY'
 def main(a):
     image, targets = a[0], [t for t in a[1:] if t]
-    r = upload(image, targets)
+    try:
+        r = upload(image, targets)
+    except RFError as e:
+        if SENT and not 400 <= getattr(e, "code", 0) < 500:
+            raise
+        print("ERROR: %s" % e); sys.exit(7)       # 7 = nothing was sent, or the BMC refused the image
     ok = wait_task(r)
     print("\n  Update %s" % ("FINISHED" if ok else "ACCEPTED by the BMC, result NOT confirmed" if ok is None else "DID NOT FINISH CLEANLY - check the messages above"))
-    sys.exit(1 if ok is False else 0)
+    sys.exit(1 if ok is False else 5 if ok is None and os.environ.get("SC_NOTASK") else 0)      # 1 = the BMC says that it failed, 5 = no task to follow (asked for with RFN=1). Any other code: no clear result
 PY
 }
 py_boot() { cat <<'PY'
@@ -903,7 +935,7 @@ a_amc_check()   { resolve "$1"; hr "AMC on $(who)"; rfpy "$(py_amc)"; }   # [26]
 
 # ---- Power and resets
 a_power() {      # [13]  OP = status | on | off | soft | dc-cycle | ac-cycle
-  resolve "$1"; local op="$2"; hr "Power $op: $(who)"
+  resolve "$1"; local op="$2"; [ "$op" = status ] || fw_idle "$op" || die "NOTHING WAS DONE."; hr "Power $op: $(who)"
   case "$op" in
     status)   local rc=0; ipmi chassis power status; worst $?; rf_health '"  Health " $1 ", BootProgress " $3'; worst $?; return $rc;;
     on)       ipmi chassis power on;;
@@ -921,9 +953,9 @@ a_power_multi() { # [47] [48]  OP SERVERS...
   local op="$1"; shift
   case "$op" in ac-cycle|dc-cycle|status|on|off) ;; *) die "power-multi supports ac-cycle, dc-cycle, on, off, status";; esac
   _pm() { NO_WAIT=1 a_power "$T_SN" "$op" && { [ "$op" = status ] || sleep "$MULTI_STAGGER"; }; }
-  _pc() { { [ "$op" = ac-cycle ] && [ -n "$AC_CYCLE_CMD" ]; } || has_bmc; }
+  _pc() { { { [ "$op" = ac-cycle ] && [ -n "$AC_CYCLE_CMD" ]; } || has_bmc; } && fw_idle "$op"; }
   local rc r ACT=""; [ "$op" = status ] || ACT=_pc      # identify every server before the first one is touched
-  each _pm "$@"; rc=$?
+  each _pm "$@"; rc=$?; fw_release
   if [ "$op" = ac-cycle ] || [ "$op" = dc-cycle ]; then
     echo; echo "Waiting 90s, then checking every server once:"; sleep 90; a_status "$@"; r=$?; worst $r
     [ $r -eq 0 ] || echo "Not every server answered after the $op. It may still be starting: run Multi-server checks > Get latest status again."
@@ -931,10 +963,10 @@ a_power_multi() { # [47] [48]  OP SERVERS...
   return $rc
 }
 a_bmc_reset() {  # [19]
-  resolve "$1"; hr "BMC cold reset: $(who)"; ipmi mc reset cold || return $?; sleep 30; wait_up "$BMC" 600
+  resolve "$1"; fw_idle || die "NOTHING WAS DONE."; hr "BMC cold reset: $(who)"; ipmi mc reset cold || return $?; sleep 30; wait_up "$BMC" 600
 }
 a_amc_reset() {  # [20]
-  resolve "$1"; hr "AMC reset: $(who)"; rfpy "$(py_amc)" reset
+  resolve "$1"; fw_idle || die "NOTHING WAS DONE."; hr "AMC reset: $(who)"; rfpy "$(py_amc)" reset
 }
 
 # ---- Boot, POST and BIOS
@@ -945,7 +977,7 @@ a_boot_set() {   # [12]  TARGET = Pxe|Hdd|BiosSetup|Usb|None  MODE = Once|Contin
   resolve "$1"; hr "Set boot $2 ($3) on $(who)"; rfpy "$(py_boot)" set "$2" "$3"
 }
 a_boot_bios() {  # [55]  WHEN = next | now
-  resolve "$1"; hr "Boot to BIOS setup: $(who)"; rfpy "$(py_boot)" set BiosSetup Once || return $?
+  resolve "$1"; [ "$2" != now ] || fw_idle || die "NOTHING WAS DONE."; hr "Boot to BIOS setup: $(who)"; rfpy "$(py_boot)" set BiosSetup Once || return $?
   if [ "$2" = now ]; then
     local o; o="$(ipmi_q chassis power status)" || return $?
     if grep -q 'is on' <<<"$o"; then ipmi chassis power cycle; else ipmi chassis power on; fi
@@ -987,16 +1019,201 @@ fw_image() {     # fw_image REL -> full path; checks it is inside FW_DIR
   [[ -n "$p" && "$p" == "$(readlink -f "$FW_DIR")"/* && -f "$p" ]] || die "Firmware image '$rel' not found in $FW_DIR. Copy it there or fix the image list in config.json."
   printf '%s' "$p"
 }
+# ---- An update is its own process on the jump host. The page only watches its log, so a closed page, a lost connection or a time
+#      limit ends the view and not the update. One folder per update in $FWJ: info (by, when, what, its names), pid, log, exit, stop,
+#      unsure (the locks of which the BMC may still be writing although the update has ended).
+#      The update holds a lock on lock-<BMC> (power shelves: also on lock-rack-<RACK>) until it ends, whatever ends it. Power and
+#      reset work holds a shared lock on the same files, so neither can start while the other one runs.
+fwj_dir() { FWJ="${FW_JOB_DIR:-$SCTL_DIR/fw-jobs}"; }      # sets FWJ, the one folder for the updates of all technicians
+fw_lockfile() { printf '%s/lock-%s' "$FWJ" "${1//[^A-Za-z0-9._-]/_}"; }
+fw_name() { case "$1" in rack-*) printf 'the power shelves of rack %s' "${1#rack-}";; *) printf '%s' "$1";; esac; }
+ends_programs() { [ "$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager KillUserProcesses 2>/dev/null)" = "b true" ]; }
+fw_busy() {      # fw_busy NAME [SHOWN AS] : is NAME (a BMC, or rack-<RACK>) being updated, or may its BMC still be writing? FWB = the reason
+  local f fd r j t s="${2:-$(fw_name "$1")}" by; fwj_dir; [ -e "$FWJ" ] || return 1
+  FWB="sctl cannot see in $FWJ whether a firmware update is running on $s (file permissions). Ask an admin: chgrp to the technicians' group, chmod 2770"
+  [ -d "$FWJ" ] && [ -r "$FWJ" ] && [ -x "$FWJ" ] || return 0
+  f="$(fw_lockfile "$1")"; [ -e "$f" ] || return 1; [ -r "$f" ] || return 0
+  command -v flock >/dev/null || return 1        # then no update can have been started here
+  exec {fd}<"$f"; flock -n -s "$fd"; r=$?; exec {fd}<&-
+  { read -r by; read -r j; } < "$f"
+  if [ $r -ne 0 ]; then FWB="a firmware update is running on $s ($by). Wait until it has finished: Firmware > Follow a firmware update."; return 0; fi
+  [[ "$j" =~ ^[0-9]+-[0-9]+-[0-9]+$ ]] && [ -d "$FWJ/$j" ] && [ "$FW_HOLD_MINUTES" -gt 0 ] || return 1
+  j="$FWJ/$j"; [ ! -s "$j/exit" ] || grep -qxF -- "$1" "$j/unsure" 2>/dev/null || return 1      # a clear result
+  t="$(stat -c %Y "$j"/{pid,log,unsure,exit} 2>/dev/null | sort -n | tail -n1)"; t=$(( ${t:-0} + FW_HOLD_MINUTES * 60 ))
+  [ "$(date +%s)" -lt "$t" ] || return 1
+  FWB="the last firmware update of $s ($by) ended without a clear result, so its BMC may still be writing. Leave its power on. This is refused until $(date -d "@$t" '+%H:%M'); see Firmware > Check firmware versions."
+}
+[[ "$FW_HOLD_MINUTES" =~ ^[0-9]+$ ]] || FW_HOLD_MINUTES=30
+FWH=()           # the shared locks of this sctl
+fw_hold() {      # fw_hold NAME : until fw_release (or the end) no update of it can start
+  local f fd; fwj_dir; [ -d "$FWJ" ] && command -v flock >/dev/null || return 0
+  f="$(fw_lockfile "$1")"; [ -e "$f" ] || ( umask 007; : >> "$f" ) 2>/dev/null; [ -r "$f" ] || return 0
+  exec {fd}<"$f"; if flock -n -s "$fd"; then FWH+=("$fd"); else exec {fd}<&-; fi
+}
+fw_release() { local fd; for fd in "${FWH[@]}"; do exec {fd}<&-; done; FWH=(); }
+fw_idle() {      # fw_idle [OP] : before power and reset work. Nothing may cut the power of a server that is being flashed, and no
+                 # AC cycle (it can go through the power shelf) may run while the power shelves of its rack are being flashed
+  local b="$T_BMC" k; k="rack-${T_RACK,,}"
+  if [ -n "$b" ]; then fw_hold "$b"; ! fw_busy "$b" "$T_SN" || { echo "ERROR: $FWB" >&2; return 1; }; fi
+  if [ "${1:-}" = ac-cycle ] && [ -n "$T_RACK" ]; then fw_hold "$k"; ! fw_busy "$k" || { echo "ERROR: $FWB" >&2; return 1; }; fi
+}
+fw_take() {      # fw_take NAME : the lock for an update, as FWX. Stops when it is not free
+  local f fd r; ! fw_busy "$1" || die "NOTHING WAS FLASHED: $FWB"
+  f="$(fw_lockfile "$1")"; [ -e "$f" ] || ( umask 007; : >> "$f" )
+  [ -r "$f" ] && [ -w "$f" ] || die "NOTHING WAS FLASHED: cannot open $f (file permissions), so another update could be running."
+  exec {fd}<>"$f"; flock -w 3 -x "$fd"; r=$?; FWX="$fd"      # <> and not <: a network drive only locks a file that is open for writing
+  [ $r -ne 0 ] || return 0
+  ! fw_busy "$1" || die "NOTHING WAS FLASHED: $FWB"
+  [ $r -eq 1 ] || die "NOTHING WAS FLASHED: cannot lock $f (flock says $r). FW_JOB_DIR has to be on a drive that can lock files."
+  die "NOTHING WAS FLASHED: a power or reset action is running on $(fw_name "$1"). Try again when it has finished."
+}
+fw_lock() {      # fw_lock NAMES... : in the update's own process, before anything is sent
+  local n; umask 007
+  for n in "$@"; do fw_take "$n"
+    printf 'started by %s at %s\n%s\n' "$(id -un)" "$(date '+%Y-%m-%d %H:%M')" "${SCTL_JOB##*/}" > "$(fw_lockfile "$n")" || die "NOTHING WAS FLASHED: cannot write to $FWJ."
+  done
+}
+fw_begin() {     # the first thing the update's own process does
+  local fd; umask 007; fwj_dir; exec {fd}<>"$SCTL_JOB/lock"; flock -x "$fd" || die "NOTHING WAS FLASHED: cannot lock $SCTL_JOB/lock."
+  trap 'echo $? > "$SCTL_JOB/exit"' EXIT; trap '' HUP
+  trap 'trap - EXIT; echo; echo "This update was ended from outside."; exit 143' TERM INT QUIT USR1 USR2 ALRM VTALRM XCPU XFSZ PIPE      # no exit file: it has no result, least of all a good one
+  echo $$ > "$SCTL_JOB/pid"
+}
+fw_run() {       # fw_run WHAT NAMES LOCKS ACTION ARGS... : start ACTION as an update of its own, then watch it
+  local what="$1" names="$2" locks="$3" j n fd; shift 3
+  need setsid "(package util-linux)"; need flock "(package util-linux)"; fwj_dir; j="$FWJ/$(stamp)-$$"
+  if [ ! -d "$FWJ" ] && mkdir -p "$FWJ" 2>/dev/null && [ "$(id -u)" = 0 ]; then chgrp --reference="$(dirname "$FWJ")" "$FWJ" && chmod 2770 "$FWJ"; fi      # made by root: for the same group as sctl
+  [ -d "$FWJ" ] && [ -w "$FWJ" ] && [ -x "$FWJ" ] || die "NOTHING WAS FLASHED: you cannot write to $FWJ, where all updates are kept. Ask an admin to make it: mkdir -p, chgrp to the technicians' group, chmod 2770."
+  for n in $locks; do fw_take "$n"; fd="$FWX"; exec {fd}<&-; done
+  ( umask 007; mkdir "$j" && : > "$j/lock" && : > "$j/log" && printf '%s\n' "$(id -un)" "$(date '+%Y-%m-%d %H:%M:%S')" "$what" "${names,,}" > "$j/info" ) \
+    || die "NOTHING WAS FLASHED: cannot write to $j."
+  if ends_programs; then echo "WARNING: this jump host ends everything of yours when you disconnect (KillUserProcesses=yes). KEEP THIS PAGE OPEN and stay signed in until the update has finished."
+  else echo "This update runs on the jump host by itself. Closing the page or pressing Stop ends only this view, NOT the update."
+    echo "To see it again: Firmware > Follow a firmware update."; fi
+  echo "Log: $j/log"
+  ( SCTL_JOB="$j" setsid "$SELF" "$@" </dev/null >>"$j/log" 2>&1 & )
+  fw_watch "$j"
+}
+fwj_state() {    # fwj_state JOB -> running, lost (ended without a result), or its exit code
+  local fd r
+  if [ ! -s "$1/exit" ]; then
+    [ -r "$1/lock" ] || { echo lost; return; }
+    exec {fd}<"$1/lock"; flock -n -s "$fd"; r=$?; exec {fd}<&-
+    [ $r -eq 0 ] || { echo running; return; }
+    [ -s "$1/exit" ] || { echo lost; return; }
+  fi
+  tr -dc 0-9 < "$1/exit"
+}
+fw_watch() {     # fw_watch JOB : show its output until it ends; returns its exit code
+  local j="$1" n=0 s tp="" bye
+  until [ -s "$j/pid" ] || [ $n -ge 150 ]; do sleep 0.1; n=$((n+1)); done
+  if [ -s "$j/pid" ] && [ "$(fwj_state "$j")" = running ]; then      # only then the pid is its own
+    if ends_programs; then bye="This view has ended. The update goes on ONLY WHILE YOU STAY SIGNED IN (KillUserProcesses=yes) - do not power anything off."
+    else bye="This view has ended. THE UPDATE GOES ON on the jump host - do not power anything off."; fi
+    trap 'kill "$tp" 2>/dev/null; printf "\n%s\nTo see it again: Firmware > Follow a firmware update.\n" "$bye"; exit 130' INT TERM HUP
+    tail -n +1 -f --pid="$(cat "$j/pid")" "$j/log" & tp=$!
+    wait "$tp"; trap - INT TERM HUP
+  else cat "$j/log"; fi
+  s="$(fwj_state "$j")"
+  case "$s" in
+    running) echo; echo "ERROR: the output stopped, but the update still runs. Look again with Firmware > Follow a firmware update." >&2; return 3;;
+    lost|"") echo; echo "ERROR: the update ended without a result (was the jump host restarted?). It is NOT confirmed, and the BMC may still be writing: LEAVE ITS POWER ON. Use Firmware > Check firmware versions before you do anything else." >&2; return 3;;
+    *) return "$s";;
+  esac
+}
+a_fw_follow() {  # [SERVER|RACK|SHELF]   lists the updates; shows the running one until it ends, or the last one of that server / rack
+  local want="${1,,}" all=() run=() i s n=0 last="" o x; fwj_dir; hr "Firmware updates${1:+ of $1}, newest first"
+  [ ! -d "$FWJ" ] || [ -r "$FWJ" -a -x "$FWJ" ] || die "You cannot read $FWJ (ask an admin: you are not in the technicians' group)."
+  for i in "$FWJ"/[0-9]*/; do [ -r "${i}info" ] && all+=("${i%/}"); done
+  for ((x=${#all[@]}-1; x>=0; x--)); do i="${all[x]}"; [ $n -lt 10 ] || [ ! -s "$i/exit" ] || continue      # of the older ones only a running one matters
+    mapfile -t o < "$i/info"; [ -z "$want" ] || [[ " ${o[3]:-} " == *" $want "* ]] || continue
+    n=$((n+1)); s="$(fwj_state "$i")"; [ "$s" != running ] || run+=("$i"); [ -n "$last" ] || last="$i"
+    case "$s" in running) s="RUNNING";; lost) s="NO RESULT";; 0) s="finished";; *) s="exit $s";; esac
+    [ $n -gt 10 ] && [ "$s" != RUNNING ] || printf '  %-19s  %-10s  %-12s  %s\n' "${o[1]:--}" "$s" "${o[0]:--}" "${o[2]:--}"
+  done
+  if [ $n -eq 0 ]; then echo "  none"; [ -z "$want" ] || return 2; return 0; fi
+  if [ "${#run[@]}" -eq 1 ]; then hr "Following the running update (Stop ends only this view)"; fw_watch "${run[0]}"; return; fi
+  if [ "${#run[@]}" -gt 1 ]; then echo; echo "${#run[@]} updates are running. Enter the server or rack to follow one of them."; return 0; fi
+  echo; echo "No update is running${1:+ on $1}."
+  [ -n "$want" ] || return 0
+  hr "Output of the last one"; fw_watch "$last"
+}
+a_rack_fw_stop() {  # RACK   the shelf being updated is finished; the shelves after it are left alone
+  rack_ok "$1"; local by="" j="" f; fwj_dir; f="$(fw_lockfile "rack-${1,,}")"
+  [ ! -e "$FWJ" ] || [ -r "$FWJ" -a -x "$FWJ" ] || die "You cannot read $FWJ (ask an admin: you are not in the technicians' group)."
+  [ ! -r "$f" ] || { read -r by; read -r j; } < "$f"
+  [[ "$j" =~ ^[0-9]+-[0-9]+-[0-9]+$ && -d "$FWJ/$j" ]] && [ "$(fwj_state "$FWJ/$j")" = running ] || die "No power shelf update is running on rack $1."
+  ( umask 007; id -un > "$FWJ/$j/stop" ) || die "Cannot write to $FWJ/$j."
+  echo "Asked the update of rack $1 ($by) to stop."
+  echo "The power shelf that is being updated now is finished first; no other shelf is started after it."
+  echo "Its result: Firmware > Follow a firmware update."
+}
+fw_changes() { python3 -c '                       # BEFORE AFTER [TARGET] : what changed between two version lists; exit 1 = no new version showed up
+import json, sys
+a, b = (json.loads(x or "{}") for x in sys.argv[1:3])
+seen, d, new = set(a.values()), [], False
+only = sys.argv[3].rstrip("/").split("/")[-1]     # FW_TARGET_...: then only the version of this entry counts
+only = only if only in a else ""
+gone = any(k not in b for k in a)
+for k in sorted(set(a) | set(b)):
+    x, y = a.get(k), b.get(k)
+    if x != y:                                    # no proof of an update: an entry that is missing after a restart, one that had or has no version, and one that is new although no other one is gone
+        d.append("  %s: %s -> %s" % (k, x or "-", y or ("(not listed)" if y is None else "(no version)")))
+        new = new or bool(y) and (not only or k == only) and (bool(x) if k in a else gone and y not in seen)
+print("\n".join(d + ([] if new else ["  No version changed: either this image was already installed, or the update did not take effect."])))
+sys.exit(0 if new else 1)' "$1" "$2" "${3:-}"; }
+fw_read() {      # the firmware of $BMC: FWT = as a table (or the error), FWV = as JSON (empty = could not be read)
+  local o r; o="$(RFQ=1 rfpy "$(py_fw)" both)"; r=$?; FWT="${o%$'\x1f'*}"; FWV=""; [ $r -ne 0 ] || FWV="${o##*$'\x1f'}"; [ "$FWV" != "{}" ] || FWV=""; return $r
+}
+fw_one() {       # fw_one COMPONENT IMAGE : update $BMC and read the versions back. Sets r (exit code), k (the result in words) and
+                 # same=1 when it is back and answering but no version changed. Login: RFU / RFP of the caller
+  local comp="$1" img="$2" var="FW_TARGET_$1" srv=1 before="" notask="" c="" ch="" n sure=""      # sure=1: the BMC is not writing any more
+  same=""; case "$comp" in pmc|psu) srv="";; esac
+  if fw_read; then before="$FWV"; [ -z "$srv" ] || { hr "Before"; printf '%s\n' "$FWT"; }
+  else r=$?; printf '%s\n' "$FWT"
+    if [ -z "$srv" ] || [ "$(png "$BMC")" != up ]; then echo "  $BMC does not answer: nothing was flashed on it."; k="FAILED: did not answer, not flashed"; return; fi; fi
+  [ -z "$srv" ] || hr "Updating"
+  RFN=1 rfpy "$(py_fwupdate)" "$img" "${!var}"; r=$?; k="FAILED: the update did not finish"
+  case $r in 0) ;; 1) sure=1; k="FAILED: the BMC says that the update failed";; 5) notask=1; r=0;;      # 5: the BMC gave no result, only a changed version can confirm it
+    7) sure=1; r=3; k="FAILED: nothing was flashed, the BMC did not take the image";; *) r=3;; esac
+  if [ $r -eq 0 ] && { [ "$comp" = bmc ] || [ -z "$srv" ]; }; then sleep 30; wait_up "$BMC" 900 || { r=3; k="FAILED: did not come back"; }; fi
+  if [ $r -eq 0 ]; then
+    echo "  Reading the versions back (this can take a few minutes) ..."      # the new version can show up late, so an unchanged one is read again
+    for n in 1 2 3 4 5 6 7 8 9 10; do
+      if fw_read; then [ -n "$before" ] || break; c="$(fw_changes "$before" "$FWV" "${!var}")" && { ch=1; break; }; fi
+      [ $n -eq 10 ] || sleep 15; done
+    [ -n "$notask" ] || [ -z "$FWV" ] || sure=1
+    if [ -z "$FWV" ]; then r=3; k="NOT confirmed: the firmware versions could not be read back"
+    elif [ -z "$before" ]; then r=1; k="NOT confirmed: the versions before the update could not be read, so there is nothing to compare"
+    else printf '  Read back after the update:\n%s\n' "$c"
+      if [ -n "$ch" ]; then sure=1; k="updated and confirmed"
+      elif [ -n "$notask" ]; then r=1; k="NOT confirmed: the BMC gave no result and no version changed"
+      else r=1; same=1; k="NOT confirmed: the update finished, but no version changed"; fi
+      case "$ch$notask$comp" in bios|*_cpld) [ -n "$ch$notask" ] || { echo "  A BIOS or CPLD can keep showing the old version until the server has restarted (BIOS: DC cycle, CPLD: AC cycle)."
+        echo "  Restart it when it may go down, then use Firmware > Check firmware versions."; };; esac
+    fi
+  elif [ -n "$srv" ]; then fw_read; fi
+  if [ -z "$sure" ]; then k+=" - LEAVE ITS POWER ON, the BMC may still be writing"
+    { echo "$BMC"; [ -n "$srv" ] || echo "rack-${T_RACK,,}"; } >> "$SCTL_JOB/unsure"; fi
+  [ -z "$srv" ] || { hr "After"; printf '%s\n' "$FWT"; }
+}
+fw_note() { [ ! -s "$SCTL_JOB/unsure" ] || { echo; echo "DO NOT CUT THE POWER YET: there is no clear result, so the BMC may still be writing."
+  [ "$FW_HOLD_MINUTES" -eq 0 ] || echo "Power, reset and update actions on it are refused for the next $FW_HOLD_MINUTES minutes."; echo "Look at Firmware > Check firmware versions first."; }; }
+fw_shelves_free() {  # a server is not flashed while the power shelves of its rack are: they give it its power
+  [ -z "$T_RACK" ] || ! fw_busy "rack-${T_RACK,,}" || die "NOTHING WAS FLASHED: $FWB"; }
+fw_servers_free() {  # fw_servers_free RACK : the other way round
+  local t s b; while IFS=, read -r _ _ t s b _; do [ "$t" != pmc ] && [ -n "$b" ] || continue; ! fw_busy "$b" "${s:-$b}" || die "NOTHING WAS FLASHED: these power shelves give a server its power, and $FWB"; done \
+    < <(rack_rows "$1"; all_rows | awk -F, -v r="${1,,}" 'tolower($1)==r')
+}
 a_fw_update() {  # [15] [16]  IMAGE = <component>/<file>
-  resolve "$1"; local rel="$2" comp img var; comp="${rel%%/*}"; img="$(fw_image "$rel")" || exit 2
-  var="FW_TARGET_$comp"; hr "Update $comp on $(who)"
+  resolve "$1"; need_bmc; local rel="$2" comp img r k same; comp="${rel%%/*}"; img="$(fw_image "$rel")" || exit 2
+  [ "$T_TYPE" != pmc ] || die "NOTHING WAS FLASHED: $T_SN is a power shelf, not a server. Use Firmware > Update PMC or Update PSUs."
+  [ -n "${SCTL_JOB:-}" ] || { fw_shelves_free; fw_run "$rel on $T_SN" "$T_SN $T_BMC $T_OS $T_RACK" "$T_BMC" fw-update "$1" "$rel"; return; }
+  fw_lock "$T_BMC"; fw_shelves_free; hr "Update $comp on $(who)"      # looked at again with the lock: of two that start together at least one sees the other
   printf '  Image  %s\n  Size   %s bytes\n  SHA256 %s\n' "$img" "$(stat -c %s "$img")" "$(sha256sum "$img" | cut -d' ' -f1)"
-  if [ "$comp" = bios ] && ipmi_q chassis power status | grep -q 'is on'; then warn "host is ON - many BMCs only flash BIOS with the host off (Power & resets > Power off)."; fi
-  hr "Before"; RFQ=1 rfpy "$(py_fw)" || [ "$(png "$BMC")" = up ] || { echo "ERROR: BMC $BMC is unreachable - nothing was flashed."; return 3; }
-  hr "Updating"; rfpy "$(py_fwupdate)" "$img" "${!var}"; local rc=$?
-  [ "$comp" != bmc ] || { sleep 30; wait_up "$BMC" 900 || rc=3; }
-  hr "After"; RFQ=1 rfpy "$(py_fw)" || { rc=3; echo "  The versions could not be read, so the update is NOT confirmed."; }
-  return $rc
+  if [ "$comp" = bios ] && ipmi_q chassis power status | grep -q 'is on'; then warn "host is ON - some BMCs only flash a BIOS with the host off. Do NOT switch it off now. If this update fails, switch it off first and run it again."; fi
+  fw_one "$comp" "$img"
+  printf '\nResult: %s, BMC %s: %s\n' "$T_SN" "$BMC" "$k"; fw_note; return "$r"
 }
 is_addr() { { [[ "$1" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}(:[0-9]+)?$ ]] && [[ ! "$1" =~ ^0\.0\.0\.0(:|$) ]]; } ||
   { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+(:[0-9]+)?$ && "$1" =~ [A-Za-z] ]]; }; }   # a real address, not N/A, -, 0.0.0.0
@@ -1021,39 +1238,29 @@ shelves() {      # shelves RACK [SHELF] -> SH (rack,slot,type,serial,bmc of the 
 }
 shelf() { IFS=, read -r T_RACK T_SLOT T_TYPE T_SN T_BMC <<<"${SH[$1]}"; T_OS=""; BMC="$T_BMC"; }   # shelf INDEX -> T_*
 shelf_who() { printf 'shelf %s of %s: slot %s, %s, BMC %s' "${SHN[$1]}" "$SHT" "$T_SLOT" "${T_SN:--}" "$BMC"; }
-fw_changes() { python3 -c '
-import json, sys
-a, b = (json.loads(x or "{}") for x in sys.argv[1:3])
-d = ["  %s: %s -> %s" % (k, a.get(k, "-"), b.get(k, "-")) for k in sorted(set(a) | set(b)) if a.get(k) != b.get(k)]
-print("\n".join(d) if d else "  No version changed (was this image already installed?)")' "$1" "$2"; }
 a_rack_fw() {    # [17] [18]  RACK IMAGE [SHELF] (image pmc/... or psu/...). Several shelves: strictly one after the other
-  local rel="$2" comp img var i r rc=0 n sum="" stop="" before after k; comp="${rel%%/*}"; img="$(fw_image "$rel")" || exit 2
-  shelves "$1" "${3:-all}"; var="FW_TARGET_$comp"; n="${#SH[@]}"
-  if [ "$n" -eq 1 ]; then shelf 0; hr "Update $comp through the power shelf controller $BMC (rack $T_RACK)"
-    printf '  Image  %s\n  SHA256 %s\n' "$img" "$(sha256sum "$img" | cut -d' ' -f1)"
-    RFU="$PMC_USER" RFP="$PMC_PASS" rfpy "$(py_fwupdate)" "$img" "${!var}"; return; fi
-  shelf 0; hr "Update $comp on $n power shelves of rack $T_RACK, one at a time"
-  printf '  Image  %s\n  SHA256 %s\n  Each shelf must be back and confirmed before the next one is touched.\n' "$img" "$(sha256sum "$img" | cut -d' ' -f1)"
+  local rel="$2" comp img i r k same rc=0 n sum="" stop="" x l RFU="$PMC_USER" RFP="$PMC_PASS"; comp="${rel%%/*}"; img="$(fw_image "$rel")" || exit 2
+  shelves "$1" "${3:-all}"; n="${#SH[@]}"; shelf 0
+  x="$T_RACK"; l="rack-${T_RACK,,}"; for i in "${!SH[@]}"; do shelf "$i"; x+=" $T_SN $BMC"; l+=" $BMC"; done      # the rack too: never two of its shelves at the same time
+  [ -n "${SCTL_JOB:-}" ] || { fw_servers_free "$T_RACK"; fw_run "$rel on rack $T_RACK, $n of $SHT power shelves" "$x" "$l" rack-fw-update "$1" "$rel" "${3:-all}"; return; }
+  fw_lock $l; fw_servers_free "$T_RACK"
+  shelf 0
+  if [ "$n" -eq 1 ]; then hr "Update $comp through the power shelf controller $BMC (rack $T_RACK)"
+  else hr "Update $comp on $n power shelves of rack $T_RACK, one at a time"; echo "  Each shelf must be back and answering before the next one is touched."; fi
+  printf '  Image  %s\n  SHA256 %s\n' "$img" "$(sha256sum "$img" | cut -d' ' -f1)"
   for i in "${!SH[@]}"; do
     shelf "$i"
+    if [ -z "$stop" ] && [ -e "$SCTL_JOB/stop" ]; then stop="Stopped because $(head -n1 "$SCTL_JOB/stop") asked for it"; worst 1; fi
+    if [ -z "$stop" ] && [ ! -d "$SCTL_JOB" ]; then stop="Stopped because its folder $SCTL_JOB is gone, so nobody could stop it any more"; worst 1; fi
     if [ -n "$stop" ]; then sum+="  $(shelf_who "$i"): NOT touched"$'\n'; continue; fi
-    hr "Power shelf $((i+1)) of $n: slot $T_SLOT, ${T_SN:--}, BMC $BMC"
-    before="$(RFU="$PMC_USER" RFP="$PMC_PASS" RFQ=1 rfpy "$(py_fw)" json)"; r=$?
-    if [ $r -ne 0 ]; then printf '%s\n  This shelf does not answer - it was NOT flashed.\n' "$before"; k="FAILED: did not answer, not flashed"
-    else
-      RFU="$PMC_USER" RFP="$PMC_PASS" rfpy "$(py_fwupdate)" "$img" "${!var}"; r=$?; k="FAILED: the update did not finish (exit $r)"
-      if [ $r -eq 0 ]; then sleep 30; wait_up "$BMC" 900 || { r=3; k="FAILED: did not come back"; }; fi
-      if [ $r -eq 0 ]; then
-        for k in 1 2 3 4 5 6 7 8 9 10; do after="$(RFU="$PMC_USER" RFP="$PMC_PASS" RFQ=1 rfpy "$(py_fw)" json 2>/dev/null)" && break; after=""; sleep 15; done
-        if [ -z "$after" ]; then r=3; k="NOT confirmed: the firmware versions could not be read back"
-        else echo "  Read back after the update:"; fw_changes "$before" "$after"; k="updated and confirmed"; fi
-      fi
-    fi
-    sum+="  $(shelf_who "$i"): $k"$'\n'; worst "$r"; [ $r -eq 0 ] || stop=1
+    [ "$n" -eq 1 ] || hr "Power shelf $((i+1)) of $n: slot $T_SLOT, ${T_SN:--}, BMC $BMC"
+    fw_one "$comp" "$img"
+    sum+="  $(shelf_who "$i"): $k"$'\n'; worst "$r"
+    [ "$r" -eq 0 ] || [ -n "$same" ] || stop="Stopped at the first problem"      # same: back and answering, so the next shelf can go on
   done
   printf '\nSummary, rack %s:\n%s' "$T_RACK" "$sum"
-  [ -z "$stop" ] || echo "Stopped at the first problem: the shelves not touched keep their old firmware and stay powered."
-  return $rc
+  [ -z "$stop" ] || [ "$n" -eq 1 ] || echo "$stop: the shelves not touched keep their old firmware and stay powered."
+  fw_note; return $rc
 }
 a_inband() {     # [32]
   resolve "$1"; hr "In-band update commands for $(who)"
@@ -1257,8 +1464,9 @@ a_rack_ac() {    # [46]
 a_switch_ac() {  # [49]  OS IPs of switch trays
   _sc() {   # checked for every switch before the first one is touched
     [ -n "$T_TYPE" ] || { echo "ERROR: $T_SN is not in any rack scan, so its BMC is unknown. Add it to the rack scan." >&2; return 1; }
-    [ -n "$SWITCH_AC_CYCLE_CMD" ] || has_bmc; }
+    { [ -n "$SWITCH_AC_CYCLE_CMD" ] || has_bmc; } && fw_idle ac-cycle; }
   _s() {
+    fw_idle ac-cycle || return 2
     [ "$T_TYPE" = switch ] || warn "$T_SN is listed as '$T_TYPE', not a switch tray."
     if [ -n "$SWITCH_AC_CYCLE_CMD" ]; then local c; c="$(fill "$SWITCH_AC_CYCLE_CMD")"; show "$c"; eval "$c" || return 3
     else RFU="$SWITCH_USER" RFP="$SWITCH_PASS" rfpy "$(py_power_reset)" chassis PowerCycle || return $?; fi
@@ -1284,13 +1492,18 @@ a_selftest() {
     case "$(stat -c %a "$SCTL_ENV")" in 600|640|400|440) ;; *) echo "  WARNING: chmod 600 $SCTL_ENV, or 640 if it is shared (it holds passwords)";; esac
   fi
   hr "Tools"; local t
-  for t in ipmitool python3 curl ssh sshpass column ping sha256sum nvme cper-convert; do printf '  %-12s %s\n' "$t" "$(command -v "$t" || echo 'MISSING')"; done
+  for t in ipmitool python3 curl ssh sshpass column ping sha256sum setsid flock nvme cper-convert; do printf '  %-12s %s\n' "$t" "$(command -v "$t" || echo 'MISSING')"; done
   hr "Data"
   printf '  BMC user/password : %s / %s\n' "$BMC_USER" "$( [ -n "$BMC_PASS" ] && echo set || echo 'NOT SET')"
   printf '  OS login          : %s via %s\n' "$OS_USER" "$( [ -n "$OS_SSH_KEY" ] && echo "key $OS_SSH_KEY" || { [ -n "$OS_PASS" ] && echo password || echo 'ssh keys/agent'; })"
   printf '  rack scans        : %s (%s files)\n' "$RACKSCAN_DIR" "$(ls "$RACKSCAN_DIR"/*.csv 2>/dev/null | wc -l)"
   printf '  inventory         : %s %s\n' "$INVENTORY" "$( [ -r "$INVENTORY" ] && echo "($(wc -l < "$INVENTORY") lines)" || echo '(none)')"
   printf '  firmware images   : %s\n' "$FW_DIR"; find "$FW_DIR" -maxdepth 2 -type f 2>/dev/null | sed "s|$FW_DIR/|      |" | head -n 30
+  fwj_dir; printf '  firmware updates  : %s %s\n' "$FWJ" "$( if [ ! -e "$FWJ" ] && [ -w "$(dirname "$FWJ")" ]; then echo '(is made at the first update)'
+    elif [ ! -e "$FWJ" ]; then echo '(MISSING, so nobody can flash: an admin has to make it, see FW_JOB_DIR in sctl.env)'
+    elif [ ! -d "$FWJ" ] || [ ! -r "$FWJ" ] || [ ! -x "$FWJ" ]; then echo '(WARNING: you cannot open it, so you can neither flash nor use power actions)'
+    elif [ ! -w "$FWJ" ]; then echo '(WARNING: you cannot write to it, so you cannot flash)'; fi)"
+  ! ends_programs || echo "  WARNING: KillUserProcesses=yes in /etc/systemd/logind.conf: a firmware update ends when the technician disconnects. Ask IT to set it to no (it counts after a restart of systemd-logind or of the server)."
   printf '  collect dir       : %s\n' "$COLLECT_DIR"
   hr "Site settings still empty (those actions will say NOT CONFIGURED)"; local v n=0
   for v in ZTSA701_ATTRS XGMI_HANG_CODES AMC_JOURNAL_CMD CPLD_DUMP_CMD EAM_LOG_CMD AINIC_DIAG_CMD AUTORUN_CMD TEST_ROUTE_CMD ASICCC_CMD INBAND_UPDATE_CMDS LOG_DIRS; do
@@ -1305,6 +1518,7 @@ a_help() { echo "Usage: sctl ACTION ARGS   (Server Console calls these for you)"
 #  DISPATCH   (the "#:" comments are the help text)
 # =============================================================================================
 cmd="${1:-help}"; shift 2>/dev/null
+[ -z "${SCTL_JOB:-}" ] || fw_begin
 case "$cmd" in
   ips)            a_ips "$@";;                 #: SERVER ~ BMC, OS and USB-drive IPs [1]
   fru)            a_fru "$@";;                 #: SERVER ipmi|redfish|both ~ FRU data [8]
@@ -1332,6 +1546,8 @@ case "$cmd" in
   fw-list)        a_fw_list "$@";;             #: SERVER ~ Firmware versions [4]
   fw-update)      a_fw_update "$@";;           #: SERVER COMPONENT/IMAGE ~ Firmware update BMC/BIOS/CPLD/AMC [15][16]
   rack-fw-update) a_rack_fw "$@";;             #: RACK pmc|psu/IMAGE [all|SHELF] ~ PMC / PSU update, shelf by shelf [17][18]
+  fw-follow)      a_fw_follow "$@";;           #: [SERVER|RACK] ~ Firmware updates: list, and follow the running one
+  rack-fw-stop)   a_rack_fw_stop "$@";;        #: RACK ~ PMC / PSU update: do not start on the next shelf
   fw-inband)      a_inband "$@";;              #: SERVER ~ In-band update commands [32]
   cpld-dump)      a_cpld_dump "$@";;           #: SERVER ~ CPLD dump [14]
   cpld-compare)   a_cpld_compare "$@";;        #: SERVER [SERVER2] ~ Compare CPLD dumps [33]
@@ -1366,4 +1582,4 @@ case "$cmd" in
   version)        echo "sctl $SCTL_VERSION";;
   _row)           _row "$@";;
   *) echo "Unknown action '$cmd'. Actions:"; a_help; exit 2;;
-esac
+esac; exit $?      # on one line: a running update never reads on in a file that was replaced meanwhile

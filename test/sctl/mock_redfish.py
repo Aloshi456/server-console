@@ -1,6 +1,6 @@
 """Tiny mock Redfish BMC for testing sctl. HTTPS on 127.0.0.1:<port> or each port of <first>-<last>, basic auth root/secret.
 Every port is the same BMC: the ports only give each test server its own BMC address."""
-import base64, json, ssl, sys, threading
+import base64, json, os, ssl, sys, threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 P = [int(x) for x in sys.argv[1].split("-")]; PORTS = range(P[0], P[-1] + 1); CERT = sys.argv[2]; KEY = sys.argv[3]
@@ -57,7 +57,27 @@ for i in range(3):
 FW = {"bmc_active": "2.14.1", "bios_active": "1.2", "hpm_cpld": "0x0C", "lbb_cpld": "0x04"}
 for k, v in FW.items():
     DB[R + "/UpdateService/FirmwareInventory/" + k] = {"Id": k, "Name": k, "Version": v, "Updateable": True, "Status": {"Health": "OK"}}
-TASK = {"n": 0}
+TASK = {}                              # port -> times the task was read since the last update
+# Devices are named by the last two digits of their port. Power shelves and servers whose firmware version changes after an update. All others keep their version, like a BMC on which it did nothing.
+CHANGES = {47, 72, 73, 80, 81, 82, 83, 84, 86, 88, 89, 90, 91, 92, 93}
+NOTASK = {78, 79, 80, 81}      # accept an update without a task to follow
+LATE = {82, 83}                    # show the new version only from the third time it is read
+RESTART = {86}                       # the BMC restarts itself during the update: no answer, half an answer, then the task is gone
+MISSING = {87}                       # after the update one entry is missing from the list, and no version changed
+HOLD = {42, 88, 89, 90, 91, 94}    # the update runs until the test makes the file go-<device>
+NULLED = {97}                        # after the update one entry has "Version": null, and no version changed
+EXTRA = {98}                         # after the update there is one more entry, and no version changed
+EMPTY = {99}                         # lists no firmware before the update
+REFUSE, BROKEN = {41}, {40}        # does not take the image; its task ends with an error
+VER = {}                               # port -> [updates so far, times the version was read since the last one]
+
+
+def version(port):
+    n, reads = VER.get(port, (0, 9))
+    VER[port] = [n, reads + 1]
+    return "1.0.%d" % (n - 1 if port in LATE and n and reads < 2 else n)
+
+
 OK_AUTH = "Basic " + base64.b64encode(b"root:secret").decode()
 
 
@@ -85,9 +105,32 @@ class H(BaseHTTPRequestHandler):
         if p.endswith("/attachment"):
             return self._send(200, raw=b"CPER\x01\x02mock")
         if p.startswith(R + "/TaskService/Tasks/"):
-            TASK["n"] += 1
-            done = TASK["n"] >= 2
+            port = self.server.server_address[1] % 100; TASK[port] = n = TASK.get(port, 0) + 1
+            if port in RESTART and n > 1:
+                if n < 4:
+                    self.close_connection = True
+                    if n == 3:
+                        self.send_response(200); self.send_header("Content-Length", "500"); self.end_headers(); self.wfile.write(b'{"TaskState":')
+                    return
+                return self._send(404, {"error": {"message": "no such task"}})
+            done = n >= 2 and (port not in HOLD or os.path.exists(os.path.join(os.path.dirname(KEY), "go-%d" % port)))
+            if port in BROKEN:
+                return self._send(200, {"@odata.type": "#Task.v1_4_3.Task", "TaskState": "Exception", "TaskStatus": "Critical", "Messages": [{"Message": "Bad signature"}]})
             return self._send(200, {"@odata.type": "#Task.v1_4_3.Task", "TaskState": "Completed" if done else "Running", "PercentComplete": 100 if done else 40, "TaskStatus": "OK", "Messages": [{"Message": "Image activated"}] if done else []})
+        port = self.server.server_address[1] % 100
+        if port in CHANGES and p == R + "/UpdateService/FirmwareInventory/bmc_active":
+            return self._send(200, dict(DB[p], Version=version(port)))
+        if port in MISSING and p == R + "/UpdateService/FirmwareInventory" and VER.get(port, (0, 0))[0]:
+            return self._send(200, {"Members": DB[p]["Members"][:-1]})
+        done = VER.get(port, (0, 0))[0]
+        if port in NULLED and done and p == R + "/UpdateService/FirmwareInventory/lbb_cpld":
+            return self._send(200, dict(DB[p], Version=None))
+        if port in EXTRA and done and p == R + "/UpdateService/FirmwareInventory":
+            return self._send(200, {"Members": DB[p]["Members"] + [{"@odata.id": p + "/nic0"}]})
+        if port in EXTRA and p == R + "/UpdateService/FirmwareInventory/nic0":
+            return self._send(200, {"Id": "nic0", "Name": "nic0", "Version": "25.1.0", "Updateable": True, "Status": {"Health": "OK"}})
+        if port in EMPTY and not done and p == R + "/UpdateService/FirmwareInventory":
+            return self._send(200, {"Members": []})
         if p in DB:
             return self._send(200, DB[p])
         self._send(404, {"error": {"message": "not found " + p}})
@@ -97,7 +140,12 @@ class H(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0); body = self.rfile.read(n)
         if self.path.endswith("/UpdateService/update"):
             assert b'name="UpdateParameters"' in body and b'name="UpdateFile"' in body
-            TASK["n"] = 0
+            port = self.server.server_address[1] % 100; TASK[port] = 0
+            if port in REFUSE:
+                return self._send(400, {"error": {"message": "wrong image"}})
+            VER[port] = [VER.get(port, (0, 9))[0] + 1, 0]
+            if port in NOTASK:
+                return self._send(204)
             return self._send(202, {"@odata.id": R + "/TaskService/Tasks/1", "@odata.type": "#Task.v1_4_3.Task", "TaskState": "Running"}, headers={"Location": R + "/TaskService/Tasks/1/Monitor"})
         if "Reset" in self.path:
             return self._send(204)

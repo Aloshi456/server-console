@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
-# Builds a throwaway fake jump host in ./work (ignored by git).
+# Builds a throwaway fake jump host in ./work (ignored by git): setup.sh SCTL_FOLDER [WORK_NAME] [first two digits of the BMC ports]
 # Builds a fake jump host around sctl: stub tools on PATH, rack scans, firmware dir, sctl.env.
 H="$(cd "$(dirname "$0")" && pwd)"
-W="$H/work"; rm -rf "$W"; mkdir -p "$W/bin" "$W/sctl/rackscans" "$W/sctl/firmware/bmc" "$W/sctl/firmware/pmc" "$W/collect"
+W="$H/${2:-work}"; L="127.0.0.1:${3:-84}"; rm -rf "$W"; mkdir -p "$W/bin" "$W/sctl/rackscans" "$W/sctl/firmware/bmc" "$W/sctl/firmware/pmc" "$W/sctl/firmware/bios" "$W/collect"
 cp "$1/sctl" "$W/sctl/sctl"; chmod +x "$W/sctl/sctl"
 printf 'BMCIMAGE' > "$W/sctl/firmware/bmc/obmc-2.15.0.tar"
 printf 'PMCIMAGE' > "$W/sctl/firmware/pmc/pmc-1.1.bin"
+printf 'BIOSIMAGE' > "$W/sctl/firmware/bios/bios-1.3.0.bin"
 # Two scan files that differ only by case: only possible on a case-sensitive file system (on Windows: switched on for this folder)
 cd "$W/sctl/rackscans" && { command -v fsutil.exe >/dev/null && fsutil.exe file setCaseSensitiveInfo "$(cygpath -w "$PWD")" enable
   touch a A; [ "$(ls | wc -l)" -eq 2 ] && touch ../case_ok; rm -f a A; } >/dev/null 2>&1
-# Every device has its own BMC address: 127.0.0.1:8443-8465 are ports of the one mock Redfish BMC,
-# (8443-8475), 127.0.0.1:1-9 are BMCs that do not answer, OS 10.20.1.90-94 do not answer (see the stubs)
+# Every device has its own BMC address: 127.0.0.1:8440-8499 are ports of the one mock Redfish BMC
+# (8540-8599 for run_fw.sh, 8640-8699 for run_job.sh; mock_redfish.py says which ones change their version after an update), 127.0.0.1:1-9 are BMCs that do not answer, OS 10.20.1.90-94 do not answer (see the stubs)
 rs() { local f="$W/sctl/rackscans/$1.csv"; shift; { echo "slot,type,serial,bmc_ip,os_ip,bmc_mac"; printf '%s,\n' "$@"; } > "$f"; }
-L=127.0.0.1:84; X=127.0.0.1:
+X=127.0.0.1:
 rs RK25A01  "1,compute,ZT25411,${L}43,10.20.1.11" "2,compute,ZT25412,${L}44,10.20.1.12" "3,compute,ZT25413,${L}45,10.20.1.13" \
             "19,switch,ZTSW01,${L}46,10.20.1.219" "21,pmc,ZTPMC01,${L}47,"
 rs RK25A10  "1,compute,ZT30001,${L}48,10.20.1.31" "21,pmc,ZTPMC10,${L}49,"           # the rack that "RK25A1" must not hit
@@ -24,14 +25,25 @@ rs RKNEW    "1,compute,ZTDUP,${L}54,10.20.1.41" "2,compute,ZTGOOD,${L}55,10.20.1
 rs RKPMC    "21,pmc,ZTPMCX,${L}63,"
 rs RKSH2    "1,compute,ZTSH1,${L}74,10.20.1.81" "22,pmc,ZTSHB,${L}73," "21,pmc,ZTSHA,${L}72,"      # two power shelves (listed out of slot order)
 rs RKSHF    "21,pmc,ZTSHD,${X}1," "22,pmc,ZTSHE,${L}75,"                                    # the first power shelf does not answer
+rs RKSHN    "21,pmc,ZTSHF,${L}76," "22,pmc,ZTSHG,${L}77,"      # the update finishes, but no version changes
+rs RKSHQ    "21,pmc,ZTSHH,${L}78," "22,pmc,ZTSHI,${L}79,"      # no task to follow and no version changes
+rs RKSHT    "21,pmc,ZTSHJ,${L}80," "22,pmc,ZTSHK,${L}81,"      # no task to follow, but the version changes
+rs RKSHL    "21,pmc,ZTSHL,${L}82," "22,pmc,ZTSHM,${L}83,"      # the new version shows up late
+rs RKFW     "1,compute,ZTFW1,${L}84,10.20.1.101" "2,compute,ZTFW2,${L}85,10.20.1.102" "3,compute,ZTFW3,${L}86,10.20.1.103" "4,compute,ZTFW4,${L}87,10.20.1.104" \
+            "5,compute,ZTFW5,${L}88,10.20.1.105" "6,compute,ZTFW6,${L}91,10.20.1.106" "7,compute,ZTFW7,${L}94,10.20.1.107" \
+            "8,compute,ZTFW8,${L}42,10.20.1.108" "21,pmc,ZTSHW,${L}96,"      # changed, unchanged, BMC restarts, entry missing, 4 x runs until released
+rs RKRES    "1,compute,ZTRES1,${L}97,10.20.1.111" "2,compute,ZTRES2,${L}98,10.20.1.112" "3,compute,ZTRES3,${L}99,10.20.1.113" "4,compute,ZTRES4,${L}41,10.20.1.114" \
+            "5,compute,ZTRES5,${L}40,10.20.1.115"                       # afterwards: a version is null, a new entry; before: an empty list; image refused; task fails
+rs RKJOB    "1,compute,ZTJOB1,${L}95,10.20.1.116" "21,pmc,ZTSHN,${L}89," "22,pmc,ZTSHO,${L}90,"      # the update runs until the test releases it
+rs RKSH1    "21,pmc,ZTSHP,${L}92," "22,pmc,ZTSHR,${L}93,"      # for updates of a single shelf
 # placeholders (N/A, -, 0.0.0.0, none) are not addresses: these servers do not clash with each other
 rs RKNA     "1,compute,ZTNA1,${L}64,N/A" "2,compute,ZTNA2,${L}65,-" "3,compute,ZTNA3,${L}66,0.0.0.0" "4,compute,ZTNA4,${L}67,N/A" \
             "19,switch,N/A,${L}68,10.20.1.71" "20,switch,none,${L}69,10.20.1.72" "21,pmc,-,${L}70,"
 # outdated: ZTDUP and ZTPMCD have moved; the IPs of ZTGOOD (BMC), ZTGOOD2 (OS), ZTSW03 (BMC) and ZTPMCX (BMC) now belong to other devices
 rs RKOLD    "5,compute,ZTDUP,${X}4,10.20.1.41" "21,pmc,ZTPMCD,${X}3," "7,compute,ZTSTALE,${L}55,10.20.1.60" "8,compute,ZTOSOLD,${X}2,10.20.1.45" \
-            "9,switch,ZTSWOLD,${L}60,10.20.1.61" "22,pmc,ZTPMCY,${L}63," "10,compute,ZTNA5,127.0.0.1:8471,N/A"
+            "9,switch,ZTSWOLD,${L}60,10.20.1.61" "22,pmc,ZTPMCY,${L}63," "10,compute,ZTNA5,${L}71,N/A"
 [ ! -e "$W/sctl/case_ok" ] || { rs RKCASE "1,compute,ZTCASE1,${L}61,10.20.1.51"; rs rkcase "1,compute,ZTCASE2,${L}62,10.20.1.52"; }
-{ echo "rack,slot,type,serial,bmc_ip,os_ip,bmc_mac"; echo "RKNEW,3,compute,ZTSAME,${L}56,10.20.1.43,"; echo "RKNEW,4,switch,ZTINV,${X}5,10.20.1.44,"; echo "RKX,1,compute,ZTNA6,127.0.0.1:8471,-,"; } > "$W/sctl/inv.csv"
+{ echo "rack,slot,type,serial,bmc_ip,os_ip,bmc_mac"; echo "RKNEW,3,compute,ZTSAME,${L}56,10.20.1.43,"; echo "RKNEW,4,switch,ZTINV,${X}5,10.20.1.44,"; echo "RKX,1,compute,ZTNA6,${L}71,-,"; } > "$W/sctl/inv.csv"
 mkdir -p "$W/scan/assembly"; echo "scan of ZT254110" > "$W/scan/assembly/ZT254110.txt"; echo "scan of ZT25411" > "$W/scan/assembly/2026_zt25411_a.txt"
 touch -d '2020-01-01' "$W/scan/assembly/2026_zt25411_a.txt"                          # older than the file of the similar serial
 cat > "$W/sctl/sctl.env" <<EOF
@@ -65,6 +77,18 @@ EOF
 cat > "$W/sctl/sctl4.env" <<EOF
 . "$W/sctl/sctl.env"
 LOG_DIRS="/os/logs /os/*"
+EOF
+cat > "$W/sctl/sctl5.env" <<EOF
+. "$W/sctl/sctl.env"
+AC_CYCLE_CMD="touch '$W/ac-on'; until [ -e '$W/ac-go' ]; do sleep 0.2; done"
+EOF
+cat > "$W/sctl/sctl6.env" <<EOF
+. "$W/sctl/sctl.env"
+FW_HOLD_MINUTES=0
+EOF
+cat > "$W/sctl/sctl7.env" <<EOF
+. "$W/sctl/sctl.env"
+FW_JOB_DIR="$W/sctl/inv.csv"
 EOF
 chmod 600 "$W/sctl/"*.env
 # The server OS's test logs for "sctl logs": the ssh stub runs those commands here, /os/... = $W/os/...
@@ -108,7 +132,25 @@ for x in "$@"; do h="$x"; done; echo "ping $h" >> "${SCTL_CALLS:-/dev/null}"
 [ -z "$PING_DOWN" ] || exit 1
 case "$h" in 10.9.9.9|127.0.0.1:[1-9]|10.20.1.9[0-4]) exit 1;; esac; exit 0
 EOF
-printf '#!/usr/bin/env bash\nexit 0\n' > "$W/bin/sleep"      # no real waiting
+# no real waiting, except for the short pauses of a view that waits for its update to start
+cat > "$W/bin/sleep" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in 0.*) PATH=/usr/bin:/bin; exec sleep "$1";; esac
+EOF
+printf '#!/usr/bin/env bash\necho "b ${KILL_USER:-false}"\n' > "$W/bin/busctl"      # KillUserProcesses of the jump host
+# Git Bash has no setsid and flock (util-linux). These make the same system calls
+command -v setsid >/dev/null || cat > "$W/bin/setsid" <<'EOF'
+#!/usr/bin/env perl
+use POSIX (); POSIX::setsid(); exec { $ARGV[0] } @ARGV or exit 127;
+EOF
+command -v flock >/dev/null || cat > "$W/bin/flock" <<'EOF'
+#!/usr/bin/env perl
+# flock [-n] [-s|-x] [-w SECONDS] FD      (like on a network drive: -x only when the file is open for writing)
+use Fcntl qw(:flock F_GETFL); my ($mode, $nb, $wait) = (LOCK_EX, 0, 0);
+while (@ARGV && $ARGV[0] =~ /^-(\w)$/) { shift; if ($1 eq "s") { $mode = LOCK_SH } elsif ($1 eq "n") { $nb = 1 } elsif ($1 eq "w") { $nb = 1; $wait = shift } }
+open(my $f, "<&=", $ARGV[0]) or exit 65; exit 65 if $mode == LOCK_EX && !(fcntl($f, F_GETFL, 0) & 3); exit(flock($f, $mode) ? 0 : 66) unless $nb;
+my $end = time + $wait; while (1) { exit 0 if flock($f, $mode | LOCK_NB); exit 1 if time >= $end; select(undef, undef, undef, 0.1); }
+EOF
 cat > "$W/bin/sshpass" <<'EOF'
 #!/usr/bin/env bash
 [ "$1" = -e ] && shift; exec "$@"

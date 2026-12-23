@@ -45,4 +45,4 @@ node_modules/
 Thumbs.db
 
 # sctl test harness scratch area
-test/sctl/work/
+test/sctl/work*/

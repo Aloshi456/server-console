@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Server Console Test Lab 2.3</title>
+<title>Server Console Test Lab</title>
 <style>
 /* Test Lab chrome: same zinc/blue tokens as the console, kept quieter so the console stays the focus. */
 :root{color-scheme:dark;--bg:#09090b;--panel:#111113;--panel2:#1c1c1f;--hover:#27272a;--line:#232327;--line2:#34343a;--text:#f4f4f5;--muted:#a1a1aa;--faint:#71717a;
@@ -55,7 +55,7 @@ table.t td{border-bottom:1px solid var(--line);padding:6px 10px;vertical-align:t
 <body>
 <div class="lab">
   <div class="lab-bar">
-    <b>Server Console 2.3 · Test Lab</b><span class="pill">Simulated server · nothing real is touched</span>
+    <b>Server Console · Test Lab</b><span class="pill">Simulated server · nothing real is touched</span>
     <nav class="lab-tabs" id="tabs">
       <button data-p="console" class="on">Console</button><button data-p="config">Button Config</button>
       <button data-p="audit">Audit Log</button><button data-p="selftest">Self-Test</button><button data-p="sim">Simulator Settings</button>
@@ -294,11 +294,12 @@ async function runId(env, id, values, during, tech) { let out = ""; const job = 
 async function runAllActions(site) {
   const env = await makeEnv(); env.s.settings.siteConfigured = site; await env.login(); const notConf = [], ran = [], flagged = [];
   for (const r of runnables(env.cfg).filter(x => /^g\d+b\d+a\d+$/.test(x.id))) {
-    const full = env.be.findButton(r.id), live = full.timeout === 0;
+    const full = env.be.findButton(r.id), live = full.timeout === 0 && !/ (rack-)?fw-/.test(full.command);
     const x = await runId(env, r.id, sampleValues(r), live ? async job => { await wait(300); await env.be.stop(job.jobId); } : null);
     assert(!/is not simulated|Traceback|Unknown action|Simulator error/.test(x.out) && !x.res.error, r.label + ": " + (x.res.error || x.out.slice(0, 160)));
     if (x.res.exit === 4) { assert(/NOT CONFIGURED/.test(x.out), r.label + " exit 4 without NOT CONFIGURED"); notConf.push(r.short); }
     else if (x.res.exit === 1 && /\d+ of \d+ OK, [1-9]\d* failed|WRONG|not OK|LEAK|different from most/.test(x.out)) flagged.push(r.short);   // a check that found a planted fault
+    else if (/ rack-fw-stop /.test(full.command)) assert(x.res.exit === 2 && /No power shelf update is running/.test(x.out), r.label + ": " + x.out);
     else assert(live ? x.res.stopped : x.res.exit === 0, r.label + " exit " + x.res.exit + ": " + x.out.slice(-200));
     ran.push(r.label);
   }
@@ -410,10 +411,10 @@ const TESTS = [
   ["Fault demo: leak, firmware mismatch, XGMI hang, offline BMC are flagged", async () => {
     const env = await makeEnv(); env.s.settings.siteConfigured = true; await env.login(); const A = s => runnables(env.cfg).find(a => a.short === s);
     let x = await runId(env, A("Leak detection").id, { server: "ZT25A112" }); assert(x.res.exit === 1 && /LEAK DETECTED/.test(x.out), "leak");
-    x = await runId(env, A("Check server FWs").id, { servers: "ZT25A106\nZT25A107\nZT25A108" }); assert(x.res.exit === 1 && /2\.14\.0\*/.test(x.out), "fw mismatch: " + x.out);
+    x = await runId(env, A("Check server FWs").id, { servers: "ZT25A106\nZT25A107\nZT25A108" }); assert(x.res.exit === 1 && /2\.13\.0\*/.test(x.out), "fw mismatch: " + x.out);
     x = await runId(env, A("Check POST codes for XGMI hang").id, { server: "ZT25A203", count: "50" }); assert(x.res.exit === 1 && /XGMI hang signature/.test(x.out), "xgmi");
     x = await runId(env, A("Power status").id, { server: "ZT25A105" }); assert(x.res.exit === 3, "offline bmc exit " + x.res.exit);
-    return "leak exit 1 · 2.14.0* marked · XGMI verdict · offline BMC exit 3";
+    return "leak exit 1 · 2.13.0* marked · XGMI verdict · offline BMC exit 3";
   }],
   ["Config checker: presets and actions", async () => {
     const bad = clone(DEFAULT_CONFIG); const cat = bad.groups[0].buttons[0];
@@ -439,6 +440,44 @@ const TESTS = [
     [...host.querySelectorAll(".sc-btn")].find(b => b.textContent.startsWith("Health & sensors")).click();
     assert(host.querySelector('[data-in="server"]').value === "ZT25A104", "server not remembered after reload"); u2.destroy();
     return "confirm: " + txt.slice(0, 60) + "…; server remembered";
+  }],
+  ["Screen: a risky question starts on no button, other questions on OK", async () => {
+    const env = await makeEnv(); await env.login(); const host = $("offscreen"); host.innerHTML = '<div style="height:760px"></div>';
+    try { localStorage.setItem("sc.selftest", "Ana"); } catch (e) {}
+    const u = ConsoleUI(host.firstChild, env.be, { pollMs: 0, storeKey: "sc.selftest" }); await u.ready; const R = u.el;
+    [...host.querySelectorAll(".sc-btn")].find(b => b.textContent.startsWith("Power & resets")).click();
+    const act = host.querySelector('[data-r2="action"]'); act.value = [...act.options].find(o => /^13 · AC cycle/.test(o.textContent)).value; act.dispatchEvent(new Event("change"));
+    const box = host.querySelector('[data-in="server"]'), enter = () => box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); box.value = "ZT25A104"; box.focus(); enter(); enter();
+    await until(() => !R.modal.hidden, 2000, "confirm"); await wait(80);
+    const at = document.activeElement; assert(at === R.mdialog, "the question starts on: " + (at && (at.dataset.r || at.tagName))); assert(!env.be.runs.length, "it ran without an answer");
+    R.mcancel.click(); await wait(50); enter(); await until(() => !R.modal.hidden, 2000, "second question"); R.mok.click(); await until(() => env.be.runs.length === 1, 4000, "run after a click"); u.destroy(); return "focus on the box itself; a click runs it";
+  }],
+  ["Rack firmware: a shelf only counts as confirmed when its version changed", async () => {
+    const env = await makeEnv(); await env.login(); const r = runnables(env.cfg).find(x => /Update PMC/.test(x.label)), go = shelf => runId(env, r.id, Object.assign(sampleValues(r), { shelf }));
+    const one = await go("all"), two = await go("all"), n = (x, re) => (x.out.match(re) || []).length;
+    assert(one.res.exit === 0 && n(one, /: updated and confirmed/g) === 2 && !/NOT confirmed/.test(one.out), "first: exit " + one.res.exit + " " + one.out.slice(-300));
+    assert(two.res.exit === 1 && n(two, /NOT confirmed: the update finished, but no version changed/g) === 2 && !/updated and confirmed/.test(two.out), "same image again: exit " + two.res.exit + " " + two.out.slice(-300));
+    return "first update: 2 shelves confirmed; same image again: 2 not confirmed, exit 1";
+  }],
+  ["Firmware update goes on when its page is closed; the server is kept safe until it ends", async () => {
+    const env = await makeEnv(); await env.login(); const A = s => runnables(env.cfg).find(x => x.short === s).id, U = { server: "ZT25A102", image: "bmc/obmc-2.15.0.tar" };
+    const one = await runId(env, A("Update BMC / BIOS / CPLD"), U, async (job, out) => { await until(() => /Running 12%/.test(out()), 4000, "update started"); await env.be.stop(job.jobId); });
+    assert(one.res.stopped && one.res.goes_on && /THE UPDATE GOES ON/.test(one.out) && !/FINISHED/.test(one.out), "stop: " + one.out.slice(-300)); assert(env.be.runs.some(r => r.status === "view") && !env.be.runs.some(r => r.status === "stopped"), "History calls the update stopped");
+    const shelf = await runId(env, A("Update PMC (power shelf)"), { rack: "RK25A01", image: "pmc/pmc-1.1.bin", shelf: "all" }); assert(shelf.res.exit === 2 && /NOTHING WAS FLASHED: .*running on ZT25A102/.test(shelf.out), "power shelf of the same rack: " + shelf.out);
+    const twice = await runId(env, A("Update BMC / BIOS / CPLD"), U), off = await runId(env, A("AC cycle"), { server: "ZT25A102" }), many = await runId(env, A("AC cycle a list of servers"), { servers: "ZT25A101\nZT25A102" }), stat = await runId(env, A("Power status"), { server: "ZT25A102" });
+    assert(twice.res.exit === 2 && /NOTHING WAS FLASHED: a firmware update is running on/.test(twice.out), "twice: " + twice.out); assert(off.res.exit === 2 && /firmware update is running on ZT25A102/.test(off.out), "ac cycle: " + off.out);
+    assert(many.res.exit === 2 && /NOTHING WAS DONE: 1 of 2/.test(many.out) && !/accepted/.test(many.out), "list: " + many.out); assert(stat.res.exit === 0, "status: " + stat.out);
+    const see = await runId(env, A("Follow a firmware update"), { unit: "RK25A01" }); assert(see.res.exit === 0 && /RUNNING/.test(see.out) && /bmc_active: 2\.14\.0 -> 2\.15\.0/.test(see.out) && /Result: ZT25A102, .*: updated and confirmed/.test(see.out), "follow: " + see.out.slice(-400));
+    const again = await runId(env, A("Update BMC / BIOS / CPLD"), U), after = await runId(env, A("AC cycle"), { server: "ZT25A102" }), old = await runId(env, A("Follow a firmware update"), { unit: "zt25a102" });
+    assert(again.res.exit === 1 && /NOT confirmed: the update finished, but no version changed/.test(again.out), "same image: " + again.out.slice(-300)); assert(after.res.exit === 0, "ac cycle afterwards: " + after.out);
+    assert(old.res.exit === 1 && /No update is running/.test(old.out) && /NOT confirmed/.test(old.out), "last one: " + old.out.slice(-300)); return "closed at 12%, followed to the end; second flash and AC cycle refused meanwhile";
+  }],
+  ["Rack firmware: stop before the next power shelf", async () => {
+    const env = await makeEnv(); await env.login(); const A = s => runnables(env.cfg).find(x => x.short === s).id; let asked;
+    const x = await runId(env, A("Update PMC (power shelf)"), { rack: "RK25A01", image: "pmc/pmc-1.1.bin", shelf: "all" }, async (job, out) => { await until(() => /Running 12%/.test(out()), 4000, "update started"); asked = await runId(env, A("Stop after the current power shelf"), { rack: "RK25A01" });
+      const flash = await runId(env, A("Update BMC / BIOS / CPLD"), { server: "ZT25A102", image: "bmc/obmc-2.15.0.tar" }), ac = await runId(env, A("AC cycle servers from rack scan"), { rack: "RK25A01" }), on = await runId(env, A("Power on"), { server: "ZT25A102" });
+      assert(flash.res.exit === 2 && /power shelves of rack rk25a01/.test(flash.out), "server flash: " + flash.out); assert(ac.res.exit === 2 && !/accepted/.test(ac.out), "rack AC cycle: " + ac.out); assert(on.res.exit === 0, "power on: " + on.out); });
+    assert(asked.res.exit === 0 && /finished first/.test(asked.out), asked.out); assert(x.res.exit === 1 && /shelf 1 of 2: .*: updated and confirmed/.test(x.out) && /shelf 2 of 2: .*: NOT touched/.test(x.out) && /asked for it/.test(x.out), x.out.slice(-400)); return "shelf 1 finished, shelf 2 not touched";
   }],
   ["Screen: search finds an action by name or old menu number", async () => {
     const env = await makeEnv(); await env.login(); const host = $("offscreen"); host.innerHTML = '<div style="height:760px"></div>';

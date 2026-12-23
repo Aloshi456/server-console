@@ -547,7 +547,7 @@
             {
               "label": "Update BMC / BIOS / CPLD",
               "menu": "15",
-              "description": "Uploads the picked image through Redfish and follows the update to the end. Only images listed here AND present in the jump host firmware folder can be used.",
+              "description": "Uploads the picked image through Redfish, follows the update and checks that the version changed. It runs on the jump host, so closing the page or Stop does not end it. Only images listed here AND present in the jump host firmware folder can be used.",
               "command": "~/sctl/sctl fw-update {server} {image}",
               "inputs": [
                 "server",
@@ -575,13 +575,13 @@
                   ]
                 }
               ],
-              "confirm": "Flash {image} on {server}? Do not power off or unplug it until this says FINISHED.",
-              "timeout": 2400
+              "confirm": "Flash {image} on {server}? Leave the power on until the result is shown, and longer if the result says so. Once started, it can't be stopped from here.",
+              "timeout": 0
             },
             {
               "label": "Update AMC",
               "menu": "16",
-              "description": "Uploads the AMC image and follows the update.",
+              "description": "Uploads the AMC image, follows the update and checks that the version changed. Closing the page or Stop does not end it.",
               "command": "~/sctl/sctl fw-update {server} {image}",
               "inputs": [
                 "server",
@@ -597,13 +597,13 @@
                   ]
                 }
               ],
-              "confirm": "Flash {image} on {server}? Do not power off until FINISHED.",
-              "timeout": 2400
+              "confirm": "Flash {image} on {server}? Leave the power on until the result is shown, and longer if the result says so. Once started, it can't be stopped from here.",
+              "timeout": 0
             },
             {
               "label": "Update PMC (power shelf)",
               "menu": "17",
-              "description": "Updates the power shelf controller(s) of the rack. One shelf at a time.",
+              "description": "Updates the power shelf controller(s) of the rack. One shelf at a time. Closing the page or Stop does not end it: use \"Stop after the current power shelf\".",
               "command": "~/sctl/sctl rack-fw-update {rack} {image} {shelf}",
               "inputs": [
                 "rack",
@@ -620,13 +620,13 @@
                 },
                 "shelf"
               ],
-              "confirm": "Flash {image} on rack {rack}, power shelf: {shelf}? With several shelves they are updated one at a time, and it stops at the first problem.",
-              "timeout": 2400
+              "confirm": "Flash {image} on rack {rack}, power shelf: {shelf}? Several shelves are updated one at a time, and it stops when one fails or does not come back. Leave the power of the whole rack on until the summary is shown, and longer if it says so.",
+              "timeout": 0
             },
             {
               "label": "Update PSUs (power shelf)",
               "menu": "18",
-              "description": "Updates the PSUs through the rack's power shelf controller(s). One shelf at a time.",
+              "description": "Updates the PSUs through the rack's power shelf controller(s). One shelf at a time. Closing the page or Stop does not end it: use \"Stop after the current power shelf\".",
               "command": "~/sctl/sctl rack-fw-update {rack} {image} {shelf}",
               "inputs": [
                 "rack",
@@ -643,8 +643,34 @@
                 },
                 "shelf"
               ],
-              "confirm": "Flash {image} on the PSUs of rack {rack}, power shelf: {shelf}? With several shelves they are updated one at a time, and it stops at the first problem.",
-              "timeout": 3600
+              "confirm": "Flash {image} on the PSUs of rack {rack}, power shelf: {shelf}? Several shelves are updated one at a time, and it stops when one fails or does not come back. Leave the power of the whole rack on until the summary is shown, and longer if it says so.",
+              "timeout": 0
+            },
+            {
+              "label": "Follow a firmware update",
+              "description": "Lists the last updates and shows the running one until it ends. With a server or rack: also its last finished update. A rack shows its servers and its power shelves. Stop ends only the view.",
+              "command": "~/sctl/sctl fw-follow {unit}",
+              "inputs": [
+                {
+                  "name": "unit",
+                  "label": "Server or rack (empty = all)",
+                  "type": "text",
+                  "required": false,
+                  "pattern": "\\d{1,3}(?:\\.\\d{1,3}){3}|[A-Za-z0-9][A-Za-z0-9_-]{2,39}",
+                  "max_length": 40,
+                  "placeholder": "Serial, BMC IP, or rack SN"
+                }
+              ],
+              "timeout": 0
+            },
+            {
+              "label": "Stop after the current power shelf",
+              "description": "For a running PMC or PSU update: the shelf that is being updated is finished, the next ones are left alone.",
+              "command": "~/sctl/sctl rack-fw-stop {rack}",
+              "inputs": [
+                "rack"
+              ],
+              "confirm": "Stop the update of rack {rack} after the power shelf that is being updated now? That shelf is still being flashed: leave its power on until the summary is shown."
             },
             {
               "label": "In-band update commands",

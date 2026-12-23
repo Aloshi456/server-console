@@ -1,38 +1,10 @@
 #!/usr/bin/env bash
-# Runs sctl actions against the fake jump host + mock Redfish and checks results.
-# Tests run a few at a time (JOBS, default 8); "sync" waits for all of them and prints the results in order.
-H="$(cd "$(dirname "$0")" && pwd)"; W="$H/work"
-export PATH="$W/bin:$PATH" SCTL_ENV="$W/sctl/sctl.env" HOME="$W"
-S="$W/sctl/sctl"; J="${JOBS:-8}"; pass=0; fail=0; N=0; shown=0
-mkdir -p "$W/res"
-# t "name" EXPECTED_EXIT "grep regex that must appear" -- args...
-#   NOT=regex          must not appear in the output
-#   CALLS=N:regex      the stub tools (ipmitool, ssh, ping) must have been called exactly N times with this
-#   LIMIT=secs         stop the action after this time (exit 124)
-t() {
-  N=$((N+1)); _t "$W/res/$(printf %03d "$N")" "$@" </dev/null &
-  while [ "$(jobs -rp | wc -l)" -ge "$J" ]; do wait -n; done
-}
-_t() {
-  local f="$1" name="$2" want="$3" rx="$4" out rc why="" c; shift 5
-  export SCTL_CALLS="$f.calls"; : > "$SCTL_CALLS"
-  if [ -n "${LIMIT:-}" ]; then out="$(timeout "$LIMIT" "$S" "$@" 2>&1)"; rc=$?; else out="$("$S" "$@" 2>&1)"; rc=$?; fi
-  [ "$rc" = "$want" ] || why+=" want exit $want"
-  grep -Eq -- "$rx" <<<"$out" || why+=" want /$rx/"
-  ! grep -q 'Traceback' <<<"$out" || why+=" traceback"
-  [ -z "${NOT:-}" ] || ! grep -Eq -- "$NOT" <<<"$out" || why+=" must not say /$NOT/"
-  if [ -n "${CALLS:-}" ]; then c="$(grep -Ec -- "${CALLS#*:}" "$SCTL_CALLS")"; [ "$c" = "${CALLS%%:*}" ] || why+=" want $CALLS, got $c calls"; fi
-  if [ -z "$why" ]; then printf 'PASS  %-40s exit %s\n' "$name" "$rc"
-  else printf 'FAIL  %-40s exit %s (%s)\n' "$name" "$rc" "$why"; { printf '%s\n' "$out"; sed 's/^/[call] /' "$SCTL_CALLS"; } | sed 's/^/      | /' | head -n 40; fi > "$f.out"
-}
-ok() { if [ "$1" -eq 0 ]; then pass=$((pass+1)); echo "PASS  $2"; else fail=$((fail+1)); echo "FAIL  $2"; fi; }   # ok EXIT "name"
-sync() { wait; while [ "$shown" -lt "$N" ]; do shown=$((shown+1)); local f; f="$W/res/$(printf %03d "$shown").out"
-  if grep -q '^PASS' "$f"; then pass=$((pass+1)); else fail=$((fail+1)); fi; cat "$f"; done; }
-rf_seen() { grep -c "^$1" "$W/mock.log"; }   # requests the mock Redfish BMC has answered so far
+# Runs sctl actions against the fake jump host + mock Redfish and checks results (updates that run on their own: run_fw.sh).
+WORK=work; . "$(dirname "$0")/lib.sh"
 
 SN=ZT25411
 t "help lists actions"        0 "ztsa701 +check\|apply"             -- help
-t "selftest"                  0 "sctl 1.0.0"                         -- selftest
+t "selftest"                  0 "sctl 1.1.0"                         -- selftest
 t "unknown server"            2 "was not found in the rack scans"    -- ips NOPE123
 t "ips"                       0 "USB drives"                         -- ips $SN
 t "password masked"           0 '\-U root -E'                        -- ips $SN
@@ -59,7 +31,7 @@ t "postcodes bad count"       2 "is not a number"                    -- postcode
 t "nopost"                    0 "No-POST|Last 25 SEL"                -- nopost $SN
 t "ztsa check wrong"          1 "SmtMode .*WRONG"                    -- ztsa701 check $SN
 t "fw list"                   0 "hpm_cpld +hpm_cpld +0x0C"           -- fw-list $SN
-t "fw update bmc"             0 "Update FINISHED"                    -- fw-update $SN bmc/obmc-2.15.0.tar
+t "fw update bmc"             0 "Update FINISHED"                    -- fw-update ZTFW1 bmc/obmc-2.15.0.tar
 t "fw update missing image"   2 "not found in"                       -- fw-update $SN bmc/nothere.tar
 t "inband not configured"     4 "INBAND_UPDATE_CMDS"                 -- fw-inband $SN
 t "cpld dump not configured"  4 "CPLD_DUMP_CMD"                      -- cpld-dump $SN
@@ -78,9 +50,9 @@ t "rack scan missing"         2 "No rack scan"                       -- rackscan
 t "rack trays"                0 "ZTSW01"                             -- rack-trays RK25A01
 t "rack power: PSU0 critical" 1 "Critical"                           -- rack-power RK25A01
 t "shelf 2 only: power"       1 "Power shelf 2 of 2: slot 22, ZTSHB, BMC 127.0.0.1:8473"  -- rack-power RKSH2 2
-NOT="8473" t "shelf by serial: fw"  0 "controller 127.0.0.1:8472 .*Update FINISHED|Update FINISHED" -- rack-fw-update RKSH2 pmc/pmc-1.1.bin ZTSHA
-NOT="8472" t "shelf by BMC IP: fw"  0 "Update FINISHED"              -- rack-fw-update RKSH2 pmc/pmc-1.1.bin 127.0.0.1:8473
-NOT="8472" t "shelf 2 only: fw"     0 "controller 127.0.0.1:8473"    -- rack-fw-update RKSH2 pmc/pmc-1.1.bin 2
+NOT="8473" t "shelf by serial: fw"  0 "shelf 1 of 2: slot 21, ZTSHA, .*: updated and confirmed" -- rack-fw-update RKSH2 pmc/pmc-1.1.bin ZTSHA
+NOT="8492" t "shelf by BMC IP: fw"  0 "shelf 2 of 2: slot 22, ZTSHR, .*: updated and confirmed" -- rack-fw-update RKSH1 pmc/pmc-1.1.bin 127.0.0.1:8493
+NOT="8480" t "shelf 2 only: fw"     0 "controller 127.0.0.1:8481"    -- rack-fw-update RKSHT pmc/pmc-1.1.bin 2
 t "rack-power all, one down"  3 "shelf 1 of 2: slot 21, ZTSHD, BMC 127.0.0.1:1: did not answer" -- rack-power RKSHF
 t "rack-power all, both seen" 3 "shelf 2 of 2: slot 22, ZTSHE, BMC 127.0.0.1:8475: problem found" -- rack-power RKSHF all
 t "rack switches"             0 "Switch tray slot 19"                -- rack-switches RK25A01
@@ -129,6 +101,7 @@ t "dead: postcodes"           3 "$U"                                 -- postcode
 t "dead: ztsa check many"     3 "1 of 2 OK, 1 failed"                -- ztsa701 check ZT25411 $D
 t "dead: fw-list"             3 "$U"                                 -- fw-list $D
 NOT="Update FINISHED|\[redfish\] POST" t "dead: fw-update" 3 "nothing was flashed" -- fw-update $D bmc/obmc-2.15.0.tar
+sync                                                  # the update of a server in that rack has to be over
 t "dead: rack-fw-update"      3 "$U"                                 -- rack-fw-update RKDEAD pmc/pmc-1.1.bin
 t "dead: console"             3 "$U"                                 -- console $D 50 once
 t "dead: bmc-journal"         3 "$U"                                 -- bmc-journal $D errors 100
@@ -151,6 +124,7 @@ NOT="ZTDEAD1 +1 +0" t "dead: rack-nvme" 3 "ZTDEAD1 +1 +- +OS $U"     -- rack-nvm
 t "dead: rack-trays"          3 "ZTDEAD1 .*DOWN .*DOWN +$U"          -- rack-trays RKDEAD
 t "dead: rack-power"          3 "$U"                                 -- rack-power RKDEAD
 t "dead: rack-switches"       3 "At least one switch tray"           -- rack-switches RKDEAD
+sync                                                  # the update of rack RKDEAD has to be over
 t "dead: switch ac"           3 "0 of 1 OK, 1 failed"                -- switch-ac-cycle 10.20.1.94
 LIMIT=6 t "dead: leak-watch"  124 "ZTDEAD1 +ERROR: no Redfish answer" -- leak-watch 1 $D
 PING_DOWN=1 t "BMC gone after ac-cycle" 3 "still DOWN"               -- power $SN ac-cycle
@@ -252,18 +226,6 @@ else echo "SKIP  scan files differ only by case (this file system ignores case)"
 sync; unset CALLS
 [ "$(rf_seen .)" = "$b" ]; ok $? "refused actions sent no Redfish request"
 
-# ---- several power shelves are flashed strictly one after the other (checked in the mock's request log, port = shelf)
-b="$(wc -l < "$W/mock.log")"
-t "2 shelves: both flashed"   0 "shelf 2 of 2: slot 22, ZTSHB, BMC 127.0.0.1:8473: updated and confirmed" -- rack-fw-update RKSH2 pmc/pmc-1.1.bin
-sync
-tail -n +$((b+1)) "$W/mock.log" | awk '$3==8472 && $1=="POST" && $2~/UpdateService\/update$/ {p=NR} p && $3==8472 && $2~/FirmwareInventory$/ {c=NR}
-  $3==8473 && !f {f=NR} $3==8473 && $1=="POST" && $2~/UpdateService\/update$/ {q=NR} END {exit !(p && c > p && f > c && q > f)}'
-ok $? "shelf 2 was touched only after shelf 1 was flashed and read back"
-b="$(wc -l < "$W/mock.log")"
-CALLS="0:8475" t "first shelf fails: stop" 3 "shelf 2 of 2: slot 22, ZTSHE, BMC 127.0.0.1:8475: NOT touched" -- rack-fw-update RKSHF pmc/pmc-1.1.bin
-sync
-! tail -n +$((b+1)) "$W/mock.log" | grep -q ' 8475$'; ok $? "the second shelf got no request at all"
-
 # ---- read-only tables: the unclear server is skipped, the others are still checked
 t "duplicate serial: status table" 2 "ZTDUP +SKIPPED"                -- status ZT25411 ZTDUP
 t "duplicate serial: others shown" 2 "ZT25411 .*OSRunning"           -- status ZT25411 ZTDUP
@@ -324,4 +286,4 @@ f="$(ls -t "$W"/collect/ZT25411/cpld/*.txt | head -n1)"
 ! grep -q '^\$ ' "$f"; ok $? "dump file holds only the dump"
 t "cpld compare identical"    0 "IDENTICAL to ZT25412"               -- cpld-compare ZT25411 ZT25412
 sync
-echo; echo "sctl harness: $pass passed, $fail failed"; [ "$fail" -eq 0 ]
+finish "sctl harness"

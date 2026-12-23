@@ -1,5 +1,37 @@
-SERVER CONSOLE  (version 3.5)
+SERVER CONSOLE  (version 3.6)
 =============================
+
+NEW IN 3.6
+  - UPGRADING FROM 3.5: FIRST copy the new jumphost/sctl to the jump host, while no firmware update
+    runs there (keep sctl.env). "Check the helper setup" has to show sctl 1.1.0. With the old one,
+    closing the page or Stop still breaks off an update, whatever the new page says.
+    Your own config.json: take over the whole "Firmware" button from the new one, and put your own
+    image names back in. It has two new actions, "timeout": 0 and new questions.
+    Hosted version: the steps are under UPDATE in SERVER_SETUP.txt.
+  - Firmware updates run on the jump host by themselves. Closing the page, Stop, a lost connection
+    or a time limit no longer ends them. See one again with Firmware > "Follow a firmware update".
+    A rack with several power shelves: "Stop after the current power shelf" leaves the rest alone.
+    History shows such a run as "View ended, update went on". The result is in "Follow".
+    (Not on a jump host with KillUserProcesses=yes. "Check the helper setup" warns about that.)
+  - While a server is being updated, Server Console refuses a second update, power off / on / cycle,
+    BMC and AMC reset and a restart to BIOS of that server. A server and the power shelves of its
+    rack are never updated at the same time, and no AC cycle runs in a rack while its power shelves
+    are updated. It cannot stop anybody outside Server Console, and it only knows about updates in
+    the same job folder: several people need one shared folder (FW_JOB_DIR in sctl.env).
+  - Every update reads the versions back: "updated and confirmed" only when one really changed. If
+    not, it says NOT confirmed and counts as failed, also when that image was already installed. A
+    BIOS or CPLD may show its new version only after a restart. With several power shelves, a shelf
+    that failed or gave no result stops the update, so the next shelf is not touched.
+  - LEAVE ITS POWER ON means: there is no clear result, so the BMC may still be writing. Power,
+    reset and update actions on it are refused for 30 minutes then (FW_HOLD_MINUTES in sctl.env).
+  - A BMC that restarts during its own update no longer makes the update look failed.
+  - A question about a risky action no longer starts on "Yes, run it". A barcode scanner sends
+    Enter after the code, and that could confirm a power off. Now it takes a click (or Tab).
+  - Closing or reloading the page while a command runs asks first, because it stops the command
+    (all but firmware updates).
+  - Server version: Saved changes and audit.log show changed commands whole (long ones were cut),
+    mark a second line of a command, and list every setting of a new button. Changes saved before
+    3.6 stay as they were written.
 
 NEW IN 3.5
   - Troubleshoot reads the real test logs: Server FW Prep (Helios-R and Helios-M), the ZConform
@@ -257,7 +289,8 @@ name, the options they picked, the exact command and the full output.
 6. USING THE CONSOLE
 --------------------
   Run    runs the selected button (buttons without options run on click)
-  Stop   sends Ctrl+C - use it to end live views like "Live syslog"
+  Stop   sends Ctrl+C - use it to end live views like "Live syslog". A firmware update goes on:
+         only its view ends, so do not cut the power
   Copy   copies all output       Clear   empties the output panel
 
   HISTORY tab: filter by technician, button, result, date, or text found in
@@ -354,7 +387,8 @@ name, the options they picked, the exact command and the full output.
      (or press Help & setup > Check the helper setup in the console)
   If you see  $'\r': command not found  the file got Windows line endings: run  dos2unix sctl
 
-  Needs on the jump host: bash, python3, ipmitool, ssh, ping. sshpass only if BMC/OS logins
+  Needs on the jump host: bash, python3, ipmitool, ssh, ping, setsid and flock (util-linux, part
+  of every normal Linux). sshpass only if BMC/OS logins
   use passwords instead of SSH keys. cper-convert (libcper) only for "Decode the CPER files".
 
   RACK SCANS: one CSV per rack in ~/sctl/rackscans/<RACK SN>.csv:
@@ -363,7 +397,8 @@ name, the options they picked, the exact command and the full output.
 
   FIRMWARE: put images in ~/sctl/firmware/<component>/ (bmc, bios, hpm_cpld, lbb_cpld, amc, pmc,
   psu) AND list them in config.json (Firmware > image dropdowns, now marked EXAMPLE). Only
-  images in both places can be flashed.
+  images in both places can be flashed. Each update keeps its output in ~/sctl/fw-jobs. If several
+  people use this jump host, they need one shared folder: see FW_JOB_DIR in sctl.env.
 
   SITE COMMANDS: in-house tools (asiccc, CPLD dump, AMC journal, EAM logs, AINIC diagnostics,
   autorun, test route, scans, ZTSA-701 values, XGMI hang codes) are set in sctl.env. Until a

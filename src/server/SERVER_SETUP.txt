@@ -84,15 +84,26 @@ Do all of this in ONE window: Start > type "cmd" > right-click > Run as administ
 SCTL FOR EVERYONE (on the Linux server, once, as root)
 ------------------------------------------------------
 The category buttons call  /opt/sctl/sctl . Every technician runs it as themselves, so it is in a
-shared folder that only their Linux group can read (here: technicians):
+shared folder that only their Linux group can read (here: technicians. The group has to exist and
+hold every technician:  getent group technicians ):
 
-   mkdir -p /opt/sctl/rackscans /opt/sctl/firmware
+   mkdir -p /opt/sctl/rackscans /opt/sctl/firmware /opt/sctl/fw-jobs
    copy jumphost/sctl and jumphost/sctl.env.example into /opt/sctl, then:
    cd /opt/sctl && cp sctl.env.example sctl.env
    edit sctl.env   (BMC login, site commands)
    chown -R root:technicians /opt/sctl
    chmod 750 /opt/sctl /opt/sctl/sctl /opt/sctl/rackscans /opt/sctl/firmware
    chmod 640 /opt/sctl/sctl.env
+   chmod 2770 /opt/sctl/fw-jobs     (firmware updates: every technician has to be able to write here)
+
+   fw-jobs is how sctl knows about the updates of other people. Without this one shared folder it
+   could not refuse a second update or a power off during an update, so then nobody can flash. It
+   has to be on a drive that can lock files (a local disk is best).
+
+   Firmware updates keep running when a technician closes the page. Some servers end everything of
+   a user who disconnects (KillUserProcesses=yes in /etc/systemd/logind.conf): "Check the helper
+   setup" warns about it. Ask IT to set it to no (it counts after a restart of systemd-logind or of
+   the server). Until then, during an update: keep the page open, do not press Stop, do not sign out.
 
    IMPORTANT: anyone in that group can read the BMC login in sctl.env. Ask IT whether that is
    acceptable before you put a powerful login there.
@@ -128,10 +139,12 @@ EVERY DAY
   Change something else: edit config.json, run.bat --check, then restart:
       schtasks /end /tn "Server Console"
       schtasks /run /tn "Server Console"
-    Everybody has to sign in again, and commands that are running are stopped.
+    Everybody has to sign in again, and commands that are running are stopped (firmware updates
+    go on by themselves on the Linux server).
   Idle: people are signed out after "idle_minutes" (15) without mouse or keyboard use. A running
     command keeps them signed in while their browser is open. Closing or reloading the page stops
-    the command they were running, within about 10 seconds.
+    the command they were running, within about 10 seconds. A firmware update goes on: do not cut
+    the power, look at Firmware > Follow a firmware update.
   Wrong passwords: after 4 in 10 minutes for one account, that account has to wait. This is meant to
     keep it from being locked. Ask IT after how many wrong passwords an account is locked: if that
     is 4 or fewer, tell whoever maintains Server Console.
@@ -151,8 +164,16 @@ EVERY DAY
 
   UPDATE: end the task, replace every file except config.json, cert.pem, key.pem and data,
     then start the task. Coming from 3.0: also add  "admins": ["your username"]  to "hosting".
-    Coming from 3.2 or older: also replace /opt/sctl/sctl on the Linux server (keep sctl.env). If the
-    Admin page then lists problems with a pick list, see "raw" in Admin > the input > Choices.
+    Coming from 3.5 or older: FIRST the helper on the Linux server, as root, while no firmware update
+    runs. Replace /opt/sctl/sctl (keep sctl.env), then:
+        chown root:technicians /opt/sctl/sctl && chmod 750 /opt/sctl/sctl
+        mkdir -p /opt/sctl/fw-jobs && chgrp technicians /opt/sctl/fw-jobs && chmod 2770 /opt/sctl/fw-jobs
+    "Check the helper setup" has to show sctl 1.1.0. With the old helper, closing the page still
+    breaks off a firmware update. Then take over the whole "Firmware" button from the new config.json
+    (two new actions, "timeout": 0, new questions) and put your own image names back in. If buttons
+    were ever saved on the Admin page, those in config.json are not used: change them there.
+    Coming from 3.2 or older: if the Admin page then lists problems with a pick list, see "raw" in
+    Admin > the input > Choices.
     Coming from 3.1 with buttons saved on the Admin page: the suggestions are not there yet. Add them
     in Admin > Fix steps, and raise the time limit of the test if it is still 600 seconds.
   REMOVE:  powershell -ExecutionPolicy Bypass -File install_server.ps1 -Uninstall
